@@ -208,3 +208,38 @@ def refresh() -> dict[str, int]:
 	profile = build()
 	store(profile)
 	return {"tables": len(profile), "empty_columns": sum(len(v) for v in profile.values())}
+
+
+def enqueue_after_migrate() -> None:
+	"""Rebuild the profile and re-curate off the migration-blocking path.
+
+	`after_migrate` used to call `refresh` then `curation.sync` inline. The scan
+	scales with row count and column count - 68s measured here, 13+ minutes on a
+	bench with large ledger tables - and has no business blocking `bench migrate`.
+	Enqueuing keeps the ordering `refresh` promises `curation.sync` (see
+	`run_after_migrate`) without the wait.
+	"""
+	import frappe
+
+	frappe.enqueue("nakhoda.semantic.profile.run_after_migrate", queue="long", timeout=1800)
+
+
+def run_after_migrate() -> None:
+	"""The enqueued half of `enqueue_after_migrate`. Never raises to the worker.
+
+	Runs `curation.sync` after `refresh` because it reads what the profile just
+	wrote (see `semantic/curation.py`). A failure here leaves the previous profile
+	and curated rows intact - stale, not wrong - so it is logged and dropped rather
+	than retried: the next `bench migrate` or the daily job runs the same pass.
+	"""
+	import frappe
+
+	from nakhoda.semantic.curation import sync
+
+	try:
+		profiled = refresh()
+		frappe.logger("nakhoda").info(f"semantic profile refresh: {profiled}")
+		curated = sync()
+		frappe.logger("nakhoda").info(f"semantic curation sync: {curated}")
+	except Exception:
+		frappe.log_error(title="Nakhoda semantic profile refresh/curation failed")

@@ -204,21 +204,23 @@ scheduler_events = {
 
 # Migration
 # ---------
-# Three jobs. Push a newer shipped Intelligence Template version into every
-# pristine (unedited) imported copy - a site-edited copy is left alone, see
-# api/templates.py:sync_intelligence_template_updates and build-plan Phase 9.
-# Then rebuild the column profile, because a migration is exactly when columns
-# appear and disappear, and because the design already promises the semantic
-# model regenerates on `bench migrate`.
-# `curation.sync` then upserts a semantic row per document this site actually
-# uses, from that fresh profile. It runs last because it reads what the profile
-# just wrote, and it never overwrites a hand-edited row - a curator's words
-# survive every migration (see `semantic/curation.py`).
+# Two things happen inline, one off it. Push a newer shipped Intelligence Template
+# version into every pristine (unedited) imported copy - a site-edited copy is left
+# alone, see api/templates.py:sync_intelligence_template_updates and build-plan
+# Phase 9. Then enqueue the column-profile rebuild and re-curation as one background
+# job: a migration is exactly when columns appear and disappear, so the profile is
+# stale the moment `bench migrate` finishes, but the scan scales with row count -
+# 68s here (see semantic/profile.py), 13+ minutes measured on a bench with large
+# ledger tables - and has no business blocking the migrate. `curation.sync` runs
+# inside that same job, after `profile.refresh`, because it reads what the profile
+# just wrote and never overwrites a hand-edited row - a curator's words survive
+# every migration (see `semantic/curation.py`). Retrieval degrades gracefully in the
+# gap before the job lands: semantic/retrieval.py logs and skips pruning rather than
+# erroring when no profile exists yet.
 
 after_migrate = [
 	"nakhoda.api.templates.sync_intelligence_template_updates",
-	"nakhoda.semantic.profile.refresh",
-	"nakhoda.semantic.curation.sync",
+	"nakhoda.semantic.profile.enqueue_after_migrate",
 ]
 
 # Fixtures
