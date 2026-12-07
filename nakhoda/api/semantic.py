@@ -206,12 +206,10 @@ def regenerate(seed: int | bool = 0) -> dict[str, Any]:
 	measured 31s - under gunicorn's timeout, but not a spinner to hand a browser, and
 	it grows with every DocType a site installs.
 
-	The busy check is `is_job_enqueued` alone, and that is deliberately weaker than
-	`api/data_store.py`'s: RQ forgets a job once a worker picks it up, so a second
-	click mid-run will enqueue a second pass. Here that costs duplicated work and
-	nothing else - `sync` is an upsert that preserves every hand-written field - which
-	is not true of two concurrent writers of one DuckDB table, which is why that
-	surface pays for a log row and this one does not.
+	The busy check is `is_job_enqueued` alone: RQ forgets a job once a worker
+	picks it up, so a second click mid-run will enqueue a second pass. Here that
+	costs duplicated work and nothing else - `sync` is an upsert that preserves
+	every hand-written field.
 
 	`seed` widens the pass from "every document already described" to "every document
 	this site actually uses" (`curation.used_doctypes`). It is a separate flag rather

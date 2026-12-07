@@ -167,7 +167,9 @@ def discover_roots() -> list[Path]:
 	idiom match is genuinely suspicious. ERPNext and HRMS are GPL too but are
 	*meant* to be echoed - we call the same framework the same way - so folding
 	them in would report the convention, not a copy. Add them explicitly if you
-	want the stricter run; the gate reports whatever corpus it used.
+	want the stricter run; the gate reports whatever corpus it used. A Coale fork (it
+	holds `insights/analytics`, the layer this app was ported from) is left out: its
+	own code is the donor, so a match there is the port, not a copy of Insights.
 	"""
 	if env := os.environ.get("NAKHODA_COPYLEFT_ROOTS"):
 		return [Path(p) for p in env.split(":") if Path(p).is_dir()]
@@ -175,7 +177,9 @@ def discover_roots() -> list[Path]:
 	app = Path(__file__).resolve().parents[2]
 	benches = app.parents[2]
 	found = {
-		d.resolve() for d in benches.glob("*/apps/insights") if d.is_dir() and d.resolve() != app.resolve()
+		d.resolve()
+		for d in benches.glob("*/apps/insights")
+		if d.is_dir() and d.resolve() != app.resolve() and not (d / "insights" / "analytics").is_dir()
 	}
 	return sorted(found)
 

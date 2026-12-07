@@ -18,7 +18,7 @@ import { useCall } from "frappe-ui";
  *
  * Endpoints live in `nakhoda.api.semantic`. Separate from `useSettings()`
  * because Settings is one Singles row and this is 428 documents with children -
- * the same split `useDataSources()` draws against the Data Store tab.
+ * not one more field on it.
  */
 export function useSemantic() {
 	const loading = ref(false);

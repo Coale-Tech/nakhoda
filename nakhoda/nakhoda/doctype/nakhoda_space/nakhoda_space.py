@@ -54,6 +54,6 @@ class NakhodaSpace(Document):
 
 	def resolve_source(self) -> str:
 		"""This space's source, or the site-wide default when it names none."""
-		from nakhoda.api import default_source
+		from nakhoda.engine.run import default_source
 
 		return self.default_source or default_source()

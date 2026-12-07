@@ -43,7 +43,7 @@ dynamic = ["version"]
 dependencies = [
     "ibis-framework[duckdb,mysql,postgres]~=11.0.0",
     "duckdb~=1.4.3",
-    "sqlglot<28.0.0",
+    "sqlglot~=30.22.0",
     "pandas~=2.3.3",
     "scikit-learn~=1.7",
     "statsmodels~=0.14",
@@ -60,9 +60,9 @@ Repository = "https://github.com/Coale-Tech/nakhoda.git"
 requires = ["flit_core >=3.4,<4"]
 build-backend = "flit_core.buildapi"
 
-# Deliberately NOT insights. Nakhoda is a competitor, not an extension (build plan §0).
+# Nakhoda runs on stock Frappe Insights (ADR 0001): `required_apps` in hooks.py, version range in install.py.
 [tool.bench.frappe-dependencies]
-frappe = ">=15.0.0"
+frappe = ">=16.60.0"
 
 # These dependencies are only installed when developer mode is enabled
 [tool.bench.dev-dependencies]
@@ -110,7 +110,18 @@ ignore = [
 ]
 typing-modules = ["frappe.types.DF"]
 
+# The Coale intelligence backend and the fork's DocType controllers are ported as they stand
+# (`typing.List`, implicit Optional, unused locals, lambdas) so they stay diffable against the
+# fork; native Nakhoda code keeps every rule. Undefined names, unused imports aside, F and E
+# correctness rules still apply there.
+[tool.ruff.lint.per-file-ignores]
+"nakhoda/intelligence/**" = ["UP", "W", "I", "RUF", "B905", "F841", "F402", "E701", "E731", "E722"]
+"nakhoda/api/intelligence/**" = ["UP", "W", "I", "RUF", "B905", "F841", "F402", "E701", "E731", "E722"]
+"nakhoda/nakhoda/doctype/**" = ["UP", "RUF013"]
+"nakhoda/tests/**" = ["RUF005", "RUF012", "RUF015", "B905"]
+
 [tool.ruff.format]
 quote-style = "double"
 indent-style = "tab"
 docstring-code-format = true
+exclude = ["nakhoda/intelligence/**", "nakhoda/api/intelligence/**"]

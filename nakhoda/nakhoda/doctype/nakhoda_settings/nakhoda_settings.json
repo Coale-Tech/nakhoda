@@ -11,11 +11,6 @@
   "cache_ttl",
   "permissions_section",
   "strict_columns",
-  "data_store_section",
-  "enable_data_store",
-  "max_records_to_sync",
-  "column_break_data_store",
-  "max_memory_usage",
   "ai_section",
   "enable_ai",
   "column_break_ai",
@@ -93,36 +88,6 @@
    "fieldname": "strict_columns",
    "fieldtype": "Check",
    "label": "Fail On Unreadable Columns"
-  },
-  {
-   "fieldname": "data_store_section",
-   "fieldtype": "Section Break",
-   "label": "Data Store"
-  },
-  {
-   "default": "1",
-   "description": "Off: no new table can be copied into the DuckDB warehouse and the daily refresh stops. Tables already imported stay queryable - a switch that silently made data disappear from answers would be worse than no switch.",
-   "fieldname": "enable_data_store",
-   "fieldtype": "Check",
-   "label": "Enable"
-  },
-  {
-   "default": "1000000",
-   "description": "Maximum rows copied per table into the DuckDB warehouse. A `Nakhoda Table.row_limit` overrides this for one table.",
-   "fieldname": "max_records_to_sync",
-   "fieldtype": "Int",
-   "label": "Row Limit"
-  },
-  {
-   "fieldname": "column_break_data_store",
-   "fieldtype": "Column Break"
-  },
-  {
-   "default": "512",
-   "description": "Memory ceiling, in MB, applied to the DuckDB connection while a table imports.",
-   "fieldname": "max_memory_usage",
-   "fieldtype": "Int",
-   "label": "Memory Limit (MB)"
   },
   {
    "fieldname": "ai_section",

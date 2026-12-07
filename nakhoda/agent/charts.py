@@ -183,9 +183,7 @@ def annotate(
 	return types, display
 
 
-def semantics(
-	columns: list[str], operations: Any, queries: Any = None
-) -> tuple[dict[str, str], dict[str, str]]:
+def semantics(columns: list[str], operations: Any) -> tuple[dict[str, str], dict[str, str]]:
 	"""`annotate()` against this site's real DocType metas.
 
 	The division of labour `flint-chart` makes possible: only Frappe knows a
@@ -202,7 +200,7 @@ def semantics(
 	from nakhoda.engine.operations import source_tables
 
 	try:
-		tables = source_tables(operations, queries)
+		tables = source_tables(operations)
 	except Exception:
 		return {}, {}
 
@@ -222,3 +220,32 @@ def semantics(
 			fields.setdefault(df.fieldname, (df.fieldtype, df.label))
 
 	return annotate(columns, fields, operations)
+
+
+def _parse(operations: Any) -> Any:
+	import frappe
+
+	return frappe.parse_json(operations) if isinstance(operations, str) else operations
+
+
+def with_chart(result: dict[str, Any], operations: Any = None) -> dict[str, Any]:
+	"""Attach an inferred `chart` plus flint's semantic annotations to a
+	pipeline result, per `agent/charts.py`. Applies uniformly to both answer
+	sources - a verified query answering "revenue by territory" charts exactly
+	like a generated one would, because chart eligibility is a property of the
+	result shape, not of where the pipeline came from.
+
+	`semantic_types` / `field_display_names` are what `flint-chart` cannot infer
+	and Frappe declared at design time: that a column is a `Currency` and that
+	its axis reads "Grand Total". Absent keys are the contract, not a failure -
+	both dicts are omitted when nothing resolved, and flint falls back to
+	sniffing values."""
+	columns = result.get("columns") or []
+	chart = pick(columns, result.get("rows") or [])
+	out = {**result, "chart": chart} if chart else dict(result)
+	types, display = semantics(columns, _parse(operations))
+	if types:
+		out["semantic_types"] = types
+	if display:
+		out["field_display_names"] = display
+	return out

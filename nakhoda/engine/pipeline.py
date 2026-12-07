@@ -2,7 +2,7 @@
 the pipeline ends in an ML operation, the one deliberate break the grammar
 allows (`engine/operations.py`, `engine/ml.py`).
 
-Before this module, `Nakhoda Query`, `Nakhoda Verified Query` and the ad-hoc
+Before this module, `Nakhoda Verified Query` and the ad-hoc
 `api.run` endpoint each rebuilt the same five steps - resolve, compile, cap,
 hash the SQL, cache - independently. That duplication is exactly the kind of
 drift that reopened Insights issue #919 across separate call sites; `run()`
@@ -68,7 +68,7 @@ def run(
 
 	`queries` resolves stored queries named as sources, so a derived query is
 	one statement against a subquery. It is a parameter rather than a default
-	because reading a `Nakhoda Query` row is a document concern this module
+	because reading a stored query is a document concern this module
 	deliberately does not have (`engine/operations.py`, `QueryProvider`), and
 	because the cache key then covers the composed SQL, not the reference.
 	"""

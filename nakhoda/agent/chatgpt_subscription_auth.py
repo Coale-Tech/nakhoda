@@ -45,7 +45,11 @@ import frappe
 import requests
 from frappe import _
 
+from nakhoda.intelligence.ai.credentials import clear_password, store_password
+
 DOCTYPE = "Nakhoda Settings"
+# Password fields: they go through Frappe's encrypted store, never `tabSingles` in the clear.
+SECRETS = ("chatgpt_oauth_access_token", "chatgpt_oauth_refresh_token")
 
 # Public Codex client id, as used by the Codex CLI device flow.
 CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
@@ -137,12 +141,15 @@ def _persist(tokens: dict[str, Any]) -> dict[str, str]:
 	for fieldname, value in updates.items():
 		if fieldname == "chatgpt_oauth_refresh_token" and not value:
 			continue
-		frappe.db.set_single_value(DOCTYPE, fieldname, value)
+		if fieldname in SECRETS:
+			store_password(fieldname, value, DOCTYPE)
+		else:
+			frappe.db.set_single_value(DOCTYPE, fieldname, value)
 	frappe.db.commit()  # nosemgrep - land the newly minted credential now, not at request end
 	return {"account_id": account_id, "account_label": label}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def start_chatgpt_login() -> dict[str, Any]:
 	"""Ask OpenAI for a device code and hand the operator something to type
 	in at the verification URL."""
@@ -174,7 +181,7 @@ def start_chatgpt_login() -> dict[str, Any]:
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def poll_chatgpt_login() -> dict[str, Any]:
 	"""Ask once whether the operator has approved the device code yet - the
 	browser tab drives the retry cadence, this only answers the current
@@ -217,7 +224,7 @@ def poll_chatgpt_login() -> dict[str, Any]:
 	return {"success": False, "status": "error", "error": fallback_message}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def disconnect_chatgpt() -> dict[str, Any]:
 	"""Forget the stored subscription credential and fall back to the API key."""
 	_guard()
@@ -230,7 +237,10 @@ def disconnect_chatgpt() -> dict[str, Any]:
 		"openai_auth_mode": "API Key",
 	}
 	for fieldname, value in reset_fields.items():
-		frappe.db.set_single_value(DOCTYPE, fieldname, value)
+		if fieldname in SECRETS:
+			clear_password(fieldname, DOCTYPE)
+		else:
+			frappe.db.set_single_value(DOCTYPE, fieldname, value)
 	frappe.db.commit()  # nosemgrep - land the disconnect now, not at request end
 	frappe.cache().delete_value(PENDING_CACHE_KEY)
 	return {"success": True}
@@ -240,6 +250,7 @@ def disconnect_chatgpt() -> dict[str, Any]:
 def chatgpt_auth_status() -> dict[str, Any]:
 	"""Read-only view of the stored credential - the caller learns whether
 	one exists and whether it has gone stale, never the token itself."""
+	frappe.has_permission(DOCTYPE, "read", throw=True)
 	settings = frappe.get_single(DOCTYPE)
 	account_id = getattr(settings, "chatgpt_oauth_account_id", "") or ""
 	account_label = getattr(settings, "chatgpt_oauth_account_label", "") or ""

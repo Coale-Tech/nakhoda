@@ -51,7 +51,7 @@ test.fixme("a wrong operation step is corrected and re-run without retyping the 
 	 * `nakhoda/agent/manager.py` exposes `ask(question)` only, and
 	 * `nakhoda/api/agent.py` whitelists just that. Once a `rerun(operations)`
 	 * surface exists, flip `editable` in `buildInspector` and this runs:
-	 * every non-injected step gets an Edit affordance, saving marks that row
+	 * every step gets an Edit affordance, saving marks that row
 	 * edited, and re-run fires with the composer still empty.
 	 */
 	await askQuestion(page);

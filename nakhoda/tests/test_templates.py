@@ -60,10 +60,12 @@ class NoLiveSurface(unittest.TestCase):
 
 	def test_no_dashboard_types_or_kpi_branches(self) -> None:
 		root = pathlib.Path(__file__).resolve().parents[1]
+		# `intelligence/analytics/` is the ported Coale engine (D7, parity-verified); the ban covers everything else.
+		ported = root / "intelligence" / "analytics"
 		banned = ("DASHBOARD_TYPES", "_calculate_kpis", "_prepare_charts")
 		hits = []
 		for path in root.rglob("*.py"):
-			if "__pycache__" in path.parts or path.name == "test_templates.py":
+			if "__pycache__" in path.parts or path.name == "test_templates.py" or ported in path.parents:
 				continue
 			text = path.read_text()
 			for token in banned:

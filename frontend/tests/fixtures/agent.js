@@ -64,21 +64,13 @@ export const CHART_ASK_RESPONSE = {
 };
 
 /** Same shape as `ASK_RESPONSE`, plus `notice` - `nakhoda.engine.pipeline.notice`'s
- * real return shape when a row-level permission excluded rows from the
- * query, so `mockAgent(page, { ask: NOTICE_ASK_RESPONSE })` renders the
+ * real return shape when the asker's permissions narrowed the result (a flag,
+ * no counts: Insights applies the filter itself), so
+ * `mockAgent(page, { ask: NOTICE_ASK_RESPONSE })` renders the
  * `PermissionNotice.vue` branch. */
 export const NOTICE_ASK_RESPONSE = {
 	...ASK_RESPONSE,
-	notice: { excluded_count: 47, excluded_amount: "1820000", reason: "territory permissions" },
-};
-
-/** Same shape as `ASK_RESPONSE`, plus `injected` - `nakhoda.engine.pipeline.injected`'s
- * real return shape when a row-level permission filter was compiled into the
- * query, so `mockAgent(page, { ask: INJECTED_ASK_RESPONSE })` renders an
- * `origin="injected"` row in the inspector pipeline. */
-export const INJECTED_ASK_RESPONSE = {
-	...ASK_RESPONSE,
-	injected: [{ table: "tabSales Invoice", reason: "territory permissions" }],
+	notice: { narrowed: true },
 };
 
 /** Same shape as `ASK_RESPONSE`, plus `assumptions` - `driver._valid_assumptions`'s
@@ -144,10 +136,11 @@ export function bigAnswer(rowCount = 250) {
 	};
 }
 
-/** Mocked answer on screen, asked the way a user asks it. `ask` overrides the
- * default payload for tests that need a different result shape. */
-export async function askQuestion(page, question = "Revenue by territory this quarter", ask = {}) {
-	await mockAgent(page, { ask });
+/** Mocked answer on screen, asked the way a user asks it. `ask` and `run`
+ * override the default `ask()` payload and `Nakhoda Agent Run` row for tests
+ * that need a different result shape. */
+export async function askQuestion(page, question = "Revenue by territory this quarter", ask = {}, run = {}) {
+	await mockAgent(page, { ask, run });
 	await page.goto("./");
 	await page.locator("textarea.composer-input").fill(question);
 	// The workbench sidebar also has an "Ask" navigation button; scope the click to the
@@ -178,18 +171,6 @@ export async function askNoticeQuestion(page, question = "Revenue by territory t
 	await page.locator("main").getByRole("button", { name: /^Ask/ }).click();
 	await expect(page.locator(".answer").first()).toBeVisible();
 	await expect(page.locator(".answer .perm-note").first()).toBeVisible();
-}
-
-/** Mocked answer with an injected-permission pipeline row - same flow as
- * `askQuestion`, but `ask.injected` makes the inspector (once opened) render
- * a read-only `origin="injected"` row alongside the model-authored ones. */
-export async function askInjectedQuestion(page, question = "Revenue by territory this quarter") {
-	await mockAgent(page, { ask: INJECTED_ASK_RESPONSE });
-	await page.goto("./");
-	await page.locator("textarea.composer-input").fill(question);
-	await page.locator("main").getByRole("button", { name: /^Ask/ }).click();
-	await expect(page.locator(".answer").first()).toBeVisible();
-	await expect(page.locator('.answer [data-slot="list-row"]').first()).toBeVisible();
 }
 
 /** Mocked answer with the model's own assumptions - same flow as

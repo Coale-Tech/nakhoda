@@ -36,10 +36,8 @@ from frappe import _
 from frappe.utils import cint
 from frappe.utils.synchronization import filelock
 
-from nakhoda.engine import cache, pipeline
 from nakhoda.engine.dashboard import normalise
-from nakhoda.engine.permissions import for_connector
-from nakhoda.nakhoda.doctype.nakhoda_query.nakhoda_query import provider as query_provider
+from nakhoda.engine.run import run_pipeline
 
 DOCTYPE = "Nakhoda Intelligence Template"
 MANIFEST_REQUIRED_KEYS = ("version", "title", "description", "required_apps", "source_doctypes")
@@ -319,7 +317,7 @@ def _ensure_source(doc_name: str, payload: dict) -> None:
 	and the agent can never disagree about which query answers a question),
 	and a template shipping no `source_query` is left exactly as it was.
 	"""
-	from nakhoda.api import default_source
+	from nakhoda.engine.run import default_source
 
 	spec = payload.get("source_query") or {}
 	operations = spec.get("operations")
@@ -368,7 +366,7 @@ def _create(template_name: str, manifest: dict) -> str:
 	return doc.name
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def create_intelligence_template(template_name: str) -> dict:
 	"""Import a shipped template as this site's one shared copy. A second call
 	for the same template, from any caller, returns the existing copy rather
@@ -406,7 +404,7 @@ def get_dashboard_data(template_name: str) -> dict:
 	"""Compute this dashboard's metric values by appending one `summarize`
 	step - one measure per `Nakhoda Intelligence Metric` row - onto its
 	`source` query's own pipeline, then running that through the same
-	`engine.pipeline.run` every other execution surface uses. One execution
+	`engine.run.run_pipeline` every other execution surface uses. One execution
 	computes every metric at once; there is no per-metric round trip.
 
 	A missing source, an unverified source, or a malformed metric expression
@@ -458,25 +456,13 @@ def get_dashboard_data(template_name: str) -> dict:
 			{"name": f"m{idx}", "expr": frappe.parse_json(row.get("expression"))}
 			for idx, row in enumerate(rows)
 		]
-		settings = frappe.get_cached_doc("Nakhoda Settings")
-		source = frappe.get_cached_doc("Nakhoda Data Source", query.get("data_source"))
-		connector = source.connector()
-		resolver = for_connector(connector, str(frappe.session.user))
-		ttl = int(settings.get("cache_ttl") or cache.DEFAULT_TTL)
 		ops = [*frappe.parse_json(query.get("operations")), {"type": "summarize", "measures": measures}]
-		result = pipeline.run(
-			ops,
-			resolver,
-			connector,
-			cap=1,
-			ttl=ttl,
-			queries=query_provider(str(query.get("data_source"))),
-		)
+		result = run_pipeline(ops, query.get("data_source"), 1)
 	except Exception as exc:
 		frappe.log_error(title=f"Nakhoda: could not compute dashboard {template_name}")
 		return {**identity, "metrics": [], "panels": panels, "metrics_available": False, "reason": str(exc)}
 
-	record = result.frame.to_dict(orient="records")[0] if len(result.frame) else {}
+	record = result["rows"][0] if result["rows"] else {}
 	metrics = [
 		{
 			"label": row.get("label"),
@@ -553,7 +539,7 @@ def _update_imported(template_name: str, doc_name: str, manifest: dict) -> None:
 	_stamp_version(doc_name, manifest)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def update_intelligence_template(template_name: str) -> dict:
 	"""Re-take the shipped version into the already-imported record, in place.
 	The library offers this once a newer version ships; a customized copy is

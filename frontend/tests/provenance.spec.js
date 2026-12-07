@@ -46,17 +46,25 @@ test("the realised SQL is one labelled action away, not an unlabelled disclosure
 	await expect(inspector).toContainText("412ms");
 });
 
-test("the permission notice renders with the answer when rows were excluded", async ({ page }) => {
+test("the permission notice renders, without a count, when the result was narrowed", async ({ page }) => {
 	/**
-	 * `nakhoda.engine.pipeline.notice` (backend) reports the rows and, when
-	 * the pipeline names one clear sum measure, the amount a row-level
-	 * permission removed from this exact query - `14-frontend-design.md` §3's
-	 * answer to Insights issue #919. `src/agent.js` maps it straight through
-	 * to `PermissionNotice.vue`; nothing here fabricates it.
+	 * `nakhoda.engine.pipeline.notice` (backend) reports `{narrowed: true}`
+	 * when the asker's permissions narrowed this exact query - the answer to
+	 * Insights issue #919 (`14-frontend-design.md` §3). Insights applies the
+	 * filter itself, so there is no excluded count or amount to show;
+	 * `src/agent.js` maps the flag to `PermissionNotice.vue`; nothing here
+	 * fabricates a number.
 	 */
 	await askNoticeQuestion(page);
 	const card = page.locator(".answer").first();
-	await expect(card.locator(".perm-note")).toContainText(/records? \(.*\) are outside your territory permissions/);
+	await expect(card.locator(".perm-note")).toHaveText("Results are narrowed by your permissions.");
+});
+
+test("an answer without SQL has no Inspector to open", async ({ page }) => {
+	// Insights compiles the SQL internally, so the pipeline returns `sql: null`
+	// (`agent.js` reads it off the audit row); no SQL, no inspector.
+	await askQuestion(page, undefined, { sql: null }, { sql: null });
+	await expect(page.getByRole("button", { name: /Inspect \d+ steps/ })).toHaveCount(0);
 });
 
 test("assumptions and the ambiguity prompt render with the answer", async ({ page }) => {

@@ -53,8 +53,14 @@ class NakhodaMCPServer(Document):
 
 		from nakhoda.agent import plugins
 
+		# A Stdio server runs `command` on the host: only the roles that may register one may probe one,
+		# and the probe runs the saved record, never fields the client posted with the call.
+		frappe.only_for(["System Manager", "Nakhoda Admin"])
+		self.check_permission("write")
+		saved = frappe.get_doc(self.doctype, self.name)
+
 		try:
-			tools = asyncio.run(plugins._list_tools_live(self, frappe.session.user))
+			tools = asyncio.run(plugins._list_tools_live(saved, frappe.session.user))
 			status = "Reachable"
 			message = frappe._("Connected. {0} tool(s) found.").format(len(tools))
 		except Exception as exc:

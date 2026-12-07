@@ -1,7 +1,8 @@
 <script setup>
-import { Button, FormControl, LoadingIndicator } from "frappe-ui";
+import { Button, FormControl, LoadingIndicator, TabButtons } from "frappe-ui";
 import SettingItem from "./SettingItem.vue";
 import { useSettings } from "../composables/useSettings.js";
+import { useTheme } from "../intelligence/composables/useTheme";
 
 /**
  * "Limits" section of the old flat settings page, now the General tab
@@ -16,6 +17,13 @@ import { useSettings } from "../composables/useSettings.js";
  * controls to fill the tab would be worse than a short one.
  */
 const settings = useSettings();
+// Per browser, not a site setting: it applies the moment it is picked and needs no Save.
+const { preference, setPreference } = useTheme();
+const appearanceOptions = [
+	{ label: "Light", value: "light" },
+	{ label: "Dark", value: "dark" },
+	{ label: "System", value: "system" },
+];
 </script>
 
 <template>
@@ -37,6 +45,14 @@ const settings = useSettings();
 					Ceilings every question is answered under, whoever asks it.
 				</p>
 			</div>
+
+			<SettingItem label="Appearance" description="Light or dark. System follows this device. Saved in this browser.">
+				<TabButtons
+					:model-value="preference"
+					:buttons="appearanceOptions"
+					@update:model-value="setPreference"
+				/>
+			</SettingItem>
 
 			<SettingItem
 				label="Max Rows Returned"

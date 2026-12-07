@@ -28,7 +28,7 @@
    "fieldname": "default_source",
    "fieldtype": "Link",
    "label": "Default Source",
-   "options": "Nakhoda Data Source"
+   "options": "Insights Data Source v3"
   },
   {
    "default": "0",

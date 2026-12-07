@@ -521,8 +521,8 @@ def policy_for(connector: SourceConnector, user: str) -> Policy:
 	"""Which access rules describe this source's tables.
 
 	One decision, made by the thing that knows, so that the four execution
-	paths (`api/__init__.py`, `api/templates.py`, `Nakhoda Query`,
-	`Nakhoda Verified Query`) cannot disagree about it. The alternative - each
+	paths (`api/__init__.py`, `api/templates.py`, `Nakhoda Verified Query`)
+	cannot disagree about it. The alternative - each
 	endpoint testing `source_type` before choosing - is the shape that produced
 	Insights issue #919: several places that must agree, and one added later
 	that does not.

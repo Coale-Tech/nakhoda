@@ -2,8 +2,8 @@
 import { Dialog } from "frappe-ui";
 import { shallowRef } from "vue";
 import TabbedSidebarLayout from "../components/TabbedSidebarLayout.vue";
+import AgentsSettings from "./AgentsSettings.vue";
 import AISettings from "./AISettings.vue";
-import DataStoreSettings from "./DataStoreSettings.vue";
 import GeneralSettings from "./GeneralSettings.vue";
 import PermissionsSettings from "./PermissionsSettings.vue";
 import SemanticSettings from "./SemanticSettings.vue";
@@ -26,24 +26,13 @@ import SemanticSettings from "./SemanticSettings.vue";
  *
  * Insights ships Profile / General / AI Analytics / Users / Permissions /
  * Data Store across an Account group and an Organization group. General /
- * AI Provider / Data Store / Permissions carry over into the Organization
- * group here - Profile/Users have no in-SPA user management to back them
- * (Frappe's own desk user list and the `Nakhoda Admin` role cover it).
+ * AI Model / Permissions carry over into the Organization group here -
+ * Profile/Users have no in-SPA user management to back them (Frappe's own
+ * desk user list and the `Nakhoda Admin` role cover it). Data Store is
+ * Insights' own tab now and is not duplicated here.
  *
- * Data Store is both a route (`/data-store`) and a tab, for the reason
- * Insights splits them too: choosing what to import is a task, capping every
- * import is a setting. The tab owns only the two site-wide ceilings
- * (`max_records_to_sync`, `max_memory_usage`) that the page's own import
- * dialog then shows as its placeholder default - one number, one owner.
- *
- * AI Provider (`AISettings.vue`) was reconsidered - it was previously left
- * out entirely, on the reasoning that model routing is tier-based
- * (`agent/manager.py`) and Insights' per-field provider config had no
- * doctype-backed equivalent here. `useSettings.js` documents why that's no
- * longer true: `agent/providers.py`'s `credentials()` and
- * `agent/tiers.py`'s `models()` now read `Nakhoda Settings` DB-first,
- * env-fallback, matching Raven's own settings precedent
- * (`raven_settings.json`, `get_password`).
+ * AI Model (`AISettings.vue`) picks the Flow Model every Nakhoda agent runs on; Agents
+ * (`AgentsSettings.vue`) manages the per-dashboard chat agents. Both talk to `nakhoda.api.agents`.
  *
  * A fourth candidate, MCP/plugin config (`Nakhoda MCP Server`,
  * `12-build-plan.md` Phase 6), stays out: it's a `Link` field pointing at
@@ -59,8 +48,8 @@ const tabGroups = [
 		groupLabel: "Organization",
 		tabs: [
 			{ label: "General", icon: "lucide-settings", component: GeneralSettings },
-			{ label: "AI Provider", icon: "lucide-brain", component: AISettings },
-			{ label: "Data Store", icon: "lucide-server", component: DataStoreSettings },
+			{ label: "AI Model", icon: "lucide-brain", component: AISettings },
+			{ label: "Agents", icon: "lucide-bot", component: AgentsSettings },
 			{ label: "Semantic Model", icon: "lucide-book-open", component: SemanticSettings },
 			{ label: "Permissions", icon: "lucide-key-round", component: PermissionsSettings },
 		],

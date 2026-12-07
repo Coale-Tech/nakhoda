@@ -1,8 +1,12 @@
 <script setup>
-import { computed } from "vue";
-import { useRoute } from "vue-router";
 import { FrappeUIProvider } from "frappe-ui";
 import AppSidebar from "./components/AppSidebar.vue";
+import ChatButton from "./components/ChatButton.vue";
+import { DASHBOARD_ROUTE_NAMES, EXTRA_CACHED_VIEWS } from "./intelligence/helpers/dashboards";
+
+// Derived from the registry, not hand-listed: a dashboard missing here silently
+// loses its tab and filter state on every navigation.
+const cachedViews = [...DASHBOARD_ROUTE_NAMES, ...EXTRA_CACHED_VIEWS];
 
 /**
  * Workbench shell: a persistent left sidebar (236px) and a scrollable main
@@ -15,26 +19,23 @@ import AppSidebar from "./components/AppSidebar.vue";
  * drill-down pages rendering breadcrumbs *underneath* a bar that already
  * named where you were. Each route now owns one `h-12` header with
  * `Breadcrumbs` on the left and its actions on the right, which is Insights'
- * arrangement (`src2/workbook/WorkbookList.vue`, `src2/data_store/
- * DataStoreList.vue`) and the only one that can express a hierarchy.
- *
- * Routes flagged `meta.chromeless` opt out of the sidebar entirely: a workbook
- * is a surface you work *inside*, and Insights drops its own app sidebar for
- * exactly those routes (`src2/workbook/Workbook.vue`). The workbook's navbar
- * carries the way back, so nothing becomes unreachable.
+ * arrangement and the only one that can express a hierarchy.
  */
-const route = useRoute();
-const chrome = computed(() => !route.meta?.chromeless);
 </script>
 
 <template>
 	<FrappeUIProvider>
 		<div class="flex h-screen w-screen overflow-hidden bg-surface-base text-ink-gray-8">
-			<AppSidebar v-if="chrome" />
+			<AppSidebar />
 
-			<main class="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-				<router-view />
+			<main class="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-auto">
+				<router-view v-slot="{ Component }">
+					<keep-alive :include="cachedViews">
+						<component :is="Component" />
+					</keep-alive>
+				</router-view>
 			</main>
+			<ChatButton />
 		</div>
 	</FrappeUIProvider>
 </template>

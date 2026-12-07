@@ -48,6 +48,7 @@ from typing import Any
 
 import frappe
 
+from nakhoda import insights_bridge
 from nakhoda.agent import manager, providers, quota
 from nakhoda.agent.router import route
 from nakhoda.agent.tiers import Tier
@@ -56,7 +57,6 @@ from nakhoda.bench.driver import _fenced as fenced
 from nakhoda.bench.driver import repair as driver_repair
 from nakhoda.engine.dashboard import PatchError, apply_patch, normalise, validate_patch
 from nakhoda.engine.operations import source_tables
-from nakhoda.nakhoda.doctype.nakhoda_query.nakhoda_query import provider as query_provider
 from nakhoda.semantic.retrieval import build_index
 from nakhoda.semantic.retrieval import context as semantic_context
 
@@ -188,7 +188,7 @@ def _dashboard(name: str | None) -> tuple[Any, list[dict], list[str], list[dict]
 
 	Panels come back canonicalised so the `i` values shown to the model are the
 	ones `set_filter` and `remove_item` can actually name (`engine/dashboard.py`,
-	`normalise`). `queries` is every `Nakhoda Query` on the same data source:
+	`normalise`). `queries` is every stored query the caller may read on the same data source:
 	`add_chart` must name one that exists, and a model told nothing about them
 	invents a name, which `validate_patch` then rejects for the wrong reason.
 	"""
@@ -204,14 +204,12 @@ def _dashboard(name: str | None) -> tuple[Any, list[dict], list[str], list[dict]
 	ops = str(frappe.get_cached_value("Nakhoda Verified Query", source, "operations") or "[]")
 	data_source = str(frappe.get_cached_value("Nakhoda Verified Query", source, "data_source") or "")
 	try:
-		tables = source_tables(frappe.parse_json(ops), query_provider(data_source))
+		tables = source_tables(frappe.parse_json(ops))
 	except Exception:
 		# An unresolvable source costs the prompt its table list, not the turn:
 		# the router below still picks tables for the question itself.
 		tables = []
-	queries = frappe.get_all(
-		"Nakhoda Query", filters={"data_source": data_source}, fields=["name", "title"], limit=50
-	)
+	queries = insights_bridge.list_queries(str(frappe.session.user), data_source or None)
 	return doc, panels, tables, queries
 
 

@@ -31,10 +31,8 @@ import frappe
 from frappe.model.document import Document
 from frappe.utils import now_datetime
 
-from nakhoda.engine import cache, pipeline
 from nakhoda.engine.operations import GrammarError, validate_pipeline
-from nakhoda.engine.permissions import for_connector, policy_for
-from nakhoda.nakhoda.doctype.nakhoda_query.nakhoda_query import provider as query_provider
+from nakhoda.engine.run import run_pipeline
 
 
 class NakhodaVerifiedQuery(Document):
@@ -46,7 +44,6 @@ class NakhodaVerifiedQuery(Document):
 	if TYPE_CHECKING:
 		from frappe.types import DF
 
-		cache_key: DF.Data | None
 		data_source: DF.Link
 		last_executed_by: DF.Link | None
 		last_executed_on: DF.Datetime | None
@@ -87,46 +84,17 @@ class NakhodaVerifiedQuery(Document):
 				frappe.PermissionError,
 			)
 
-		settings = frappe.get_cached_doc("Nakhoda Settings")
-		source = frappe.get_cached_doc("Nakhoda Data Source", self.data_source)
-		connector = source.connector()
-
-		resolver = for_connector(connector, str(frappe.session.user))
-		cap = int(limit or settings.max_rows or 100_000)
-		ttl = int(settings.cache_ttl or cache.DEFAULT_TTL)
-		queries = query_provider(str(self.data_source))
-		result = pipeline.run(
-			frappe.parse_json(self.operations),
-			resolver,
-			connector,
-			cap=cap,
-			ttl=ttl,
-			queries=queries,
-		)
-		policy = policy_for(connector, str(frappe.session.user))
-		notice = pipeline.notice(
-			frappe.parse_json(self.operations), connector.resolve, policy, connector, queries
-		)
-		injected = pipeline.injected(frappe.parse_json(self.operations), policy, queries)
-
-		self._record(result.cache_key, len(result.frame), result.elapsed)
+		result = run_pipeline(self.operations, str(self.data_source), limit)
+		self._record(result["row_count"], result["execution_time"])
 		return {
-			"columns": list(result.frame.columns),
-			"rows": result.frame.to_dict(orient="records"),
-			"row_count": len(result.frame),
-			"truncated": len(result.frame) >= cap,
-			"execution_time": result.elapsed,
-			"sql": result.sql,
-			"ml_operation": result.ml_operation,
+			**result,
 			"source": "verified",
 			"question": self.question,
 			"verified_by": self.verified_by,
 			"verified_on": self.verified_on,
-			"notice": notice,
-			"injected": injected,
 		}
 
-	def _record(self, key: str, rows: int, elapsed: float) -> None:
+	def _record(self, rows: int, elapsed: float) -> None:
 		"""Note the run without demanding write access to do it.
 
 		A viewer with read-only access to a shared query still executes it, so
@@ -138,7 +106,6 @@ class NakhodaVerifiedQuery(Document):
 				self.doctype,
 				self.name,
 				{
-					"cache_key": key,
 					"last_row_count": rows,
 					"last_execution_time": elapsed,
 					"last_executed_on": now_datetime(),

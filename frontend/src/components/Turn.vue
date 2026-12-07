@@ -40,6 +40,8 @@ defineProps({
 		<AnswerCard :tone="turn.kind" :icon="turn.answer.icon" :label="turn.answer.label" :title="turn.answer.title">
 			<Metric :value="turn.answer.metric.value" :delta="turn.answer.metric.delta" :caption="turn.answer.metric.caption" />
 
+			<p v-if="turn.answer.text" class="text-p-base mt-3 whitespace-pre-wrap text-ink-gray-8">{{ turn.answer.text }}</p>
+
 			<template v-if="turn.answer.chart">
 				<Chart :series="turn.answer.chart.series" />
 				<p class="text-p-xs mt-1.5 text-ink-gray-6">{{ turn.answer.chart.unit }}</p>
@@ -63,11 +65,7 @@ defineProps({
 			</template>
 
 			<template #notice v-if="turn.answer.notice">
-				<PermissionNotice
-					:excluded-count="turn.answer.notice.excludedCount"
-					:excluded-amount="turn.answer.notice.excludedAmount"
-					:reason="turn.answer.notice.reason"
-				/>
+				<PermissionNotice />
 			</template>
 
 			<template #receipt>

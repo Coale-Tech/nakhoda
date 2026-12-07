@@ -98,7 +98,6 @@ jobs:
         run: |
           python -m unittest nakhoda.tests.test_ml -v
           python -m unittest nakhoda.tests.test_operations -v
-          python -m unittest nakhoda.tests.test_no_ml_surface -v
 
   # Phase 9. Gate A's zero-Python half: none of the fork's hardcoded per-domain
   # branches (`DASHBOARD_TYPES`, `_calculate_kpis`, `_prepare_charts`) has a

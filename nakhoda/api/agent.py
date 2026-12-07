@@ -2,11 +2,11 @@
 # For license information, please see license.txt
 """The agent's whitelisted surface.
 
-`ask` answers one question; `converse` spends several steps on one prompt and
-may propose a dashboard change (`agent/thread.py`). Neither raises for a
-model's mistake - both return a dict carrying the failure - so the only
-`throw` here is the permission check `converse` owes its dashboard, which is a
-refusal rather than a result.
+`ask` answers one question on Flow (`ai/ask.py`); `converse` spends several steps
+on one prompt and may propose a dashboard change (`agent/thread.py`). Neither
+raises for a model's mistake - both return a dict carrying the failure - so the
+only `throw` here is the permission check `converse` owes its dashboard, which is
+a refusal rather than a result.
 
 `run_chart` re-executes what one already-answered question ran. A written
 report refers to its own evidence by `chart://<agent run>` rather than by
@@ -23,20 +23,22 @@ import frappe
 
 from nakhoda.agent import charts
 from nakhoda.agent.manager import _resolve_source
-from nakhoda.agent.manager import ask as ask_agent
 from nakhoda.agent.thread import converse as converse_agent
-from nakhoda.api import run as run_pipeline
-from nakhoda.nakhoda.doctype.nakhoda_query.nakhoda_query import provider as query_provider
+from nakhoda.ai import ask as ai_ask
+from nakhoda.engine.run import run_pipeline
+
+
+@frappe.whitelist(methods=["POST"])
+def ask(question: str, session: str | None = None) -> dict[str, Any]:
+	"""Start an answer as the current user, on Flow. A verified query comes back finished;
+	anything else returns `{session, run}` to poll with `get_answer`. See `ai/ask.py`."""
+	return ai_ask.start(question, session or None)
 
 
 @frappe.whitelist()
-def ask(
-	question: str, space: str | None = None, data_source: str | None = None, limit: int | None = None
-) -> dict[str, Any]:
-	"""Answer a question as the current user. See `agent/manager.py:ask`."""
-	return ask_agent(
-		question, space=space or None, data_source=data_source or None, limit=int(limit) if limit else None
-	)
+def get_answer(session: str, run: str) -> dict[str, Any]:
+	"""The state of one started answer, and the answer once it is done. See `ai/ask.py`."""
+	return ai_ask.answer(session, run)
 
 
 @frappe.whitelist()
@@ -89,7 +91,7 @@ def run_chart(agent_run: str, limit: int | None = None) -> dict[str, Any]:
 		else _resolve_source(str(space) if space else None, None)
 	)
 	result = run_pipeline(operations=ops, data_source=source, limit=int(limit) if limit else None)
-	semantic_types, field_display_names = charts.semantics(result["columns"], ops, query_provider(source))
+	semantic_types, field_display_names = charts.semantics(result["columns"], ops)
 	return {
 		**result,
 		"title": doc.get("question"),

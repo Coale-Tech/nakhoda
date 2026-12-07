@@ -25,6 +25,10 @@ export default defineConfig({
 	resolve: {
 		alias: {
 			"@": path.resolve(__dirname, "src"),
+			// The intelligence charts build their options with frappe-ui's own
+			// `axisChartOptions` / `donutChartOptions` builders, which the package's
+			// `exports` map does not publish (only `useAxisChartOptions` is on the barrel).
+			"frappe-ui/src": path.resolve(__dirname, "node_modules/frappe-ui/src"),
 		},
 	},
 	optimizeDeps: {

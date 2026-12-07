@@ -33,12 +33,11 @@ from nakhoda.agent import charts, providers, quota, verified
 from nakhoda.agent.router import Route, route
 from nakhoda.agent.tiers import LADDER, Tier
 from nakhoda.agent.tiers import models as tier_models
-from nakhoda.api import default_source, execute_verified
-from nakhoda.api import run as run_pipeline
+from nakhoda.api import execute_verified
 from nakhoda.bench.driver import extract
 from nakhoda.bench.driver import prompt as build_prompt
 from nakhoda.bench.driver import repair as driver_repair
-from nakhoda.nakhoda.doctype.nakhoda_query.nakhoda_query import provider as query_provider
+from nakhoda.engine.run import default_source, run_pipeline
 from nakhoda.semantic.retrieval import build_index
 from nakhoda.semantic.retrieval import context as semantic_context
 
@@ -220,40 +219,13 @@ def _log(user: str | None, space: str | None, question: str, **fields: Any):
 	return doc
 
 
-def _with_chart(result: dict[str, Any], operations: Any = None, source: str | None = None) -> dict[str, Any]:
-	"""Attach an inferred `chart` plus flint's semantic annotations to a
-	pipeline result, per `agent/charts.py`. Applies uniformly to both answer
-	sources - a verified query answering "revenue by territory" charts exactly
-	like a generated one would, because chart eligibility is a property of the
-	result shape, not of where the pipeline came from.
-
-	`semantic_types` / `field_display_names` are what `flint-chart` cannot infer
-	and Frappe declared at design time: that a column is a `Currency` and that
-	its axis reads "Grand Total". Absent keys are the contract, not a failure -
-	both dicts are omitted when nothing resolved, and flint falls back to
-	sniffing values."""
-	columns = result.get("columns") or []
-	chart = charts.pick(columns, result.get("rows") or [])
-	out = {**result, "chart": chart} if chart else dict(result)
-	types, display = charts.semantics(
-		columns,
-		frappe.parse_json(operations) if isinstance(operations, str) else operations,
-		query_provider(source) if source else None,
-	)
-	if types:
-		out["semantic_types"] = types
-	if display:
-		out["field_display_names"] = display
-	return out
-
-
 def _with_assumptions(result: dict[str, Any], assumptions: list[dict] | None) -> dict[str, Any]:
 	"""Attach the model's own assumption list, if it emitted one. Generated
 	answers only - a verified query never carries this key, matching
 	`12-build-plan.md` Phase 3's "no ambiguity" gate for the verified path
 	(`Turn.vue`'s docstring). Never fabricated when the model reported
 	nothing: an empty or missing list means this key is simply absent, the
-	same convention `_with_chart` uses above."""
+	same convention `charts.with_chart` uses."""
 	return {**result, "assumptions": assumptions} if assumptions else result
 
 
@@ -288,11 +260,9 @@ def ask(
 				execution_time=time.monotonic() - started,
 			)
 			return {"error": str(exc), "agent_run": run.name}
-		# The ops go on the audit row and into the semantic annotation; the
-		# source resolves any query references inside them. `execute_verified`
-		# just loaded this document, so both reads are warm.
+		# The ops go on the audit row and into the semantic annotation.
+		# `execute_verified` just loaded this document, so the read is warm.
 		verified_ops = frappe.get_cached_value("Nakhoda Verified Query", matched, "operations")
-		verified_source = frappe.get_cached_value("Nakhoda Verified Query", matched, "data_source")
 		run = _log(
 			user,
 			space,
@@ -306,7 +276,7 @@ def ask(
 			execution_time=time.monotonic() - started,
 		)
 		return {
-			**_with_chart(result, verified_ops, verified_source),
+			**charts.with_chart(result, verified_ops),
 			"agent_run": run.name,
 		}
 
@@ -459,6 +429,6 @@ def ask(
 	# question nobody got an answer to is not billed against the cap.
 	quota.consume()
 	return {
-		**_with_assumptions(_with_chart(result, final.ops, source_name), final.assumptions),
+		**_with_assumptions(charts.with_chart(result, final.ops), final.assumptions),
 		"agent_run": run.name,
 	}

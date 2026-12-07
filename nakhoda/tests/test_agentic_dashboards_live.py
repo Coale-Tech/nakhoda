@@ -34,7 +34,7 @@ import frappe
 
 from nakhoda.agent import providers, thread
 from nakhoda.api import dashboards as dashboards_api
-from nakhoda.api import default_source
+from nakhoda.engine.run import default_source
 
 DASHBOARD_DOCTYPE = "Nakhoda Intelligence Template"
 VERSION_DOCTYPE = "Nakhoda Dashboard Version"
@@ -247,14 +247,18 @@ class Gates(unittest.TestCase):
 
 	# -- gate 5: panels return data ----------------------------------------
 
-	def test_gate_5_a_panel_backed_by_a_query_returns_rows(self):
-		"""`panel_data` runs the panel's own query and hands back flint's input
-		shape. Executed against the real site database - a panel that compiles
-		but does not run is the failure this gate exists to catch."""
+	def test_gate_5_a_panel_backed_by_the_dashboard_source_returns_rows(self):
+		"""`panel_data` runs the dashboard's own `source` verified query and
+		hands back flint's input shape. Executed against the real site
+		database - a panel that compiles but does not run is the failure this
+		gate exists to catch. (A panel naming a stored query now names a stock
+		Insights query, which is Insights' to create, so this gate drives the
+		other panel shape.)"""
 		query = frappe.get_doc(
 			{
-				"doctype": "Nakhoda Query",
+				"doctype": "Nakhoda Verified Query",
 				"title": "Gate Query",
+				"question": "Gate 5: invoices by status",
 				"data_source": default_source(),
 				"operations": frappe.as_json(
 					[
@@ -268,9 +272,8 @@ class Gates(unittest.TestCase):
 				),
 			}
 		).insert(ignore_permissions=True)
-		name = make_dashboard(
-			[{"chart_type": "bar", "title": "By status", "query": query.name, "i": "chart_1"}]
-		)
+		name = make_dashboard([{"chart_type": "bar", "title": "By status", "i": "chart_1"}])
+		frappe.db.set_value(DASHBOARD_DOCTYPE, name, "source", query.name)
 
 		data = dashboards_api.panel_data(name, "chart_1")
 		self.assertEqual(data["columns"], ["status", "n"])

@@ -29,28 +29,6 @@ the ops-configured environment variables):
 - `agent/quota.py` - `check()`, `increment()`, `reset_if_due()`
 - `agent/chatgpt_subscription_auth.py`, `agent/kimi_subscription_auth.py` -
   the only writers of the `*_oauth_*` fields
-
-The Data Store half (`enable_data_store`, `max_records_to_sync`,
-`max_memory_usage`) is ported from Insights' own data-store settings tab.
-
-`enable_data_store` gates *movement*, not *reading*: with it off no new table
-may be copied and the daily refresh stops, but tables already in the warehouse
-stay queryable. The alternative - a switch that makes landed data vanish from
-answers - would give two different results for one question depending on a
-checkbox nobody re-reads, which is worse than no switch. `import_table` refuses
-with a message naming the setting rather than failing silently, because a
-disabled feature that behaves like a broken one costs an afternoon.
-
-All three fields share the unwritten-Single hazard: a fresh site has no
-`tabSingles` row, so a Check reads `0` and an Int reads `0` (the bug
-`agent/providers.py:enabled` documents). The shipped defaults are therefore
-`1`/`1000000`/`512` in the schema *and* re-asserted in the readers - the
-Ints fall back with `or 1_000_000` / `or 512`, and the Check is read through
-`data_store_enabled()`, which treats "never written" as enabled rather than as
-an admin's explicit off.
-
-Readers: `api/data_store.py` - `data_store_enabled()`, `_row_limit()`,
-`_memory_limit()`.
 """
 
 from __future__ import annotations
@@ -60,16 +38,6 @@ from frappe.model.document import Document
 from frappe.query_builder import DocType
 
 DOCTYPE = "Nakhoda Settings"
-
-#: The two Data Store caps, in one place because three parties need the same
-#: number: `validate` below (so the form can never store a value the readers
-#: would have to override), `api/data_store.py`'s `_row_limit`/`_memory_limit`
-#: (so a never-written Single still imports), and the settings page's
-#: placeholders. `0` is not a legal value for either - a zero row cap would
-#: import nothing and a zero memory cap would make DuckDB refuse to run - so
-#: it is read as "unset", never as "none allowed".
-DEFAULT_ROW_LIMIT = 1_000_000
-DEFAULT_MEMORY_MB = 512
 
 
 def setting_enabled(fieldname: str, settings=None) -> bool:
@@ -88,8 +56,7 @@ def setting_enabled(fieldname: str, settings=None) -> bool:
 	says on; a zero is checked against the row before it is believed, which
 	costs one indexed lookup and only on the off path.
 
-	Callers: `agent/providers.py:enabled` (`enable_ai`),
-	`api/data_store.py:data_store_enabled` (`enable_data_store`).
+	Caller: `agent/providers.py:enabled` (`enable_ai`).
 	`patches/v1_0/migrate_ai_provider_settings.py` deliberately keeps its own
 	copy - a patch must go on meaning what it meant when it was written, even
 	if this helper later changes.
@@ -129,15 +96,12 @@ class NakhodaSettings(Document):
 		chatgpt_oauth_refresh_token: DF.Password | None
 		daily_ai_quota: DF.Int
 		enable_ai: DF.Check
-		enable_data_store: DF.Check
 		kimi_device_id: DF.Data | None
 		kimi_oauth_access_token: DF.Password | None
 		kimi_oauth_account_label: DF.Data | None
 		kimi_oauth_expires_at: DF.Int
 		kimi_oauth_refresh_token: DF.Password | None
 		last_ai_answer: DF.Datetime | None
-		max_memory_usage: DF.Int
-		max_records_to_sync: DF.Int
 		max_rows: DF.Int
 		moonshot_api_key: DF.Password | None
 		moonshot_auth_mode: DF.Literal["API Key", "Kimi Subscription"]  # type: ignore[reportUndefinedVariable]
@@ -156,18 +120,3 @@ class NakhodaSettings(Document):
 		quota_window_start: DF.Datetime | None
 		strict_columns: DF.Check
 	# end: auto-generated types
-
-	def validate(self) -> None:
-		"""Replace a blank or zero cap with the shipped default.
-
-		Both fields are Int, so clearing the box on the settings page stores
-		`0` - and `0` is the one value neither cap can mean literally. The
-		readers already override it (`_row_limit`/`_memory_limit`), which kept
-		imports correct but left the page showing `0` over a worker copying a
-		million rows: two answers to "what is the limit", and the wrong one on
-		screen. Writing the real number back on save keeps the form, the
-		worker and the DB saying the same thing, and makes clearing the box a
-		way to ask for the default rather than a way to break the import.
-		"""
-		self.max_records_to_sync = int(self.max_records_to_sync or 0) or DEFAULT_ROW_LIMIT
-		self.max_memory_usage = int(self.max_memory_usage or 0) or DEFAULT_MEMORY_MB

@@ -18,7 +18,7 @@ nakhoda_intelligence_templates = "intelligence_templates"
 # Apps
 # ------------------
 
-# required_apps = []
+required_apps = ["frappe", "insights"]
 
 # Each item in the list will be shown as an app in the apps page
 add_to_apps_screen = [
@@ -103,8 +103,12 @@ website_route_rules = [
 # Installation
 # ------------
 
-# before_install = "nakhoda.install.before_install"
-# after_install = "nakhoda.install.after_install"
+before_install = ["nakhoda.install.check_frappe_version", "nakhoda.install.check_insights_version"]
+
+# Frappe Flow (16.60+): the executive-report schedule. See nakhoda/ai/executive.py.
+flow_agents = ["nakhoda.ai.executive.agents", "nakhoda.ai.analyst.agents", "nakhoda.ai.domains.agents"]
+flow_triggers = ["nakhoda.ai.executive.triggers"]
+after_install = "nakhoda.install.after_install"
 
 # Uninstallation
 # ------------
@@ -134,32 +138,6 @@ website_route_rules = [
 
 # notification_config = "nakhoda.notifications.get_notification_config"
 
-# Permissions
-# -----------
-# The workbook family is owner-private until shared, which DocType permissions
-# cannot express on their own - `if_owner` would make a share unreachable. The
-# roles carry table-wide read/write and `nakhoda/permissions.py` narrows it:
-# yours if you own it, if it is shared with you, or if its workbook is.
-#
-# Both hooks are needed and answer different questions. `has_permission` guards
-# one loaded document (every save, delete and `check_permission` call);
-# `permission_query_conditions` filters list queries, without which a list page
-# would show titles that refuse when clicked.
-
-_WORKBOOK_FAMILY = (
-	"Nakhoda Workbook",
-	"Nakhoda Query",
-	"Nakhoda Chart",
-	"Nakhoda Dashboard",
-	"Nakhoda Folder",
-)
-
-permission_query_conditions = {
-	doctype: "nakhoda.permissions.get_permission_query_conditions" for doctype in _WORKBOOK_FAMILY
-}
-
-has_permission = {doctype: "nakhoda.permissions.has_doc_permission" for doctype in _WORKBOOK_FAMILY}
-
 # DocType Class
 # ---------------
 # Override standard doctype classes
@@ -182,24 +160,20 @@ has_permission = {doctype: "nakhoda.permissions.has_doc_permission" for doctype 
 
 # `agent/quota.py` opens a new window lazily on every read, so `reset_quota` is
 # only a backstop for a site nobody asks a question on - not the mechanism.
-# The two Data Store jobs are load-bearing: `sync_stored_tables` re-copies only
-# tables an admin already imported (never widens the warehouse on a cron), and
-# `expire_stale_imports` is what stops a killed worker leaving a table on
-# "Syncing" forever, which would make its own duplicate guard refuse every
-# retry (see `api/data_store.py`).
 # `profile.refresh` scans which columns this site never fills. It is worth eight
 # of the forty gold retrieval questions and costs 68s, which is why it is a
 # nightly artifact rather than something `build_index` establishes per question
 # (see `semantic/profile.py`).
 scheduler_events = {
-	"hourly": [
-		"nakhoda.api.data_store.expire_stale_imports",
-	],
 	"daily": [
 		"nakhoda.agent.quota.reset_quota",
-		"nakhoda.api.data_store.sync_stored_tables",
-		"nakhoda.semantic.profile.refresh",
+		"nakhoda.intelligence.analytics.ml_engine.reset_ai_quota",
 	],
+	# The scan takes 13+ minutes on a large ledger; the `default` queue kills a job at 300s.
+	"daily_long": ["nakhoda.semantic.profile.refresh"],
+	"cron": {
+		"0 6,13 * * *": ["nakhoda.intelligence.utils.refresh_dashboard_caches"],
+	},
 }
 
 # Migration
@@ -217,6 +191,8 @@ scheduler_events = {
 # every migration (see `semantic/curation.py`). Retrieval degrades gracefully in the
 # gap before the job lands: semantic/retrieval.py logs and skips pruning rather than
 # erroring when no profile exists yet.
+
+before_migrate = "nakhoda.install.mark_legacy_v2_check_done"
 
 after_migrate = [
 	"nakhoda.api.templates.sync_intelligence_template_updates",

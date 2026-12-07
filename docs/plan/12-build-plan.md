@@ -1095,3 +1095,7 @@ cheaper than porting a workbook.
    metadata-dense screens, 4 are flatter shadows, and the rest are `--text-5xl`,
    `--font-stack` and `--surface-cards`. Take the additions; re-derive the overrides
    against espresso's dark ink before adopting them wholesale.
+
+---
+
+> **Update 2026-12-02 (see `docs/SPEC.md`, authoritative).** D7 = full port: Phase 8 ("no ML surface") is reversed by an ADR; all 186 Coale intelligence endpoints and the `src2/intelligence` frontend are ported, computed on demand under the caller's permissions, no stored scores. D8: Nakhoda keeps only what neither Coale nor stock Insights has; duplicates (providers/quota/OAuth, 6 templates) are removed in P5b behind the `bench_baseline` gate. Anything above that says otherwise is superseded.

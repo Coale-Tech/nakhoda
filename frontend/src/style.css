@@ -13,6 +13,10 @@
    and every table row stacked its cells. Import the published entry directly. */
 @import "frappe-ui/list-style.css";
 
+/* The intelligence dashboards' `--app-*` tokens and the few global rules their
+   frappe-ui overrides need (tab contrast, chart min-width, reduced motion). */
+@import "./intelligence/styles.css";
+
 @layer base {
 	/* DesktopShell sizes itself with `h-full`, which only resolves if every
 	   ancestor has a height. */

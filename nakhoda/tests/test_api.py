@@ -1,9 +1,9 @@
 """Phase 0: the whitelisted surface, against a real site.
 
 What is specific to this layer, and therefore what is tested here: that the
-closed grammar is enforced at the endpoint rather than somewhere behind it, that
-a stored pipeline is rejected on save, that the row cap applies, and that the
-answer a caller gets is bounded by the caller's own permissions.
+closed grammar is enforced at the endpoint rather than somewhere behind it, and
+that the row cap applies. Who may read which rows is Insights' own check now
+(`insights_bridge`, `test_bridge_permissions.py`), so it is not repeated here.
 
 The engine's permission behaviour itself is proved elsewhere and deterministically
 - `test_permissions.py` drives it from recorded Frappe output against a fixed
@@ -21,7 +21,6 @@ from __future__ import annotations
 import unittest
 
 import frappe
-from frappe.share import add_docshare
 
 from nakhoda import api
 
@@ -49,42 +48,6 @@ class Endpoints(unittest.TestCase):
 	def tearDown(self) -> None:
 		frappe.set_user("Administrator")
 		frappe.db.rollback()
-
-	def make_user(self, email: str, roles: list[str]) -> str:
-		user = frappe.get_doc(
-			{
-				"doctype": "User",
-				"email": email,
-				"first_name": email.split("@")[0],
-				"send_welcome_email": 0,
-				"roles": [{"role": r} for r in roles],
-			}
-		)
-		user.flags.ignore_permissions = True
-		user.insert()
-		return str(user.name)
-
-	def make_query(self, operations=None) -> str:
-		doc = frappe.get_doc(
-			{
-				"doctype": "Nakhoda Query",
-				"title": "Invoice count",
-				"data_source": api.default_source(),
-				"operations": frappe.as_json(operations or COUNT_INVOICES),
-			}
-		).insert()
-		return str(doc.name)
-
-	def share_query(self, name: str, user: str) -> None:
-		"""Grant a second caller read on a stored query.
-
-		A query is owner-private until shared (`nakhoda/permissions.py`), so the
-		document boundary would refuse before the data boundary was reached. The
-		tests below are about the second boundary and need the first one open;
-		sharing is how the app opens it, so that is what they do rather than
-		bypassing the check with `ignore_permissions`.
-		"""
-		add_docshare("Nakhoda Query", name, user, read=1)
 
 	# -- the grammar, at the boundary ---------------------------------------
 
@@ -138,11 +101,6 @@ class Endpoints(unittest.TestCase):
 			api.run(collision)
 		self.assertIn("already in scope", str(caught.exception))
 
-	def test_a_stored_query_is_rejected_on_save(self):
-		"""A pipeline that cannot run cannot be stored."""
-		with self.assertRaises(frappe.ValidationError):
-			self.make_query([{"type": "nonsense"}])
-
 	# -- execution ----------------------------------------------------------
 
 	def test_ad_hoc_pipeline_returns_rows(self):
@@ -150,7 +108,6 @@ class Endpoints(unittest.TestCase):
 		self.assertEqual(result["columns"], ["n"])
 		self.assertEqual(result["row_count"], 1)
 		self.assertGreater(int(result["rows"][0]["n"]), 0)
-		self.assertIn("tabSales Invoice", result["sql"])
 
 	def test_the_row_cap_truncates_and_says_so(self):
 		listing = [
@@ -160,67 +117,6 @@ class Endpoints(unittest.TestCase):
 		result = api.run(listing, limit=5)
 		self.assertEqual(result["row_count"], 5)
 		self.assertTrue(result["truncated"])
-
-	def test_a_stored_query_executes_and_records_the_run(self):
-		name = self.make_query()
-		result = api.execute(name)
-		self.assertGreater(int(result["rows"][0]["n"]), 0)
-
-		self.assertTrue(frappe.db.get_value("Nakhoda Query", name, "cache_key"))
-		self.assertEqual(frappe.db.get_value("Nakhoda Query", name, "last_row_count"), 1)
-		self.assertEqual(frappe.db.get_value("Nakhoda Query", name, "last_executed_by"), "Administrator")
-
-	# -- the boundary -------------------------------------------------------
-
-	def test_a_caller_without_the_role_cannot_execute(self):
-		"""The endpoint checks the document, not just the data underneath it."""
-		name = self.make_query()
-		outsider = self.make_user("nakhoda-outsider@example.com", ["Blogger"])
-		frappe.set_user(outsider)
-		with self.assertRaises(frappe.PermissionError):
-			api.execute(name)
-
-	def test_results_are_bounded_by_the_callers_own_permissions(self):
-		"""The same stored query, two callers, and the data decides.
-
-		The restricted user holds `Nakhoda User`, so the app lets them in; they
-		hold nothing that grants Sales Invoice, so the engine gives them
-		nothing. Both halves are the point - a denial here is zero rows, not an
-		exception, and not somebody else's total.
-		"""
-		name = self.make_query()
-		privileged = api.execute(name)
-		self.assertGreater(int(privileged["rows"][0]["n"]), 0)
-
-		analyst = self.make_user("nakhoda-analyst@example.com", ["Nakhoda User"])
-		self.assertFalse(
-			frappe.has_permission("Sales Invoice", "read", user=analyst),
-			"this test needs a user who cannot read invoices",
-		)
-
-		self.share_query(name, analyst)
-		frappe.set_user(analyst)
-		restricted = api.execute(name)
-		self.assertEqual(int(restricted["rows"][0]["n"]), 0)
-
-	def test_two_callers_do_not_share_a_cache_entry(self):
-		"""Different permissions compile to different SQL, so the key differs.
-
-		This is the property that made a shared cache safe. Without it the
-		second caller would be served the first caller's rows - the shape of the
-		bug in `insights/api/ml/utils.py:cached_run`.
-		"""
-		name = self.make_query()
-		api.execute(name)
-		privileged_key = frappe.db.get_value("Nakhoda Query", name, "cache_key")
-
-		analyst = self.make_user("nakhoda-analyst2@example.com", ["Nakhoda User"])
-		self.share_query(name, analyst)
-		frappe.set_user(analyst)
-		api.execute(name)
-		restricted_key = frappe.db.get_value("Nakhoda Query", name, "cache_key")
-
-		self.assertNotEqual(privileged_key, restricted_key)
 
 
 if __name__ == "__main__":

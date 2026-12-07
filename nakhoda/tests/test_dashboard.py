@@ -142,7 +142,6 @@ class Normalise(unittest.TestCase):
 		self.assertEqual(panels[0]["measure"], "Net Movement")
 
 
-
 class Grammar(unittest.TestCase):
 	"""The closed op set, and the adversarial-prompt gate it exists for."""
 

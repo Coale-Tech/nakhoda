@@ -2,8 +2,7 @@ import { formatTimeAgo } from "@vueuse/core";
 
 /**
  * Relative time for the list columns that show when something last happened -
- * `last_checked` on Data Sources, `last_synced` on the Data Store and its
- * per-source table list, `generated_on` on the Semantic Model.
+ * `generated_on` on the Semantic Model.
  *
  * Insights renders the same class of column through `useTimeAgo`
  * (`src2/data_source/data_source.ts`), and for good reason: a table cell is

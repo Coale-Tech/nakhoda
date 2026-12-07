@@ -26,8 +26,8 @@ Nothing here executes a query, resolves a table or touches a database -
 the whole grammar and diff run on a bare interpreter
 (`tests/test_dashboard.py`). A caller that needs to confirm a referenced
 query actually exists compiles that check itself, against a live site - the
-same split `nakhoda_query.py` draws between `validate` (grammar, no site) and
-`execute` (needs one).
+same split `nakhoda_verified_query.py` draws between `validate` (grammar, no
+site) and `execute` (needs one).
 """
 
 from __future__ import annotations

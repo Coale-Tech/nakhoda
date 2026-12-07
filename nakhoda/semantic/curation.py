@@ -139,8 +139,8 @@ def _own_doctypes() -> set[str]:
 	a docname equal to its doctype name (`naming.py`, "Name of {0} cannot be {0}").
 
 	Nothing is hidden from the model by this: `build_index()` indexes every non-single
-	DocType from `get_meta`, so a question about queries still reaches `Nakhoda Query`
-	with its generated description. Only the curated layer stops here.
+	DocType from `get_meta`, so a question about dashboards still reaches the
+	doctype with its generated description. Only the curated layer stops here.
 	"""
 	import frappe
 

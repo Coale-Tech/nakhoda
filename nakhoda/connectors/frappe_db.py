@@ -24,7 +24,7 @@ from nakhoda.connectors.postgresql import get_postgres_connection
 
 
 class SiteCredentials(frappe._dict):
-	"""The site's own connection details, shaped like a `Nakhoda Data Source`.
+	"""The site's own connection details, shaped like a data-source document.
 
 	The per-backend connectors take a document and call `get_password`, so the
 	site connection - which comes out of `site_config.json`, not out of a row -

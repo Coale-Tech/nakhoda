@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { mockAIStatus, mockSettings, SETTINGS_ROW } from "./fixtures/settings.js";
+import { mockAgents, mockSettings, SETTINGS_ROW } from "./fixtures/settings.js";
 
 /**
  * Settings is a dialog opened from `AppSidebar.vue`'s footer link, not a
@@ -13,13 +13,14 @@ async function openSettings(page) {
 	await expect(page.getByText("Max Rows Returned")).toBeVisible();
 }
 
-/** The AI Provider tab, with its live-state calls mocked. */
-async function openAITab(page, options) {
+/** Open a tab that reads the agents endpoint, with its calls mocked. */
+async function openTab(page, tab, heading, options) {
 	await mockSettings(page);
-	await mockAIStatus(page, options);
+	const writes = await mockAgents(page, options);
 	await openSettings(page);
-	await page.getByRole("button", { name: "AI Provider" }).click();
-	await expect(page.getByRole("heading", { name: "AI Provider" })).toBeVisible();
+	await page.getByRole("button", { name: tab }).click();
+	await expect(page.getByRole("heading", { name: heading })).toBeVisible();
+	return writes;
 }
 
 test.describe("settings", () => {
@@ -61,6 +62,24 @@ test.describe("settings", () => {
 		await expect(maxRows).toHaveValue("250000");
 	});
 
+	test("Appearance switches the theme at once and keeps it after a reload", async ({ page }) => {
+		await mockSettings(page);
+		await page.emulateMedia({ colorScheme: "light" });
+		await openSettings(page);
+		const theme = () => page.evaluate(() => document.documentElement.dataset.theme);
+		await expect.poll(theme).toBe("light");
+
+		await page.getByRole("radio", { name: "Dark" }).click();
+		await expect.poll(theme).toBe("dark");
+		await page.reload();
+		await expect.poll(theme).toBe("dark");
+
+		await openSettings(page);
+		await page.getByRole("radio", { name: "System" }).click();
+		await expect.poll(theme).toBe("light");
+		expect(await page.evaluate(() => localStorage.getItem("nakhoda:theme"))).toBeNull();
+	});
+
 	test("the old dead 'Model Provider' field stays gone", async ({ page }) => {
 		await mockSettings(page);
 		await openSettings(page);
@@ -68,156 +87,54 @@ test.describe("settings", () => {
 	});
 });
 
-/**
- * The Data Store tab. Insights renders `Enable` as a pill switch and both
- * caps unconditionally (`src2/settings/DataStoreSettings.vue`); this port
- * previously rendered a labelled checkbox and hid the caps behind the
- * switch, so an install that had never written the field showed one Off
- * control and nothing else. These grade both halves of that.
- */
-test.describe("settings: Data Store", () => {
-	async function openDataStoreTab(page) {
-		await mockSettings(page);
-		await openSettings(page);
-		await page.getByRole("button", { name: "Data Store" }).click();
-		await expect(page.getByRole("heading", { name: "Data Store" })).toBeVisible();
-	}
-
-	test("Enable is a switch reflecting the saved value, with both caps on screen", async ({ page }) => {
-		await openDataStoreTab(page);
-
-		await expect(page.getByRole("switch")).toHaveAttribute("aria-checked", "true");
-		await expect(page.getByText("Row Limit", { exact: true })).toBeVisible();
-		await expect(page.getByText("Memory Limit", { exact: true })).toBeVisible();
+test.describe("settings: AI Model", () => {
+	test("shows the model every agent runs on and the usage", async ({ page }) => {
+		await openTab(page, "AI Model", "AI Model");
+		await expect(page.getByRole("combobox").first()).toContainText("ChatGPT");
+		await expect(page.getByText("12 / 100")).toBeVisible();
 	});
 
-	test("the caps stay reachable with the store disabled", async ({ page }) => {
-		await openDataStoreTab(page);
-
-		await page.getByRole("switch").click();
-		await expect(page.getByRole("switch")).toHaveAttribute("aria-checked", "false");
-		await expect(page.getByText("Row Limit", { exact: true })).toBeVisible();
-		await expect(page.getByText("Memory Limit", { exact: true })).toBeVisible();
+	test("choosing another model applies it to every agent", async ({ page }) => {
+		const writes = await openTab(page, "AI Model", "AI Model");
+		const apply = page.getByRole("button", { name: "Use for all agents" });
+		await expect(apply).toBeDisabled();
+		await page.getByRole("combobox").first().click();
+		await page.getByRole("option", { name: /Claude/ }).click();
+		await apply.click();
+		await expect.poll(() => writes).toEqual([{ url: "set_model", body: { model: "Claude" } }]);
 	});
 
-	test("flipping Enable saves, and flipping back to the saved value is not dirty", async ({ page }) => {
-		await openDataStoreTab(page);
+	test("with no model enabled it says where to add one", async ({ page }) => {
+		await openTab(page, "AI Model", "AI Model", { agents: { model: null, models: [], agents: [] } });
+		await expect(page.getByRole("link", { name: "Flow Model" })).toBeVisible();
+		await expect(page.getByRole("button", { name: "Use for all agents" })).toHaveCount(0);
+	});
 
-		const saveButton = page.getByRole("button", { name: "Save" });
-		await expect(saveButton).toBeDisabled();
-
-		// A `Check` field round-trips as 0/1 and the switch's model is a
-		// boolean: without `useSettings.js` normalising it, `false !== 0`
-		// would leave Save enabled here forever.
-		await page.getByRole("switch").click();
-		await expect(saveButton).toBeEnabled();
-		await page.getByRole("switch").click();
-		await expect(saveButton).toBeDisabled();
-
-		await page.getByRole("switch").click();
-		await saveButton.click();
-		await expect(saveButton).toBeDisabled();
-		await expect(page.getByRole("switch")).toHaveAttribute("aria-checked", "false");
+	test("the provider blocks are gone", async ({ page }) => {
+		await openTab(page, "AI Model", "AI Model");
+		await expect(page.getByText("OpenRouter")).toHaveCount(0);
 	});
 });
 
-/**
- * The AI Provider tab is a port of Insights' AI Analytics page: one card per
- * provider, and only the selected provider's own credential/model block on
- * screen. These grade that contract - a control that belongs to a provider
- * nobody selected must not be reachable, because every provider stores its
- * credential in a different field (`nakhoda_settings.json`).
- */
-test.describe("settings: AI Provider", () => {
-	test("shows the saved provider selected, with its own config block", async ({ page }) => {
-		await openAITab(page);
-
-		await expect(page.locator("input[type='radio'][value='openrouter']")).toBeChecked();
-		await expect(page.getByRole("heading", { name: "OpenRouter Settings" })).toBeVisible();
-		await expect(page.getByRole("heading", { name: "NVIDIA NIM Settings" })).toHaveCount(0);
+test.describe("settings: Agents", () => {
+	test("lists each dashboard agent with its skills", async ({ page }) => {
+		await openTab(page, "Agents", "Agents");
+		const tax = page.locator("[data-agent='Tax']");
+		await expect(tax.getByText("Tax Intelligence Agent")).toBeVisible();
+		await expect(tax.getByText("1 skill", { exact: true })).toBeVisible();
+		await expect(tax.getByText("tax", { exact: true })).toBeVisible();
+		await expect(page.locator("[data-agent='General']").getByText("0 skills")).toBeVisible();
 	});
 
-	test("switching provider swaps which credential block is on screen", async ({ page }) => {
-		await openAITab(page);
-
-		await page.locator("input[type='radio'][value='nvidia']").check();
-		await expect(page.getByRole("heading", { name: "NVIDIA NIM Settings" })).toBeVisible();
-		await expect(page.getByRole("heading", { name: "OpenRouter Settings" })).toHaveCount(0);
-		await expect(page.getByPlaceholder("nvapi-...")).toBeVisible();
-		await expect(page.getByPlaceholder("sk-or-v1-...")).toHaveCount(0);
-	});
-
-	test("editing a model enables Save, and saving disables it again", async ({ page }) => {
-		await openAITab(page);
-
-		const saveButton = page.getByRole("button", { name: "Save" });
-		await expect(saveButton).toBeDisabled();
-
-		await page.locator("select").first().selectOption("google/gemma-4-31b-it:free");
-		await expect(saveButton).toBeEnabled();
-
-		await saveButton.click();
-		await expect(saveButton).toBeDisabled();
-	});
-
-	test("Test refuses to probe before a key is entered, then reports the result", async ({ page }) => {
-		await openAITab(page);
-
-		await page.getByRole("button", { name: "Test" }).click();
-		await expect(page.getByText("API key required")).toBeVisible();
-
-		await page.getByPlaceholder("sk-or-v1-...").fill("sk-or-v1-testkey");
-		await page.getByRole("button", { name: "Test" }).click();
-		await expect(page.getByText("Connected").first()).toBeVisible();
-	});
-
-	test("a failed probe reports the backend's own error", async ({ page }) => {
-		await openAITab(page, {
-			testResult: { success: false, error: "The endpoint rejected this credential (HTTP 401)." },
-		});
-
-		await page.getByPlaceholder("sk-or-v1-...").fill("sk-or-v1-badkey");
-		await page.getByRole("button", { name: "Test" }).click();
-		await expect(page.getByText("The endpoint rejected this credential (HTTP 401).")).toBeVisible();
-	});
-
-	test("the usage strip reports what the status endpoint says, not the form", async ({ page }) => {
-		await openAITab(page);
-
-		// `ai_quota_used` (12) is the *server's* count, not `daily_ai_quota`
-		// (100) which the form owns - the strip must show the former over the
-		// latter, so scope to the card rather than matching a bare "12"
-		// anywhere on a page full of model ids.
-		const quotaCard = page.locator("div").filter({ hasText: "Quota This Window" }).last();
-		await expect(quotaCard).toContainText("12");
-		await expect(quotaCard).toContainText("/ 100");
-
-		const lastAnswer = page.locator("div").filter({ hasText: "Last Answer" }).last();
-		await expect(lastAnswer).not.toContainText("Never");
-	});
-
-	test("ChatGPT Subscription mode replaces the API key box with a device login", async ({ page }) => {
-		await openAITab(page);
-
-		await page.locator("input[type='radio'][value='openai']").check();
-		await expect(page.getByPlaceholder("sk-...").first()).toBeVisible();
-
-		await page.getByRole("combobox").first().selectOption("ChatGPT Subscription");
-		await expect(page.getByRole("button", { name: "Connect ChatGPT" })).toBeVisible();
-		await expect(page.getByPlaceholder("sk-...")).toHaveCount(0);
-	});
-
-	test("turning AI off hides every provider control", async ({ page }) => {
-		await openAITab(page);
-
-		// The Enable control is the shared pill switch (`role="switch"`), not a
-		// checkbox - `uncheck()` only drives real checkbox/radio inputs.
-		await page.getByRole("switch").first().click();
-		await expect(page.getByRole("switch").first()).toHaveAttribute("aria-checked", "false");
-		await expect(page.getByRole("heading", { name: "OpenRouter Settings" })).toHaveCount(0);
-		await expect(page.locator("input[type='radio'][value='openrouter']")).toHaveCount(0);
-		// The switch itself, and Save, must survive - otherwise the change
-		// could never be persisted.
-		await expect(page.getByRole("button", { name: "Save" })).toBeEnabled();
+	test("saving guidance sends it for that dashboard only", async ({ page }) => {
+		const writes = await openTab(page, "Agents", "Agents");
+		const tax = page.locator("[data-agent='Tax']");
+		const save = tax.getByRole("button", { name: "Save guidance" });
+		await expect(save).toBeDisabled();
+		await tax.locator("textarea").fill("Quote KES. File by the 20th.");
+		await save.click();
+		await expect
+			.poll(() => writes)
+			.toEqual([{ url: "update_agent", body: { dashboard_type: "Tax", guidance: "Quote KES. File by the 20th." } }]);
 	});
 });

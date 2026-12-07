@@ -12,15 +12,19 @@ built page has no `boot` in its Jinja context and every whitelisted call
 from the SPA is rejected with `CSRFTokenError`.
 """
 
+from urllib.parse import quote
+
 import frappe
 from frappe.utils import get_fullname, get_system_timezone
-
-from nakhoda.nakhoda.doctype.nakhoda_settings.nakhoda_settings import setting_enabled
 
 no_cache = 1
 
 
 def get_context(context):
+	# A Guest would get a shell whose every call is 403 ("Access restricted" on every page).
+	if frappe.session.user == "Guest":
+		frappe.local.flags.redirect_location = f"/login?redirect-to={quote(frappe.request.path)}"
+		raise frappe.Redirect
 	csrf_token = frappe.sessions.get_csrf_token()
 	frappe.db.commit()
 	context.boot = {
@@ -45,32 +49,11 @@ def get_context(context):
 			# is not to offer it.
 			"has_desk_access": frappe.get_cached_value("User", str(frappe.session.user), "user_type")
 			== "System User",
-			# Who may import into the warehouse and write settings. Both roles
-			# already hold write on `Nakhoda Settings` and `Nakhoda Data Source`
-			# (see those doctypes' `permissions`), so the UI gates on the same
+			# Who may write settings. Both roles already hold write on
+			# `Nakhoda Settings` (see that doctype's `permissions`), so the UI gates on the same
 			# pair rather than inventing a third notion of "admin" that could
 			# drift from what the endpoints actually enforce.
 			"is_admin": bool({"Nakhoda Admin", "System Manager"} & set(frappe.get_roles())),
-			# Whether the Data Store is switched on, so the sidebar can drop
-			# that one nav entry exactly as Insights' `AppSidebar.vue:167`
-			# does (`hidden: !settings.doc.enable_data_store`). It travels in
-			# boot rather than being read client-side, which is where Insights
-			# reads it, for two reasons:
-			#
-			# - `Nakhoda Settings` grants read to `System Manager` /
-			#   `Nakhoda Admin` only, while `Insights Settings` grants it to
-			#   `Insights User` too - a client-side GET would 403 for an
-			#   ordinary `Nakhoda User` and the link would then hang on
-			#   whatever the failure defaulted to.
-			# - It costs nothing here and one request per boot there.
-			#
-			# `setting_enabled` rather than the raw field: this is the same
-			# helper `api/data_store.py:data_store_enabled` gates imports
-			# with, so a hidden link and a refused import can never disagree.
-			# Imported from the doctype module, not `api.data_store`, because
-			# that module pulls in `connectors` and therefore `ibis` - a heavy
-			# import to pay on every page render.
-			"data_store_enabled": setting_enabled("enable_data_store"),
 			# Every timestamp Frappe hands the SPA is naive and written in
 			# *this* zone, not the reader's (`utils/data.py:388`). Read as
 			# browser-local - which is what `Date` does with

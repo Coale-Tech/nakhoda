@@ -36,7 +36,11 @@ import frappe
 import requests
 from frappe import _
 
+from nakhoda.intelligence.ai.credentials import clear_password, store_password
+
 DOCTYPE = "Nakhoda Settings"
+# Password fields: they go through Frappe's encrypted store, never `tabSingles` in the clear.
+SECRETS = ("kimi_oauth_access_token", "kimi_oauth_refresh_token")
 
 # Public Kimi CLI client id, as used by the Kimi Code device flow.
 CLIENT_ID = "17e5f671-d194-4dfb-9706-5516cb48c098"
@@ -131,12 +135,15 @@ def _persist(tokens: dict[str, Any]) -> str:
 	for fieldname, value in updates.items():
 		if fieldname == "kimi_oauth_refresh_token" and not value:
 			continue
-		frappe.db.set_single_value(DOCTYPE, fieldname, value)
+		if fieldname in SECRETS:
+			store_password(fieldname, value, DOCTYPE)
+		else:
+			frappe.db.set_single_value(DOCTYPE, fieldname, value)
 	frappe.db.commit()  # nosemgrep - land the newly minted credential now, not at request end
 	return label
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def start_kimi_login() -> dict[str, Any]:
 	"""Ask Kimi for a device code and hand the operator something to type in at
 	the verification URL."""
@@ -164,7 +171,7 @@ def start_kimi_login() -> dict[str, Any]:
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def poll_kimi_login() -> dict[str, Any]:
 	"""Ask once whether the operator has approved the device code yet - the
 	browser tab drives the retry cadence, this only answers the current
@@ -204,7 +211,7 @@ def poll_kimi_login() -> dict[str, Any]:
 	return {"success": False, "status": "error", "error": fallback_message}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def disconnect_kimi() -> dict[str, Any]:
 	"""Forget the stored subscription credential and fall back to the API key."""
 	_guard()
@@ -216,7 +223,10 @@ def disconnect_kimi() -> dict[str, Any]:
 		"moonshot_auth_mode": "API Key",
 	}
 	for fieldname, value in reset_fields.items():
-		frappe.db.set_single_value(DOCTYPE, fieldname, value)
+		if fieldname in SECRETS:
+			clear_password(fieldname, DOCTYPE)
+		else:
+			frappe.db.set_single_value(DOCTYPE, fieldname, value)
 	frappe.db.commit()  # nosemgrep - land the disconnect now, not at request end
 	frappe.cache().delete_value(PENDING_CACHE_KEY)
 	return {"success": True}
@@ -226,6 +236,7 @@ def disconnect_kimi() -> dict[str, Any]:
 def kimi_auth_status() -> dict[str, Any]:
 	"""Read-only view of the stored credential - the caller learns whether one
 	exists and whether it has gone stale, never the token itself."""
+	frappe.has_permission(DOCTYPE, "read", throw=True)
 	settings = frappe.get_single(DOCTYPE)
 	expires_at = int(getattr(settings, "kimi_oauth_expires_at", 0) or 0)
 	return {

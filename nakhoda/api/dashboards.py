@@ -13,9 +13,8 @@ the method returns).
 all: `api/templates.py:get_dashboard_data` computes the metric strip in one
 execution but never touches `panels[]`, so until now every chart on a
 dashboard had a layout, a title and no numbers. It deliberately reuses that
-function's execution path - `for_connector` resolver, `pipeline.run`, the
-settings' cache TTL and row cap - rather than growing a second one, so row and
-column policies and caching apply identically to a panel and a metric.
+function's execution path - `engine.run.run_pipeline` - rather than growing
+a second one, so table permissions apply identically to a panel and a metric.
 """
 
 from __future__ import annotations
@@ -26,10 +25,8 @@ import frappe
 from frappe import _
 
 from nakhoda.agent import charts
-from nakhoda.engine import cache, pipeline
 from nakhoda.engine.dashboard import normalise
-from nakhoda.engine.permissions import for_connector
-from nakhoda.nakhoda.doctype.nakhoda_query.nakhoda_query import provider as query_provider
+from nakhoda.engine.run import run_pipeline
 
 DOCTYPE = "Nakhoda Intelligence Template"
 
@@ -130,14 +127,14 @@ def panel_data(dashboard_name: str, panel_id: str, limit: int | None = None) -> 
 
 	Two panel shapes, one execution path:
 
-	* a panel naming a `Nakhoda Query` runs that query's operations, plus a
+	* a panel naming a stored query (`Insights Query v3`, read by stock
+	  Insights' own permission check) runs it as a query reference, plus a
 	  `summarize` built from its `dimension`/`measure` when it has them;
 	* a shipped panel (no `query`) runs the dashboard's own `source` verified
 	  query, plus the metric expression its `measure` resolves to.
 
-	Both go through `pipeline.run` with the caller's `for_connector` resolver,
-	so a user who may not read a column does not get it here either, and the
-	result is cached under the same TTL as every other execution surface.
+	Both go through `engine.run.run_pipeline`, so a user who may not read a
+	table does not get it here either.
 	"""
 	doc = frappe.get_doc(DOCTYPE, dashboard_name)
 	doc.check_permission("read")
@@ -145,9 +142,8 @@ def panel_data(dashboard_name: str, panel_id: str, limit: int | None = None) -> 
 	panel = _panel(panels, panel_id)
 
 	if panel.get("query"):
-		query = frappe.get_doc("Nakhoda Query", panel["query"])
-		query.check_permission("read")
-		base, data_source = frappe.parse_json(query.get("operations")), query.get("data_source")
+		base = [{"type": "source", "table": {"type": "query", "query_name": panel["query"]}}]
+		data_source = None
 		expr = None
 	else:
 		if not doc.get("source"):
@@ -160,28 +156,15 @@ def panel_data(dashboard_name: str, panel_id: str, limit: int | None = None) -> 
 	step = _summarize(panel.get("dimension"), panel.get("measure"), expr)
 	ops = [*base, step] if step else list(base)
 
-	settings = frappe.get_cached_doc("Nakhoda Settings")
-	source = frappe.get_cached_doc("Nakhoda Data Source", data_source)
-	connector = source.connector()
-	queries = query_provider(str(data_source))
-	result = pipeline.run(
-		ops,
-		for_connector(connector, str(frappe.session.user)),
-		connector,
-		cap=int(limit or settings.get("max_rows") or 100_000),
-		ttl=int(settings.get("cache_ttl") or cache.DEFAULT_TTL),
-		queries=queries,
-	)
-
-	columns = list(result.frame.columns)
-	semantic_types, field_display_names = charts.semantics(columns, ops, queries)
+	result = run_pipeline(ops, data_source, int(limit) if limit else None)
+	semantic_types, field_display_names = charts.semantics(result["columns"], ops)
 	return {
-		"columns": columns,
-		"rows": result.frame.to_dict(orient="records"),
-		"row_count": len(result.frame),
+		"columns": result["columns"],
+		"rows": result["rows"],
+		"row_count": result["row_count"],
 		"chart_type": panel.get("chart_type"),
 		"title": panel.get("title"),
 		"semantic_types": semantic_types,
 		"field_display_names": field_display_names,
-		"execution_time": result.elapsed,
+		"execution_time": result["execution_time"],
 	}

@@ -16,7 +16,6 @@
   "verified_by",
   "verified_on",
   "execution_section",
-  "cache_key",
   "last_row_count",
   "last_execution_time",
   "last_executed_on",
@@ -43,7 +42,7 @@
    "fieldtype": "Link",
    "in_list_view": 1,
    "label": "Data Source",
-   "options": "Nakhoda Data Source",
+   "options": "Insights Data Source v3",
    "reqd": 1
   },
   {
@@ -82,13 +81,6 @@
    "fieldname": "execution_section",
    "fieldtype": "Section Break",
    "label": "Last Execution"
-  },
-  {
-   "description": "Digest of the compiled SQL and the backend it ran against. Permissions compile into that SQL, so two viewers with different access cannot share an entry.",
-   "fieldname": "cache_key",
-   "fieldtype": "Data",
-   "label": "Cache Key",
-   "read_only": 1
   },
   {
    "fieldname": "last_row_count",

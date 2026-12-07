@@ -1,19 +1,17 @@
 import { computed, reactive, ref } from "vue";
 import { useCall } from "frappe-ui";
 
-import { useSessionStore } from "../stores/session.js";
-
 /**
  * `Nakhoda Settings` is a Single doctype - one row, no `name` param needed
  * beyond the doctype name itself (Frappe's REST convention for Singles).
- * Mirrors `useQuery.js` / `useSources.js`: raw `useCall` against the v2
+ * Raw `useCall` against the v2
  * document API, not frappe-ui's `useDoc` - this app has no other doctype
  * resource wired through `useDoc`, so a second convention here would be the
  * one inconsistency in the composables directory.
  *
  * The field list is data (`EDITABLE` / `READONLY`), not six hand-maintained
  * copies of the same names. It used to be the latter, which was survivable for
- * three fields and is not for the ~20 the AI Provider tab now carries: every
+ * three fields and is not for a long list: every
  * added field meant six edits, and one missed copy is a control that silently
  * never saves.
  *
@@ -28,8 +26,8 @@ import { useSessionStore } from "../stores/session.js";
  * would clobber a value the server just changed.
  *
  * Module-level singleton (ported from Insights' `src2/settings/settings.ts`
- * `let settings = undefined` pattern) - `Settings.vue` renders General /
- * AI Provider / Data Store / Permissions as separate tabs that each call
+ * `let settings = undefined` pattern) - `Settings.vue` renders General / AI
+ * Model / Agents / Semantic Model / Permissions as separate tabs that each call
  * `useSettings()` independently; without a shared instance, switching tabs
  * would refetch from the server and drop whatever the other tab hadn't
  * saved yet.
@@ -40,43 +38,15 @@ const EDITABLE = [
 	"max_rows",
 	"cache_ttl",
 	"strict_columns",
-	// -- Data Store tab ------------------------------------------------------
-	"enable_data_store",
-	"max_records_to_sync",
-	"max_memory_usage",
-	// -- AI Provider tab, mirroring Insights' AI Analytics field set --------
-	"enable_ai",
-	"ai_provider",
-	"openrouter_api_key",
-	"ai_model",
-	"ai_model_fallback",
-	"openai_auth_mode",
-	"openai_api_key",
-	"openai_base_url",
-	"openai_model",
-	"nvidia_api_key",
-	"nvidia_model",
-	"ollama_base_url",
-	"ollama_api_key",
-	"ollama_model",
-	"moonshot_auth_mode",
-	"moonshot_api_key",
-	"moonshot_model",
 	"quota_reset_schedule",
 	"daily_ai_quota",
 ];
 
 /** Backend-owned fields the page displays but must never write back. */
-const READONLY = [
-	"chatgpt_oauth_account_label",
-	"kimi_oauth_account_label",
-	"ai_quota_used",
-	"last_ai_answer",
-	"quota_window_start",
-];
+const READONLY = ["ai_quota_used", "last_ai_answer", "quota_window_start"];
 
 /** Check fields, normalised to 0/1 so `isDirty` never sees `false !== 0`. */
-const CHECKBOXES = new Set(["strict_columns", "enable_data_store", "enable_ai"]);
+const CHECKBOXES = new Set(["strict_columns"]);
 
 const ALL = [...EDITABLE, ...READONLY];
 
@@ -109,14 +79,6 @@ function makeSettings() {
 	function load(data) {
 		for (const fieldname of ALL) doc[fieldname] = normalise(fieldname, data[fieldname]);
 		saved.value = snapshot(data, EDITABLE);
-		// The sidebar's one conditional entry is seeded from boot, which is a
-		// page-load snapshot. This is the only place in the app that learns a
-		// newer value - both the GET and the PUT land here - so writing
-		// through means an admin who flips Enable sees the Data Store link
-		// appear or disappear on Save, without a reload. Insights gets this
-		// for free because its sidebar reads the settings doc directly; that
-		// is not open to a `Nakhoda User` here (see `www/_nakhoda.py`).
-		useSessionStore().setDataStoreEnabled(doc.enable_data_store);
 	}
 
 	const getCall = useCall({

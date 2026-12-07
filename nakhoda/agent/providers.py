@@ -186,9 +186,7 @@ def enabled(settings=None) -> bool:
 	An *absent* value is not "off": the field defaults to 1
 	(`nakhoda_settings.json`), and a Single whose row was written before the
 	field existed - or a fresh install nobody has saved settings on - has no
-	row for it at all. `setting_enabled` is where that rule lives; the Data
-	Store's own switch needs the identical treatment, so the two share it
-	rather than keeping a copy each.
+	row for it at all. `setting_enabled` is where that rule lives.
 	"""
 	from nakhoda.nakhoda.doctype.nakhoda_settings.nakhoda_settings import setting_enabled
 

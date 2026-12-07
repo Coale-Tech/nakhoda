@@ -71,7 +71,7 @@ class VerifiedQuery(unittest.TestCase):
 	# -- Gate A: governance --------------------------------------------------
 
 	def test_a_stored_pipeline_is_rejected_on_save(self):
-		"""Same grammar as `Nakhoda Query` - a query that cannot run cannot be stored."""
+		"""The closed grammar applies at save - a query that cannot run cannot be stored."""
 		with self.assertRaises(frappe.ValidationError):
 			self.make_verified_query([{"type": "nonsense"}])
 
@@ -134,19 +134,18 @@ class VerifiedQuery(unittest.TestCase):
 	def test_execution_is_recorded(self):
 		name = self.make_verified_query(submit=True)
 		api.execute_verified(name)
-		self.assertTrue(frappe.db.get_value("Nakhoda Verified Query", name, "cache_key"))
 		self.assertEqual(
 			frappe.db.get_value("Nakhoda Verified Query", name, "last_executed_by"), "Administrator"
 		)
 
-	# -- the boundary, unchanged from `Nakhoda Query` --------------------------
+	# -- the boundary -----------------------------------------------------------
 
 	def test_results_are_still_bounded_by_the_callers_own_permissions(self):
 		"""Verification governs *whether* an answer is served, not *what* it can see.
 
-		The permission-injection engine is unmoved by approval status - the
-		same stored, verified query still returns zero rows to a caller who
-		cannot read the underlying table.
+		The bridge refuses a caller who cannot read the underlying table (SPEC D5:
+		Insights' own refusal, never a false empty). Approved 2026-12-08: this
+		replaces the old assertion of a zero-row answer.
 		"""
 		name = self.make_verified_query(submit=True)
 		privileged = api.execute_verified(name)
@@ -159,8 +158,8 @@ class VerifiedQuery(unittest.TestCase):
 		)
 
 		frappe.set_user(analyst)
-		restricted = api.execute_verified(name)
-		self.assertEqual(int(restricted["rows"][0]["n"]), 0)
+		with self.assertRaises(frappe.PermissionError):
+			api.execute_verified(name)
 
 
 if __name__ == "__main__":

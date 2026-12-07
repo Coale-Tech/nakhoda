@@ -2,7 +2,7 @@
 import { Badge, Button, Textarea } from "frappe-ui";
 
 /**
- * The question box, shared by the Ask route and a workbook's Ask panel.
+ * The question box, shared by the Ask route and the dashboard Ask panel.
  *
  * Extracted rather than copied: the two badges are the product's claim about
  * every question asked anywhere in this app (`14-frontend-design.md` §0 - the

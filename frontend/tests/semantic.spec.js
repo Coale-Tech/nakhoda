@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { frappeError, mockBoot } from "./fixtures/data_store.js";
+import { frappeError, mockBoot } from "./fixtures/boot.js";
 import { COVERAGE, mockSemantic, ORPHAN_CHILD, SALES_INVOICE } from "./fixtures/semantic.js";
 import { mockSettings } from "./fixtures/settings.js";
 
@@ -29,7 +29,7 @@ import { mockSettings } from "./fixtures/settings.js";
  * such a payload open for an hour.
  */
 async function openSemanticTab(page, options) {
-	await mockBoot(page, { isAdmin: true });
+	await mockBoot(page);
 	await mockSettings(page);
 	await mockSemantic(page, options);
 	await page.goto("./");

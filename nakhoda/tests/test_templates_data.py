@@ -3,7 +3,7 @@
 """Live proof for `get_dashboard_data` - success criterion 1's "renders data"
 half. `test_templates.py` proves shipping/versioning; this proves a real
 instantiated dashboard actually computes its metrics end to end, through the
-same `engine.pipeline.run` every other execution surface uses, against the
+same `engine.run.run_pipeline` every other execution surface uses, against the
 real site database (no mocks) - the way `test_agent_live.py` proves the chat
 round-trip live rather than through `route`/`providers.complete` mocks.
 """
@@ -17,6 +17,7 @@ try:
 	import frappe
 
 	from nakhoda.api import templates as api_templates
+	from nakhoda.engine.run import default_source
 except ImportError:
 	frappe = None
 	api_templates = None
@@ -38,18 +39,7 @@ class DashboardData(unittest.TestCase):
 		frappe.db.rollback()
 
 	def _data_source(self) -> str:
-		existing = frappe.get_all(
-			"Nakhoda Data Source", filters={"source_type": "Site Database"}, pluck="name", limit=1
-		)
-		if existing:
-			return existing[0]
-		return (
-			frappe.get_doc(
-				{"doctype": "Nakhoda Data Source", "title": "Site Database", "source_type": "Site Database"}
-			)
-			.insert(ignore_permissions=True)
-			.name
-		)
+		return default_source()
 
 	def _verified_query(self, data_source: str) -> str:
 		doc = frappe.get_doc(

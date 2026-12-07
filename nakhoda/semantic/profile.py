@@ -85,10 +85,14 @@ def row_counts() -> dict[str, int]:
 	whether a table is used at all, not how used it is.
 	"""
 	import frappe
+	from pypika import CustomFunction
 
-	rows = frappe.db.sql(
-		"""SELECT table_name, table_rows FROM information_schema.tables
-		   WHERE table_schema = DATABASE() AND table_name LIKE 'tab%%'"""
+	tables = frappe.qb.Schema("information_schema").tables
+	rows = (
+		frappe.qb.from_(tables)
+		.select(tables.table_name, tables.table_rows)
+		.where((tables.table_schema == CustomFunction("DATABASE", [])()) & tables.table_name.like("tab%"))
+		.run()
 	)
 	return {name[3:]: int(count or 0) for name, count in rows}
 
@@ -129,19 +133,22 @@ def _columns(meta) -> list[str]:
 def _scan(name: str, columns: list[str]) -> list[str]:
 	"""Which of these columns hold no value in any row, in one aggregate pass.
 
-	Identifiers are interpolated because SQL cannot parameterise them, and they are
-	safe by construction rather than by escaping: both the table and every column came
-	out of `frappe.get_meta` and were confirmed present by `frappe.db.has_column`,
-	which reads `information_schema`. No caller-supplied string reaches this query.
+	The identifiers go through `frappe.qb`, which quotes them. Both the table and every
+	column also came out of `frappe.get_meta` and were confirmed present by
+	`frappe.db.has_column`, which reads `information_schema`, so no caller-supplied
+	string reaches this query.
 
 	Empty means NULL or the empty string. It deliberately does not mean zero: `0` is
 	the answer to "how many returns" and a `Check` column of all zeroes is a fact
 	about the business, not an unused field.
 	"""
 	import frappe
+	from pypika import Case
+	from pypika.functions import Sum
 
-	filled = ", ".join(f"SUM(CASE WHEN `{c}` IS NULL OR `{c}` = '' THEN 0 ELSE 1 END)" for c in columns)
-	row = frappe.db.sql(f"SELECT {filled} FROM `tab{name}`")[0]
+	table = frappe.qb.DocType(name)
+	filled = [Sum(Case().when(table[c].isnull() | (table[c] == ""), 0).else_(1)) for c in columns]
+	row = frappe.qb.from_(table).select(*filled).run()[0]
 	return [c for c, count in zip(columns, row, strict=True) if not int(count or 0)]
 
 

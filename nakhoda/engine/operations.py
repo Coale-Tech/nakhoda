@@ -73,7 +73,7 @@ OPERATIONS = ("source", "join", "filter", "select", "summarize", "order_by", "li
 TableResolver = Callable[[str], ir.Table]
 
 #: Resolves a stored query's name to its operations. Supplied by the caller for
-#: the same reason `TableResolver` is: reading a `Nakhoda Query` row is a
+#: the same reason `TableResolver` is: reading a stored query is a
 #: document concern, and this module never imports Frappe. Without one, a
 #: pipeline that reads another query is refused rather than silently emptied.
 QueryProvider = Callable[[str], Any]

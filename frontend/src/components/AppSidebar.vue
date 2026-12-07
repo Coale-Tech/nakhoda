@@ -1,10 +1,10 @@
 <script setup>
-import { computed, ref } from "vue";
+import { ref } from "vue";
 import { useRoute } from "vue-router";
 import { useStorage } from "@vueuse/core";
 import SidebarLink from "./SidebarLink.vue";
 import Settings from "../settings/Settings.vue";
-import { useSessionStore } from "../stores/session.js";
+import { DOMAIN_DASHBOARDS, INTELLIGENCE_DASHBOARDS } from "../intelligence/helpers/dashboards";
 
 /**
  * Persistent left navigation for the workbench, styled after Insights'
@@ -12,10 +12,14 @@ import { useSessionStore } from "../stores/session.js";
  * grouped links, an uppercase group label per section, and a collapse toggle
  * pinned to the bottom. The collapsed preference persists across sessions
  * the same way Insights does it, keyed per-app so the two don't collide.
+ *
+ * Navigation covers what Nakhoda owns (Ask), the Coale intelligence
+ * dashboards (built from the one registry in `intelligence/helpers/dashboards.ts`,
+ * so a new domain is one registry row) plus one link out to
+ * the stock Frappe Insights app, which owns workbooks, queries and data sources.
  */
 const route = useRoute();
 const isCollapsed = useStorage("nakhoda:sidebarCollapsed", false);
-const session = useSessionStore();
 
 /**
  * Served by Frappe's asset pipeline (`nakhoda/public/nakhoda-logo.png`,
@@ -27,54 +31,33 @@ const session = useSessionStore();
 const logoUrl = "/assets/nakhoda/nakhoda-logo.png";
 
 /**
- * `computed`, not a constant, for exactly one link: Insights hides its Data
- * Store entry when the store is switched off
- * (`src2/components/AppSidebar.vue:167`, `hidden: !settings.doc.enable_data_store`)
- * and it is the only conditional entry in that sidebar either. The route
- * stays registered, as it does in Insights - a bookmark or a back button
- * still resolves, and `DataStorePage.vue` says why the import affordances
- * are gone rather than offering buttons `api/data_store.py` would refuse.
- *
- * The flag comes from the session store (boot-seeded, write-through on
- * Settings save) rather than a settings GET here: this component mounts for
- * every user, and `Nakhoda Settings` is unreadable to a plain `Nakhoda User`.
+ * Workbooks, queries and data sources are stock Frappe Insights' job now, so
+ * the one entry for them is a plain `<a>` (`href`, not `to`) to the Insights
+ * SPA - a full page load, since Insights is a separate app, not a route here.
  */
-const navGroups = computed(() => [
+const executive = INTELLIGENCE_DASHBOARDS.find((d) => d.id === "executive");
+// Registry icons are lucide-vue-next components, not `lucide-*` classes, so they
+// travel as `iconComponent` and render through SidebarLink's `icon` slot.
+const fromRegistry = (d) => ({ label: d.label, iconComponent: d.icon, to: d.route });
+
+const navGroups = [
 	{
 		label: "Workbench",
 		links: [
 			{ label: "Ask", icon: "lucide-message-circle", to: "Ask" },
-			{ label: "Dashboards", icon: "lucide-layout-grid", to: "Dashboards", isActive: (n) => n === "Dashboard" },
-			{
-				label: "Workbooks",
-				icon: "lucide-book-open",
-				to: "Workbooks",
-				isActive: (n) => n === "Workbook" || n === "Workbook Item",
-			},
-			{ label: "Queries", icon: "lucide-database", to: "Queries", isActive: (n) => n === "Query" },
 		],
 	},
+	{ label: "Executive", links: [fromRegistry(executive)] },
+	{ label: "Intelligence", links: DOMAIN_DASHBOARDS.map(fromRegistry) },
+	{ label: "Explore", links: [{ label: "Search", icon: "lucide-search", to: "CrossDashboardSearch" }] },
 	{
-		label: "Data",
-		links: [
-			{
-				label: "Data Sources",
-				icon: "lucide-plug",
-				to: "Data Sources",
-				isActive: (n) => n === "Data Sources" || n === "Data Source Tables" || n === "Data Source Table",
-			},
-			{
-				label: "Data Store",
-				icon: "lucide-server",
-				to: "Data Store",
-				hidden: !session.dataStoreEnabled,
-			},
-		],
+		label: "Insights",
+		links: [{ label: "Open Insights", icon: "lucide-external-link", href: "/insights" }],
 	},
-]);
+];
 
 function isGroupLinkActive(link) {
-	return link.isActive ? link.isActive(route.name) : route.name === link.to;
+	return route.name === link.to;
 }
 
 // Not a route: mirrors Insights' `AppSidebar.vue`, which opens Settings as
@@ -90,7 +73,7 @@ const showSettingsDialog = ref(false);
 		class="flex h-full flex-col justify-between border-r border-outline-gray-2 bg-surface-gray-1 transition-all duration-300 ease-in-out motion-reduce:transition-none"
 		:class="isCollapsed ? 'w-12' : 'w-56'"
 	>
-		<div class="flex flex-col overflow-hidden">
+		<div class="flex min-h-0 flex-col overflow-hidden">
 			<div class="flex h-12 items-center gap-2 overflow-hidden px-3">
 				<img :src="logoUrl" alt="" class="h-6 w-6 flex-shrink-0 rounded" />
 				<span
@@ -108,17 +91,27 @@ const showSettingsDialog = ref(false);
 					>
 						{{ group.label }}
 					</div>
-					<template v-for="link in group.links" :key="link.to">
-						<SidebarLink
-							v-if="!link.hidden"
-							class="my-0.5"
-							:icon="link.icon"
-							:label="link.label"
-							:to="link.to"
-							:is-active="isGroupLinkActive(link)"
-							:is-collapsed="isCollapsed"
-						/>
-					</template>
+					<SidebarLink
+						v-for="link in group.links"
+						:key="link.label"
+						class="my-0.5"
+						:icon="link.icon"
+						:label="link.label"
+						:to="link.to"
+						:href="link.href"
+						:is-active="isGroupLinkActive(link)"
+						:is-collapsed="isCollapsed"
+					>
+						<template v-if="link.iconComponent" #icon>
+							<span class="grid h-5 w-6 flex-shrink-0 place-items-center">
+								<component
+									:is="link.iconComponent"
+									class="size-4 text-ink-gray-6"
+									aria-hidden="true"
+								/>
+							</span>
+						</template>
+					</SidebarLink>
 				</template>
 			</div>
 		</div>
