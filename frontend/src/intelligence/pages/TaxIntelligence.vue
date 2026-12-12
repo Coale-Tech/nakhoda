@@ -1901,7 +1901,7 @@ const rcmScaleMax = computed(() =>
             <div class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
               <List
                 :columns="['minmax(5rem,1fr)', '8rem', '3.5rem', 'minmax(6rem,1fr)']"
-                class="min-w-[380px] text-sm"
+                class="list-row-px-3 min-w-[400px] text-sm"
                 aria-label="Control status by tax area"
               >
                 <ListHeader>
@@ -1927,7 +1927,7 @@ const rcmScaleMax = computed(() =>
             <div class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
               <List
                 :columns="['minmax(8rem,10rem)', 'minmax(5.5rem,9rem)', '7rem', 'minmax(7rem,1fr)']"
-                class="min-w-[460px] text-sm"
+                class="list-row-px-3 min-w-[480px] text-sm"
                 :aria-label="`Compliance measures reported as ${g.label.toLowerCase()}`"
               >
                 <ListHeader>
@@ -1954,7 +1954,7 @@ const rcmScaleMax = computed(() =>
           <div class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
             <List
               :columns="['minmax(7rem,1fr)', '9rem', 'repeat(4,minmax(8rem,1fr))', '5rem']"
-              class="min-w-[980px] text-sm"
+              class="list-row-px-3 min-w-[1000px] text-sm"
               aria-label="Control status by tax area"
             >
               <ListHeader>
