@@ -26,6 +26,7 @@ patterns because `'Input Tax CGST RCM'` matches both.
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 
@@ -70,9 +71,27 @@ def _enrich_tds_section(account_head: str) -> Dict[str, Any]:
     """Match a GL account head to a known TDS section and return its metadata."""
     head_upper = (account_head or "").upper()
     for code, meta in _TDS_SECTIONS.items():
-        if code in head_upper:
+        if re.search(rf"(?<![A-Z0-9]){code}(?![A-Z0-9])", head_upper):
             return {"section_code": code, **meta}
     return {"section_code": "", "description": account_head or "", "rate_pct": None, "threshold": ""}
+
+
+def _tds_account_sections(company):
+    account = frappe.qb.DocType("Tax Withholding Account")
+    category = frappe.qb.DocType("Tax Withholding Category")
+    rows = (
+        frappe.qb.from_(account).join(category).on(account.parent == category.name)
+        .select(account.account, category.name, category.category_name)
+        .where(account.company == company).run(as_dict=True)
+    )
+    mapped = {}
+    for row in rows:
+        meta = _enrich_tds_section(f"{row.name} {row.category_name or ''}")
+        if meta["section_code"]:
+            mapped.setdefault(row.account, {})[meta["section_code"]] = meta
+    # Shared accounts do not identify a section without invoice-level evidence.
+    return {account: next(iter(sections.values())) for account, sections in mapped.items()
+            if len(sections) == 1}
 
 
 # ---------------------------------------------------------------------------
@@ -112,6 +131,8 @@ EINVOICE_COMPLIANCE: Dict[str, Any] = {
     "itc_time_limit": "earlier of 30 Nov of the following FY or the GSTR-9 filing date (Sec 16(4))",
     "itc_requires_supplier_filing": "Sec 16(2)(aa): credit only if the invoice appears in GSTR-2B",
     "rule_37_days": 180,   # ITC reversal if the supplier is unpaid within 180 days
+    # The one coverage target both the Tax and Risk pages rate against (95% or more is covered).
+    "coverage_target_pct": 95,
 }
 
 # `gst_category` values that require an IRN. India Compliance's standard set is
@@ -638,12 +659,23 @@ def get_itc_health(intelligence, start: date, end: date) -> Dict[str, Any]:
     }
 
 
+def engine_gap(exc: Exception) -> bool:
+    """A DuckDB catalog error: the warehouse lacks a table the query reads.
+
+    That is a setup fault, not an empty section; swallowing it reports zeros as
+    if they were real tax figures.
+    """
+    return type(exc).__name__ == "CatalogException"
+
+
 def _scalar_or(expr: ir.Value, default: float = 0.0) -> float:
     """Execute an Ibis scalar expression and coerce to float, falling back
     to `default` on empty / None."""
     try:
         df = expr.execute()
-    except Exception:
+    except Exception as exc:
+        if engine_gap(exc):
+            raise
         return default
     if df is None:
         return default
@@ -689,7 +721,8 @@ def get_tds_summary(intelligence, start: date, end: date) -> Dict[str, Any]:
     ptc = t("Purchase Taxes and Charges")
     joined = pi.join(ptc, pi["name"] == ptc["parent"], how="inner")
     tds_head = ptc["account_head"].lower()
-    tds_cond = tds_head.like("%tds%") | tds_head.like("%tax deducted%")
+    section_map = _tds_account_sections(intelligence.company)
+    tds_cond = tds_head.like("%tds%") | tds_head.like("%tax deducted%") | ptc["account_head"].isin(list(section_map))
     filtered = joined.filter(tds_cond)
     payable_agg = (
         filtered.group_by(filtered["account_head"].name("section"))
@@ -697,7 +730,7 @@ def get_tds_summary(intelligence, start: date, end: date) -> Dict[str, Any]:
             amount=filtered["base_tax_amount"].sum(),
             transaction_count=filtered["name"].nunique(),
         )
-        .order_by(filtered["base_tax_amount"].sum().desc())
+        .order_by(filtered["base_tax_amount"].sum().desc(), "section")
     )
     payable_df = payable_agg.execute()
     payable_rows: List[Dict[str, Any]] = []
@@ -710,7 +743,7 @@ def get_tds_summary(intelligence, start: date, end: date) -> Dict[str, Any]:
                     "section": section,
                     "amount": amount,
                     "transaction_count": int(r.get("transaction_count") or 0),
-                    **_enrich_tds_section(section),
+                    **section_map.get(section, _enrich_tds_section(section)),
                 }
             )
     total_payable = sum(r["amount"] for r in payable_rows)
@@ -753,6 +786,47 @@ def get_tds_summary(intelligence, start: date, end: date) -> Dict[str, Any]:
         "total_payable": round(total_payable, 2),
         "receivable": round(receivable_val, 2),
         "net_position": round(receivable_val - total_payable, 2),
+    }
+
+
+def get_irn_backlog(intelligence) -> Dict[str, Any]:
+    """All-time invoices that need an IRN and have none: ``{pending, pending_value, oldest_posting_date, basis}``.
+
+    The one count the e-invoice tab and the Action queue both print. `required` is the
+    population it is a share of (every submitted invoice that needs an IRN, all time), so
+    `coverage_pct` is the coverage that agrees with `pending`."""
+    ever = _docstatus_filter(_company_filter(t("Sales Invoice"), intelligence.company))
+    ever_needs = ever["gst_category"].isin(IRN_REQUIRED_GST_CATEGORIES)
+    ever_has = (ever["irn"].fill_null("") != "") if "irn" in ever.columns else ibis.literal(False)
+    missing = ever_needs & (~ever_has)
+    backlog_df = ever.aggregate(
+        required=ever_needs.cast("int64").sum(),
+        pending=missing.cast("int64").sum(),
+        pending_value=ever["base_grand_total"].fill_null(0).sum(where=missing),
+        oldest=ever["posting_date"].min(where=missing),
+    ).execute()
+    backlog_row = backlog_df.iloc[0] if backlog_df is not None and not backlog_df.empty else {}
+    oldest = backlog_row.get("oldest")
+    required = int(backlog_row.get("required") or 0)
+    pending = int(backlog_row.get("pending") or 0)
+    return {
+        "required": required,
+        "with_irn": required - pending,
+        "coverage_pct": round((required - pending) / required * 100, 2) if required else None,
+        "pending": pending,
+        "pending_value": float(backlog_row.get("pending_value") or 0),
+        "oldest_posting_date": str(oldest)[:10] if oldest is not None and str(oldest) != "NaT" else None,
+        "basis": "All time: submitted invoices that need an IRN and have none, before and within the window",
+    }
+
+
+def _canonical_irn(backlog: Dict[str, Any]) -> Dict[str, Any]:
+    """The one IRN figure pair every sentence and score uses: same population as `backlog`, so it cannot contradict it."""
+    return {
+        "irn_required": backlog["required"],
+        "irn_missing": backlog["pending"],
+        "irn_coverage_pct": backlog["coverage_pct"],
+        "irn_basis": "All time: submitted invoices that need an IRN, before and within the window",
     }
 
 
@@ -799,11 +873,19 @@ def get_einvoice_status(intelligence, start: date, end: date) -> Dict[str, Any]:
         pending_value=si["base_grand_total"].fill_null(0)
         .sum(where=(needs_irn & (~has_irn))),
     )
+    # The figures above cover only `start`..`end`. Invoices that needed an IRN and
+    # never got one in an earlier period are a separate, all-time backlog; the Action
+    # queue reads the same figure (`get_irn_backlog`), so it is reported here under its
+    # own label rather than left to contradict a clean in-window result.
+    backlog = get_irn_backlog(intelligence)
+    window = {"start": str(start), "end": str(end)}
+
     df = agg.execute()
     if df is None or df.empty:
         return {
             "total": 0, "filed": 0, "pending": 0, "failed": 0, "exempt": 0,
             "all_invoices": 0, "pending_value": 0.0, "coverage_pct": 0.0,
+            "window": window, "backlog": backlog, **_canonical_irn(backlog),
         }
     row = df.iloc[0]
     total = int(row.get("total") or 0)
@@ -819,6 +901,10 @@ def get_einvoice_status(intelligence, start: date, end: date) -> Dict[str, Any]:
         "all_invoices": int(row.get("all_invoices") or 0),
         "pending_value": float(row.get("pending_value") or 0),
         "coverage_pct": coverage_pct,
+        "coverage_basis": "Invoices dated within `window` only; see irn_coverage_pct for all time",
+        "window": window,
+        "backlog": backlog,
+        **_canonical_irn(backlog),
     }
 
 
@@ -855,7 +941,7 @@ def get_ewaybill_status(intelligence, start: date, end: date) -> Dict[str, Any]:
             count=si["name"].count(),
             value=si["base_grand_total"].fill_null(0).sum(),
         )
-        .order_by(si["name"].count().desc())
+        .order_by(si["name"].count().desc(), "ewb_status")
     )
     df = by_status.execute()
     counts: Dict[str, int] = {}
@@ -896,6 +982,56 @@ def get_ewaybill_status(intelligence, start: date, end: date) -> Dict[str, Any]:
     }
 
 
+def _filing_counts(rows, due_day, today=None):
+    """Only explicit unfiled statuses are overdue; absent evidence stays unknown."""
+    today = today or datetime.now().date()
+    result = dict(total_returns=len(rows), filed=0, pending=0, unknown=0,
+                  due=0, filed_due=0, overdue=0, unknown_due=0, schedule_unknown=0,
+                  late=0, timing_unknown=0, latest_period=None,
+                  cutoff=_last_past_due_period(due_day, today))
+    periods = []
+    for row in rows:
+        period = str(row.get("return_period") or "")
+        try:
+            year, month = int(period[2:]), int(period[:2])
+            period_date = date(year, month, 1)
+            periods.append(period_date)
+            due = date(year + (month == 12), month % 12 + 1, due_day)
+        except (ValueError, TypeError):
+            due = None
+        # Monthly is the only schedule this dashboard can establish from its
+        # configured due dates; QRMP/state-specific schedules remain unknown.
+        if row.get("filing_preference") != "Monthly":
+            due = None
+        result["schedule_unknown"] += due is None
+        status = row.get("filing_status")
+        filed = status == "Filed"
+        pending = status in ("Not Filed", "Pending")
+        result["filed"] += filed
+        result["pending"] += pending
+        result["unknown"] += not filed and not pending
+        if due and due < today:
+            result["due"] += 1
+            result["filed_due"] += filed
+            result["overdue"] += pending
+            result["unknown_due"] += not filed and not pending
+        if filed:
+            filing_date = row.get("filing_date")
+            try:
+                filing_date = date.fromisoformat(str(filing_date)[:10])
+            except (ValueError, TypeError):
+                filing_date = None
+            if due and filing_date:
+                result["late"] += filing_date > due
+            else:
+                result["timing_unknown"] += 1
+    if result["timing_unknown"]:
+        result["late"] = None
+    if periods:
+        result["latest_period"] = max(periods).strftime("%m%Y")
+    return result
+
+
 def get_filing_compliance(intelligence, start: date, end: date) -> Dict[str, Any]:
     """GSTR-1 / GSTR-3B filing status from GST Return Log.
 
@@ -922,57 +1058,9 @@ def get_filing_compliance(intelligence, start: date, end: date) -> Dict[str, Any
         grl = grl.filter(norm.between(start_ym, end_ym))
 
     def _returns(return_type: str, due_day: int) -> Dict[str, Any]:
-        sub = grl.filter(grl["return_type"] == return_type) if "return_type" in grl.columns else grl
-        # A period counts against the filing score only once its due date has
-        # passed. `cutoff` is the newest such period; everything after it is a
-        # future obligation, not a failure.
-        cutoff = _last_past_due_period(due_day)
-        if "return_period" in sub.columns:
-            sub_norm = (
-                sub["return_period"].substr(2, 4) + "-" + sub["return_period"].substr(0, 2)
-            )
-            is_due = sub_norm <= cutoff
-        else:
-            is_due = ibis.literal(False)
-        if "filing_status" in sub.columns:
-            agg = sub.aggregate(
-                total_returns=sub["name"].count(),
-                filed=(sub["filing_status"] == "Filed").cast("int64").sum(),
-                unknown=(sub["filing_status"].fill_null("") == "").cast("int64").sum(),
-                pending=(
-                    sub["filing_status"].isin(["Not Filed", "Pending"])
-                ).cast("int64").sum(),
-                due=is_due.cast("int64").sum(),
-                filed_due=(is_due & (sub["filing_status"] == "Filed")).cast("int64").sum(),
-                latest_period=sub["return_period"].max() if "return_period" in sub.columns else ibis.null(),
-            )
-        else:
-            agg = sub.aggregate(
-                total_returns=sub["name"].count(),
-                filed=ibis.literal(0),
-                unknown=ibis.literal(0),
-                pending=ibis.literal(0),
-                due=ibis.literal(0),
-                filed_due=ibis.literal(0),
-                latest_period=ibis.null(),
-            )
-        df = agg.execute()
-        if df is None or df.empty:
-            return {
-                "total_returns": 0, "filed": 0, "unknown": 0, "pending": 0,
-                "due": 0, "filed_due": 0, "latest_period": None, "cutoff": cutoff,
-            }
-        row = df.iloc[0]
-        return {
-            "total_returns": int(row.get("total_returns") or 0),
-            "filed": int(row.get("filed") or 0),
-            "unknown": int(row.get("unknown") or 0),
-            "pending": int(row.get("pending") or 0),
-            "due": int(row.get("due") or 0),
-            "filed_due": int(row.get("filed_due") or 0),
-            "latest_period": row.get("latest_period"),
-            "cutoff": cutoff,
-        }
+        sub = grl.filter(grl["return_type"] == return_type)
+        rows = sub.execute().to_dict("records")
+        return _filing_counts(rows, due_day)
 
     gstr1 = _returns("GSTR1", GST_DUE_DATES["gstr1_monthly_day"])
     gstr3b = _returns("GSTR3B", GST_DUE_DATES["gstr3b_monthly_day"])
@@ -982,12 +1070,14 @@ def get_filing_compliance(intelligence, start: date, end: date) -> Dict[str, Any
         due = int(row.get("due", 0) or 0)
         if total == 0:
             return "No Data"
+        if row.get("schedule_unknown"):
+            return "Unknown"
         if due == 0:
             # Logged, but nothing in the window has come due yet.
             return "Not Due"
         if int(row.get("filed_due", 0) or 0) == due:
             return "Compliant"
-        return "Overdue"
+        return "Unknown" if row.get("unknown_due") else "Overdue"
 
     def _shape(row: Dict[str, Any]) -> Dict[str, Any]:
         due = int(row.get("due", 0) or 0)
@@ -1001,9 +1091,10 @@ def get_filing_compliance(intelligence, start: date, end: date) -> Dict[str, Any
             # those were filed. The score runs on these, not on `total`.
             "due": due,
             "filed_due": filed_due,
-            "overdue": max(due - filed_due, 0),
+            "overdue": int(row.get("overdue", 0)),
             "due_through": row.get("cutoff") or "",
-            "late": 0,
+            "late": row.get("late"),
+            "timing_unknown": row.get("timing_unknown", 0),
             "latest_period": row.get("latest_period") or "",
             "status": _status(row),
         }
@@ -1209,7 +1300,7 @@ def get_hsn_summary(intelligence, start: date, end: date) -> List[Dict[str, Any]
             actual_gst=tax_alloc.fill_null(0).sum(),
             invoice_count=joined["name"].nunique(),
         )
-        .order_by(joined["base_amount"].fill_null(0).sum().desc())
+        .order_by(joined["base_amount"].fill_null(0).sum().desc(), "hsn_code")
         .limit(HSN_TOP_N)
     )
     df = hsn_agg.execute()

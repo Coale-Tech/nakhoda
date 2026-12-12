@@ -1,8 +1,9 @@
 <template>
   <div class="w-full h-full">
     <div v-if="hasData" class="space-y-4">
-      <!-- frappe-ui AxisChart: inflow/outflow bars on primary axis, balance + threshold on y2 -->
-      <IntelligenceChart class="h-52 sm:h-64 lg:h-72" :config="axisConfig" :value-format="formatCurrency" hide-legend />
+      <!-- Two charts on one week axis: weekly flows (AC solid, FC hatched) and the closing balance with its threshold -->
+      <IntelligenceChart class="h-40 sm:h-48" :config="flowsConfig" :value-format="formatCompact" />
+      <IntelligenceChart class="h-40 sm:h-48" :config="balanceConfig" :value-format="formatCompact" hide-legend />
 
       <!-- Accessible text equivalent for screen readers (canvas is invisible to AT) -->
       <table class="sr-only">
@@ -27,45 +28,11 @@
         </tbody>
       </table>
 
-      <div class="flex justify-center gap-6 text-xs">
-        <div class="flex items-center gap-1.5">
-          <div class="w-3 h-3 bg-surface-green-3 rounded-sm"></div>
-          <span class="text-ink-gray-7">Inflows</span>
-        </div>
-        <div class="flex items-center gap-1.5">
-          <div class="w-3 h-3 bg-surface-red-5 rounded-sm"></div>
-          <span class="text-ink-gray-7">Outflows</span>
-        </div>
-        <div class="flex items-center gap-1.5">
-          <div class="w-4 h-0.5 bg-surface-blue-3 rounded"></div>
-          <span class="text-ink-gray-7">Balance</span>
-        </div>
-        <div v-if="threshold > 0" class="flex items-center gap-1.5">
-          <div class="w-4 h-0.5 rounded" style="border-top: 2px dashed; background: transparent; border-color: var(--app-warn-fill)"></div>
-          <span class="text-ink-gray-7">Threshold</span>
-        </div>
-      </div>
-
-      <div class="grid grid-cols-4 gap-4 pt-4 border-t border-outline-gray-1">
-        <div class="text-center">
-          <p class="text-xs text-ink-gray-6">Avg Weekly Inflow</p>
-          <p class="text-sm font-bold text-ink-gray-8">{{ formatCompact(avgInflow) }}</p>
-        </div>
-        <div class="text-center">
-          <p class="text-xs text-ink-gray-6">Avg Weekly Outflow</p>
-          <p class="text-sm font-bold text-ink-gray-8">{{ formatCompact(avgOutflow) }}</p>
-        </div>
-        <div class="text-center">
-          <p class="text-xs text-ink-gray-6">Week 13 Balance</p>
-          <p class="text-sm font-bold text-ink-gray-8">{{ formatCompact(endingBalance) }}</p>
-        </div>
-        <div class="text-center">
-          <p class="text-xs text-ink-gray-6">Net Change</p>
-          <p class="text-sm font-bold" :class="deltaInk(netChange)">
-            {{ netChange >= 0 ? '+' : '' }}{{ formatCompact(netChange) }}
-          </p>
-        </div>
-      </div>
+      <p class="text-sm text-ink-gray-7">
+        Average forecast week:
+        <span class="tnum font-medium text-ink-gray-9">{{ formatCompact(avgInflow) }}</span> in,
+        <span class="tnum font-medium text-ink-gray-9">{{ formatCompact(avgOutflow) }}</span> out
+      </p>
     </div>
 
     <div v-else class="flex items-center justify-center h-full text-ink-gray-6">
@@ -80,8 +47,6 @@ import IntelligenceChart from '../IntelligenceChart.vue'
 
 import { computed } from 'vue'
 import { useCurrency } from '../../composables/useCurrency'
-import { themeColor } from '../../utils/chartTheme'
-import { deltaInk } from '../../utils/status'
 
 interface WeekData {
   week_number: number
@@ -144,88 +109,65 @@ const avgOutflow = computed(() => {
   return weeks.reduce((sum, w) => sum + (w.outflows?.total || 0), 0) / weeks.length
 })
 
-const endingBalance = computed(() => {
-  if (!chartData.value.length) return 0
-  return chartData.value[chartData.value.length - 1].closing_balance
-})
+type Row = Record<string, string | number | null>
 
-const netChange = computed(() => {
-  if (!chartData.value.length) return 0
-  const first = chartData.value[0].opening_balance
-  const last = chartData.value[chartData.value.length - 1].closing_balance
-  return last - first
-})
+/** Keep only the series that have at least one value, so an all-forecast window draws no empty AC series. */
+const used = (rows: Row[], names: string[]) => names.filter((n) => rows.some((r) => r[n] != null))
 
 /**
- * AxisChart config.
- *
- * Inflows and outflows share the primary y axis. Outflows are negative so they
- * render as bars extending below zero, mirroring the original SVG layout.
- *
- * Balance uses y2 because its magnitude (running total) is typically an order
- * of magnitude larger than the weekly flow bars and would crush them if on the
- * same scale. swapXY cannot be used here because of the line series and y2.
- *
- * Threshold (when set) is a constant dashed line on y2 so it aligns with the
- * balance scale, replacing the SVG dashed threshold line.
- *
- * themeColor is called inside computed so [data-theme] switches pick up new
- * resolved values; ECharts canvas cannot resolve CSS custom properties.
+ * Weekly flows: actual weeks are AC, projected weeks FC (the weeks carry is_actual).
+ * Inflows and outflows stack in their own sign so AC and FC share one slot per week.
  */
-const axisConfig = computed(() => {
-  const pos = themeColor('--app-pos-fill')
-  const neg = themeColor('--app-neg-fill')
-  const accent = themeColor('--app-accent')
-  const warn = themeColor('--app-warn-fill')
-  const thr = threshold.value
-
-  const rows = chartData.value.map(w => {
-    const row: Record<string, string | number> = {
-      week: w.week_label,
-      Inflows: w.inflows?.total || 0,
-      Outflows: -(w.outflows?.total || 0),
-      Balance: w.closing_balance,
-    }
-    if (thr > 0) row.Threshold = thr
-    return row
-  })
-
-  type SeriesEntry = {
-    name: string
-    type: 'bar' | 'line' | 'area'
-    color: string
-    axis?: 'y' | 'y2'
-    showDataPoints?: boolean
-    lineType?: 'solid' | 'dashed' | 'dotted'
-  }
-
-  const series: SeriesEntry[] = [
-    { name: 'Inflows', type: 'bar', color: pos },
-    { name: 'Outflows', type: 'bar', color: neg },
-    { name: 'Balance', type: 'line', color: accent, axis: 'y2', showDataPoints: true },
-  ]
-
-  if (thr > 0) {
-    series.push({
-      name: 'Threshold',
-      type: 'line',
-      color: warn,
-      axis: 'y2',
-      lineType: 'dashed',
-      showDataPoints: false,
-    })
-  }
-
+const flowsConfig = computed(() => {
+  const rows: Row[] = chartData.value.map((w) => ({
+    week: w.week_label,
+    'Inflows AC': w.is_actual ? (w.inflows?.total ?? 0) : null,
+    'Inflows FC': w.is_actual ? null : (w.inflows?.total ?? 0),
+    'Outflows AC': w.is_actual ? -(w.outflows?.total ?? 0) : null,
+    'Outflows FC': w.is_actual ? null : -(w.outflows?.total ?? 0),
+  }))
+  const names = used(rows, ['Inflows AC', 'Inflows FC', 'Outflows AC', 'Outflows FC'])
   return {
     data: rows,
     title: '',
     xAxis: { key: 'week', type: 'category' as const },
-    yAxis: { title: 'Weekly flow' },
-    // Balance axis is deliberately unbounded (no yMin: 0): a negative projected balance
-    // is the critical signal this chart exists to show, indicating the company would run
-    // out of cash within the forecast period.
-    y2Axis: { title: 'Balance' },
-    series,
+    yAxis: { title: `Weekly flow, ${currency.value}` },
+    stacked: true,
+    series: names.map((name) => ({
+      name,
+      type: 'bar' as const,
+      scenario: name.endsWith('AC') ? ('AC' as const) : ('FC' as const),
+      stackName: name.startsWith('Inflows') ? 'inflows' : 'outflows',
+    })),
+  }
+})
+
+/**
+ * Closing balance on its own axis (it is a running total, an order of magnitude above the weekly
+ * flows). The axis stays unbounded below: a negative projected balance is the signal. The cash
+ * threshold is a reference line on the same axis. The FC line starts at the last actual week so
+ * the two segments join.
+ */
+const balanceConfig = computed(() => {
+  const weeks = chartData.value
+  const rows: Row[] = weeks.map((w, i) => ({
+    week: w.week_label,
+    'Balance AC': w.is_actual ? w.closing_balance : null,
+    'Balance FC': !w.is_actual || (weeks[i + 1] && !weeks[i + 1].is_actual) ? w.closing_balance : null,
+  }))
+  const thr = threshold.value
+  return {
+    data: rows,
+    title: '',
+    xAxis: { key: 'week', type: 'category' as const },
+    yAxis: { title: `Closing balance, ${currency.value}` },
+    series: used(rows, ['Balance AC', 'Balance FC']).map((name) => ({
+      name,
+      type: 'line' as const,
+      scenario: name.endsWith('AC') ? ('AC' as const) : ('FC' as const),
+      showDataPoints: true,
+    })),
+    reference: thr > 0 ? [{ value: thr, label: 'Threshold' }] : undefined,
   }
 })
 

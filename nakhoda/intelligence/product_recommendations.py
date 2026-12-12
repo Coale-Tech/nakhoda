@@ -309,7 +309,7 @@ class ProductRecommendations:
                     "lift": round(lift, 2),
                 }
             )
-        out.sort(key=lambda r: (r["lift"], r["co_occurrence_count"]), reverse=True)
+        out.sort(key=lambda r: (-r["lift"], -r["co_occurrence_count"], r["item1"], r["item2"]))
         return out
 
     def _format_rules(
@@ -360,7 +360,7 @@ class ProductRecommendations:
                         "lift": round(lift, 2),
                     }
                 )
-        rules.sort(key=lambda r: (r["lift"], r["confidence"]), reverse=True)
+        rules.sort(key=lambda r: (-r["lift"], -r["confidence"], r["antecedent"], r["consequent"]))
         return rules
 
     def _item_marginal_counts(self, pairs: list[dict]) -> dict[str, int]:
@@ -449,7 +449,7 @@ class ProductRecommendations:
                     "method": "frequently_bought_together",
                 }
             )
-        recs.sort(key=lambda r: (r["lift"], r["co_occurrence_count"]), reverse=True)
+        recs.sort(key=lambda r: (-r["lift"], -r["co_occurrence_count"], r["item_code"]))
         # Deduplicate (shouldn't happen, but pairs may surface twice if
         # the self-join produced duplicate keys).
         seen: set[str] = set()

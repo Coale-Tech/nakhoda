@@ -88,7 +88,13 @@
   "rent_cost_keywords",
   "electricity_cost_keywords",
   "executive_reports_section",
-  "executive_report_recipients"
+  "executive_report_recipients",
+  "query_engine_section",
+  "query_engine",
+  "warehouse_max_age_hours",
+  "warehouse_synced_at",
+  "warehouse_file",
+  "warehouse_fingerprint"
  ],
  "fields": [
   {
@@ -641,12 +647,53 @@
    "fieldname": "executive_report_recipients",
    "fieldtype": "Small Text",
    "label": "Executive Report Recipients"
+  },
+  {
+   "fieldname": "query_engine_section",
+   "fieldtype": "Section Break",
+   "label": "Query Engine"
+  },
+  {
+   "default": "MariaDB",
+   "description": "DuckDB runs the intelligence dashboards on a copy of your data rebuilt every few hours: faster, but up to that old. MariaDB reads live data and is always the fallback.",
+   "fieldname": "query_engine",
+   "fieldtype": "Select",
+   "label": "Query Engine",
+   "options": "MariaDB\nDuckDB"
+  },
+  {
+   "default": "26",
+   "description": "A DuckDB copy older than this many hours is not used; the dashboards read MariaDB until the next rebuild.",
+   "fieldname": "warehouse_max_age_hours",
+   "fieldtype": "Int",
+   "label": "Warehouse Max Age (hours)"
+  },
+  {
+   "description": "When the DuckDB copy was last rebuilt.",
+   "fieldname": "warehouse_synced_at",
+   "fieldtype": "Datetime",
+   "label": "Warehouse Last Synced",
+   "read_only": 1
+  },
+  {
+   "fieldname": "warehouse_file",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Warehouse File",
+   "read_only": 1
+  },
+  {
+   "fieldname": "warehouse_fingerprint",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Warehouse Code Fingerprint",
+   "read_only": 1
   }
  ],
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-02 00:00:00.000000",
+ "modified": "2026-12-08 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "Nakhoda",
  "name": "Nakhoda Intelligence Settings",

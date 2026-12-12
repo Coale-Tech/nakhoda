@@ -40,6 +40,9 @@ MIN_ENTRIES = 500
 # IsolationForest payload was sized to.
 TOP_N = 50
 
+# |z| at or above this marks an entry as an outlier (three standard deviations).
+Z_OUTLIER = 3.0
+
 
 class GLAnomalyDetection:
     """Rank GL entries by z-score against the ledger's amount distribution.
@@ -76,6 +79,9 @@ class GLAnomalyDetection:
                 "base_currency": self._base_currency(),
                 "scanned": int(n),
                 "flagged": len(entries),
+                "z_threshold": Z_OUTLIER,
+                "label": "Model-flagged ledger entries",
+                "basis": f"Top {len(entries)} of {int(n):,} GL entries in the last {self.months_back} months ranked by z-score within their account; not the daily invoice scan on the Predictive tab",
                 "months_back": self.months_back,
                 "by_voucher_type": self._by_voucher_type(entries),
                 "entries": entries,
@@ -175,7 +181,7 @@ class GLAnomalyDetection:
                 "z_max",
                 "z_max_abs",
             )
-            .order_by(ibis.desc("z_max_abs"))
+            .order_by([ibis.desc("z_max_abs"), "name"])
             .limit(TOP_N)
             .execute()
         )
@@ -206,7 +212,7 @@ class GLAnomalyDetection:
             counts[key] = counts.get(key, 0) + 1
         return [
             {"voucher_type": k, "count": v}
-            for k, v in sorted(counts.items(), key=lambda kv: kv[1], reverse=True)
+            for k, v in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
         ]
 
     def _base_currency(self) -> str:

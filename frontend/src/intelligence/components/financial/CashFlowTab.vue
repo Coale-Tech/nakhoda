@@ -28,28 +28,9 @@
 				variant="caption"
 				title="Cash position"
 				:hint="asOfLabel"
-				:level="3"
+				:level="2"
 			/>
-			<div class="mt-3 grid grid-cols-1 gap-4 md:grid-cols-3 wide:grid-cols-6">
-				<KpiCard label="Total Cash" :amount="data.total_cash" :currency="currency"
-					:sublabel="accountCountLabel" :clickable="true"
-					@click="drillDown.open(finEndpoint, 'Cash & Bank Accounts', { metric: 'cash_accounts' })" />
-				<KpiCard label="In Fixed Deposits" :amount="data.fd_balance" :currency="currency"
-					:sublabel="fdShareLabel" />
-				<KpiCard label="Bank" :amount="data.bank_balance" :currency="currency"
-					:severity="data.bank_balance != null && data.bank_balance < 0 ? 'critical' : 'none'"
-					:sublabel="data.bank_balance != null && data.bank_balance < 0 ? 'overdrawn on the books' : 'current accounts'" />
-				<KpiCard label="Cash on Hand" :amount="data.cash_on_hand" :currency="currency" />
-				<!--
-					The figure a CFO actually spends from: total minus anything
-					held on deposit. Computed server-side so the name match that
-					identifies a deposit lives in one place.
-				-->
-				<KpiCard label="Free Cash" :amount="data.liquid_cash" :currency="currency"
-					:severity="freeCashSeverity" sublabel="bank + hand, excl. deposits" />
-				<KpiCard label="Cash Runway" :value="runwayLabel"
-					:severity="runwaySeverity(data.runway_months)" :sublabel="burnLabel" />
-			</div>
+			<StatStrip class="mt-3" :items="positionItems" :currency="currency" />
 		</div>
 
 		<!--
@@ -70,100 +51,16 @@
 			</p>
 		</div>
 
-		<!-- Fixed deposits -->
-		<div v-if="fd" class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-			<div class="flex flex-wrap items-start justify-between gap-3">
-				<SectionHeader
-					variant="caption"
-					title="Fixed deposits"
-					:hint="fdSubtitle"
-					:level="3"
-				/>
-				<Badge v-if="fd.pct_of_cash != null" v-bind="severityBadge('none')"
-					   :label="`${formatPercent(fd.pct_of_cash)} of cash${fd.pct_of_cash > 100 ? ', bank overdrawn' : ''}`" size="sm" />
-			</div>
-
-			<div class="mt-4 grid grid-cols-2 gap-3 md:grid-cols-3 wide:grid-cols-6">
-				<KpiCard variant="tile" label="Principal on Deposit" :amount="fd.balance" :currency="currency" />
-				<KpiCard variant="tile" :label="`Placed · ${fd.window_months ?? 12} mo`" :amount="fd.placed" :currency="currency"
-					:sublabel="placementLabel" />
-				<KpiCard variant="tile" :label="`Released · ${fd.window_months ?? 12} mo`" :amount="fd.released" :currency="currency"
-					:sublabel="releaseLabel" />
-				<KpiCard variant="tile" label="Interest Booked" :amount="fd.interest_booked_fy" :currency="currency"
-					:sublabel="fd.fiscal_year ? `FY ${fd.fiscal_year} to date` : undefined" />
-				<KpiCard variant="tile" label="Interest Accrued" :amount="fd.interest_accrued" :currency="currency"
-					sublabel="unrealised" />
-				<!--
-					Annualised booked interest over the average balance. Graded,
-					because a deposit yielding under 3% almost never means the
-					bank is paying that: it means interest is being posted
-					somewhere else, or not at all, and that is the finding.
-				-->
-				<KpiCard variant="tile" label="Implied Yield" :percent="fd.yield_pct ?? null"
-					:severity="yieldSeverity" :sublabel="yieldNote" />
-			</div>
-
-			<div class="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-5">
-				<div class="lg:col-span-3">
-					<p class="text-xs font-medium uppercase tracking-wide text-ink-gray-6">
-						Principal and movement, last {{ fd.window_months ?? 12 }} months
-					</p>
-					<IntelligenceChart v-if="depositConfig" class="mt-3 h-48 sm:h-56 lg:h-64" :config="depositConfig" :value-format="(v) => formatCurrency(v, currency)" />
-					<div v-else class="flex h-48 items-center justify-center text-sm text-ink-gray-6">
-						No deposit movement in this window
-					</div>
-				</div>
-
-				<!-- Every movement the bank posted, with its own receipt number. -->
-				<div class="lg:col-span-2">
-					<p class="text-xs font-medium uppercase tracking-wide text-ink-gray-6">Latest movements</p>
-					<div class="mt-3 max-h-64 overflow-auto">
-						<table v-if="fd.recent_activity?.length" class="min-w-full">
-							<caption class="sr-only">Latest fixed deposit placements and releases</caption>
-							<thead>
-								<tr class="bg-surface-gray-1">
-									<th scope="col" class="px-3 py-2 text-left text-xs font-medium uppercase text-ink-gray-6">Date</th>
-									<th scope="col" class="px-3 py-2 text-left text-xs font-medium uppercase text-ink-gray-6">Receipt</th>
-									<th scope="col" class="px-3 py-2 text-right text-xs font-medium uppercase text-ink-gray-6">Amount</th>
-								</tr>
-							</thead>
-							<tbody class="divide-y divide-outline-gray-1">
-								<tr v-for="(row, i) in fd.recent_activity" :key="`${row.voucher_no}-${i}`">
-									<td class="px-3 py-2 text-sm text-ink-gray-6">{{ formatDate(row.posting_date) }}</td>
-									<td class="px-3 py-2 text-sm">
-										<span class="font-medium text-ink-gray-9">{{ row.reference ?? row.voucher_no ?? NO_VALUE }}</span>
-										<span class="block text-xs text-ink-gray-6">
-											{{ row.direction === 'placement' ? 'Placed' : 'Released' }}
-										</span>
-									</td>
-									<td class="px-3 py-2 text-right text-sm font-medium"
-										:class="deltaInk(row.direction === 'placement' ? 1 : -1, { higherIsBetter: true })">
-										{{ formatCurrency(row.amount, currency) }}
-									</td>
-								</tr>
-							</tbody>
-						</table>
-						<div v-else class="py-4 text-center text-sm text-ink-gray-6">No deposit movements recorded</div>
-					</div>
-				</div>
-			</div>
-
-			<!-- mt-8, not mt-4: ECharts paints its legend at the bottom of a
-			     canvas that overflows the wrapper's height, so a tighter gap
-			     ran this line through the legend swatches. -->
-			<p class="mt-8 text-xs text-ink-gray-5">
-				Maturity date, tenor and contracted rate are not stored by ERPNext for a deposit,
-				so nothing above infers them. Figures are ledger movements on
-				{{ fdAccountNames }}; receipt numbers are the bank's, taken from the journal remarks.
-			</p>
-		</div>
 
 		<!-- Movement and accounts -->
-		<div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+		<div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
 			<div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-				<SectionHeader variant="caption" title="Cash in vs out"
-					hint="All ledger movement on cash, bank and deposit accounts" :level="3" />
-				<IntelligenceChart v-if="movementConfig" class="mt-4 h-48 sm:h-56 lg:h-64" :config="movementConfig" :value-format="(v) => formatCurrency(v, currency)" />
+				<SectionHeader variant="caption" title="Cash inflow, outflow and closing balance by month"
+					:hint="movementHint" :level="2" />
+				<template v-if="flowsConfig">
+					<IntelligenceChart class="mt-4 h-44" :config="flowsConfig" :value-format="(v) => compactMoney(v)" />
+					<IntelligenceChart class="mt-3 h-44" :hide-legend="!hasPy" :config="balanceConfig" :value-format="(v) => compactMoney(v)" />
+				</template>
 				<div v-else class="flex h-48 items-center justify-center text-sm text-ink-gray-6">
 					No cash movement data available
 				</div>
@@ -188,8 +85,9 @@
 				</table>
 			</div>
 
+			<div class="space-y-6">
 			<div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-				<SectionHeader variant="caption" title="Where it is held" :level="3" />
+				<SectionHeader variant="caption" title="Where it is held" :level="2" />
 				<div class="mt-4 max-h-72 space-y-2 overflow-auto">
 					<div v-for="acc in data.cash_accounts" :key="acc.account"
 						 class="flex cursor-pointer items-center justify-between rounded bg-surface-gray-1 p-2 transition-colors hover:bg-surface-gray-2 motion-reduce:transition-none"
@@ -200,16 +98,15 @@
 						 @keydown.space.prevent="drillDown.open(finEndpoint, acc.account_name, { metric: 'cash_accounts', account: acc.account })">
 						<div class="min-w-0">
 							<div class="truncate text-sm font-medium text-ink-gray-9">{{ acc.account_name }}</div>
-							<div class="text-xs text-ink-gray-6">
-								{{ acc.account_class || acc.account_type || 'Unclassified' }}
-								<template v-if="acc.share_pct != null"> · {{ formatPercent(acc.share_pct) }} of cash</template>
+							<div class="text-sm text-ink-gray-7">
+								{{ accountSubline(acc) }}
 							</div>
 						</div>
 						<div class="shrink-0 text-right">
-							<span :class="deltaInk(acc.balance, { higherIsBetter: true })" class="text-sm font-medium">
-								{{ formatCurrency(acc.balance, currency) }}
+							<span class="text-sm font-medium text-ink-gray-9">
+								{{ formatCurrency(acc.balance, currency, { compact: true }) }}
 							</span>
-							<span v-if="acc.balance < 0" class="block text-xs text-ink-gray-6">overdrawn</span>
+							<span v-if="acc.balance < 0" class="block text-sm text-ink-gray-7">overdrawn</span>
 						</div>
 					</div>
 					<div v-if="!data.cash_accounts?.length" class="py-4 text-center text-sm text-ink-gray-6">
@@ -217,6 +114,69 @@
 					</div>
 				</div>
 			</div>
+			<div v-if="flowsConfig && hasPy" class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+				<SectionHeader variant="caption" title="Net movement against the same month a year earlier"
+					:hint="currency" :level="2" />
+				<IntelligenceChart class="mt-4 h-32" hide-legend :config="netVarianceConfig" :value-format="(v) => compactMoney(v)" />
+			</div>
+			</div>
+		</div>
+
+		<!-- Fixed deposits -->
+		<div v-if="fd">
+			<div class="flex flex-wrap items-start justify-between gap-3">
+				<SectionHeader
+					variant="caption"
+					title="Fixed deposits"
+					:hint="fdSubtitle"
+					:level="2"
+				/>
+			</div>
+
+			<StatStrip class="mt-4" :items="fdItems" :currency="currency" />
+
+			<!-- Every movement the bank posted, with its own receipt number. Exact figures: a mix of kINR and INR in one column cannot be compared. -->
+			<div class="mt-5">
+				<div class="flex items-baseline justify-between gap-3">
+					<p class="subhead">Latest movements</p>
+					<button
+						v-if="(fd.recent_activity?.length ?? 0) > MOVE_CAP"
+						type="button"
+						class="text-sm font-medium text-accent-strong underline underline-offset-2"
+						@click="showAllMoves = !showAllMoves"
+					>{{ showAllMoves ? `Show latest ${MOVE_CAP}` : `Show all ${fd.recent_activity?.length}` }}</button>
+				</div>
+				<ScrollX class="mt-3" label="Latest fixed deposit movements">
+					<List v-if="fd.recent_activity?.length" :columns="['6rem', 'minmax(9rem,1fr)', '6rem', '10rem']"
+						class="list-row-px-3 w-full" style="min-width: 28rem" aria-label="Latest fixed deposit placements and releases">
+						<ListHeader>
+							<ListHeaderCell>Date</ListHeaderCell>
+							<ListHeaderCell>Receipt</ListHeaderCell>
+							<ListHeaderCell>Movement</ListHeaderCell>
+							<ListHeaderCell class="justify-end">Amount</ListHeaderCell>
+						</ListHeader>
+						<ListRows :items="visibleMoves" :row-key="(row, i) => `${row.voucher_no}-${i}`">
+							<template #default="{ item: row, value }">
+								<ListRow :value="value" class="min-h-10 py-1.5">
+									<ListCell class="text-sm text-ink-gray-7">{{ formatDate(row.posting_date) }}</ListCell>
+									<ListCell class="min-w-0 text-sm font-medium text-ink-gray-9"><span class="truncate">{{ row.reference ?? row.voucher_no ?? NO_VALUE }}</span></ListCell>
+									<ListCell class="text-sm text-ink-gray-7">{{ row.direction === 'placement' ? 'Placed' : 'Released' }}</ListCell>
+									<ListCell class="justify-end text-sm font-medium tabular-nums text-ink-gray-9">
+										{{ formatCurrency(row.amount, currency) }}
+									</ListCell>
+								</ListRow>
+							</template>
+						</ListRows>
+					</List>
+					<div v-else class="py-4 text-center text-sm text-ink-gray-6">No deposit movements recorded</div>
+				</ScrollX>
+			</div>
+
+			<p class="mt-4 text-sm text-ink-gray-7">
+				Maturity date, tenor and contracted rate are not stored by ERPNext for a deposit,
+				so nothing above infers them. Figures are ledger movements on
+				{{ fdAccountNames }}; receipt numbers are the bank's, taken from the journal remarks.
+			</p>
 		</div>
 
 		<!--
@@ -226,77 +186,91 @@
 		-->
 		<div v-if="sources.length || uses.length" class="grid grid-cols-1 gap-6 lg:grid-cols-2">
 			<div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-				<SectionHeader variant="caption" title="Where cash came from"
-					hint="Receipts by party type, last 3 months" :level="3" />
+				<SectionHeader variant="caption" title="Cash receipts by party type"
+					:hint="`${currency}; last 3 months`" :level="2" />
 				<WaterfallRows v-if="sources.length" class="mt-4" :rows="sources" :currency="currency"
-					:scale-max="flowScaleMax" />
+					total="Total receipts" :scale-max="flowScaleMax" />
 				<div v-else class="py-4 text-center text-sm text-ink-gray-6">No receipts in this window</div>
 			</div>
 			<div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-				<SectionHeader variant="caption" title="Where cash went"
-					hint="Payments by party type, last 3 months" :level="3" />
+				<SectionHeader variant="caption" title="Cash payments by party type"
+					:hint="`${currency}; last 3 months`" :level="2" />
 				<WaterfallRows v-if="uses.length" class="mt-4" :rows="uses" :currency="currency"
-					:scale-max="flowScaleMax" />
+					total="Total payments" :scale-max="flowScaleMax" />
 				<div v-else class="py-4 text-center text-sm text-ink-gray-6">No payments in this window</div>
 			</div>
 		</div>
 
 		<!-- Large Transactions -->
-		<div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-			<SectionHeader variant="caption" title="Large Cash Transactions (Last 30 Days)" :level="3" />
-			<div class="mt-4 overflow-x-auto">
-				<table v-if="data.large_transactions?.length" class="min-w-full">
-					<thead>
-						<tr class="bg-surface-gray-1">
-							<th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Date</th>
-							<th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Party</th>
-							<th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Type</th>
-							<th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Amount</th>
-						</tr>
-					</thead>
-					<tbody class="divide-y divide-outline-gray-1">
-						<tr v-for="tx in data.large_transactions" :key="tx.name">
-							<td class="px-4 py-3 text-sm text-ink-gray-6">{{ formatDate(tx.posting_date) }}</td>
-							<td class="px-4 py-3 font-medium text-ink-gray-9">{{ tx.party }}</td>
-							<td class="px-4 py-3">
-								<Badge v-bind="severityBadge(tx.payment_type === 'Receive' ? 'low' : 'none')"
-									   :label="tx.payment_type" size="sm" />
-							</td>
-							<td class="px-4 py-3 text-right text-sm font-medium"
-								:class="deltaInk(tx.paid_amount, { higherIsBetter: tx.payment_type === 'Receive' })">
-								{{ formatCurrency(tx.paid_amount, currency) }}
-							</td>
-						</tr>
-					</tbody>
-				</table>
-				<div v-else class="text-sm text-ink-gray-6 text-center py-4">
-					No large cash transactions in the last 30 days
-				</div>
-			</div>
+		<div v-if="data.large_transactions?.length" class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+			<SectionHeader variant="caption" title="Large cash transactions" :hint="`${currency}; last 30 days, largest first`" :level="2">
+				<template #actions>
+					<button
+						v-if="(data.large_transactions?.length ?? 0) > TX_CAP"
+						type="button"
+						class="text-sm font-medium text-accent-strong underline underline-offset-2"
+						@click="showAllTx = !showAllTx"
+					>{{ showAllTx ? 'Show top 5' : `Show all ${data.large_transactions?.length}` }}</button>
+				</template>
+			</SectionHeader>
+			<ScrollX class="mt-4" label="Large cash transactions">
+				<List :columns="['6rem', 'minmax(10rem,1fr)', '7rem', '9rem']"
+					class="list-row-px-3 w-full" style="min-width: 30rem" aria-label="Large cash transactions in the last 30 days">
+					<ListHeader>
+						<ListHeaderCell>Date</ListHeaderCell>
+						<ListHeaderCell>Party</ListHeaderCell>
+						<ListHeaderCell>Type</ListHeaderCell>
+						<ListHeaderCell class="justify-end">Amount</ListHeaderCell>
+					</ListHeader>
+					<ListRows :items="visibleTx" row-key="name">
+						<template #default="{ item: tx, value }">
+							<ListRow :value="value" class="min-h-10 py-1.5">
+								<ListCell class="text-sm text-ink-gray-7">{{ formatDate(tx.posting_date) }}</ListCell>
+								<ListCell class="font-medium text-ink-gray-9"><span class="truncate">{{ tx.party_name || tx.party }}</span></ListCell>
+								<ListCell>
+									<span class="text-sm text-ink-gray-7">{{ tx.payment_type }}</span>
+								</ListCell>
+								<ListCell class="justify-end text-sm font-medium tabular-nums text-ink-gray-9">
+									{{ formatCurrency(tx.paid_amount, currency, { compact: true }) }}
+								</ListCell>
+							</ListRow>
+						</template>
+					</ListRows>
+				</List>
+			</ScrollX>
 		</div>
+		<p v-else class="text-sm text-ink-gray-7">No large cash transactions in the last 30 days.</p>
+
+		<TabSource
+			:sources="['ERPNext General Ledger (cash, bank and deposit accounts)', 'Payment Entry']"
+			footnote="Closing balance is the running ledger balance at month end; negative balances are plotted below zero. PY is the same month a year earlier; ΔPY is actual less PY."
+			:retrieved="data.as_of"
+		/>
 	</div>
 </template>
 
 <script setup lang="ts">
-import { Badge } from 'frappe-ui'
+import { List, ListCell, ListHeader, ListHeaderCell, ListRow, ListRows } from 'frappe-ui/list'
 import { CalendarClock } from 'lucide-vue-next'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import IntelligenceChart from '../IntelligenceChart.vue'
-import KpiCard from '../KpiCard.vue'
+import ScrollX from './ScrollX.vue'
+import TabSource from './TabSource.vue'
+import StatStrip, { type StatItem } from '../StatStrip.vue'
 import SectionHeader from '../SectionHeader.vue'
 import WaterfallRows from '../WaterfallRows.vue'
 import type { useDrillDown } from '../../composables/useDrillDown'
 import { themeColor } from '../../utils/chartTheme'
 import {
 	NO_VALUE,
-	cashRunwayLabel,
 	formatCount,
 	formatDate,
+	formatFiscalYear,
 	formatMoney as formatCurrency,
 	formatPercent,
 } from '../../utils/format'
-import { deltaInk, severityBadge, type Severity } from '../../utils/status'
-import { formatPeriod } from './format'
+import type { Severity } from '../../utils/status'
+import { formatPeriod, hasPriorYear, withPriorYear } from './format'
 import type { CashFlowData } from './types'
 
 const props = defineProps<{
@@ -310,8 +284,63 @@ const fd = computed(() => props.data.fixed_deposits ?? null)
 const postDated = computed(() => props.data.post_dated ?? null)
 const movement = computed(() => props.data.monthly_cash_movement ?? [])
 
+const MOVE_CAP = 5
+const showAllMoves = ref(false)
+const visibleMoves = computed(() => (fd.value?.recent_activity ?? []).slice(0, showAllMoves.value ? undefined : MOVE_CAP))
+
+const TX_CAP = 5
+const showAllTx = ref(false)
+const visibleTx = computed(() => (props.data.large_transactions ?? []).slice(0, showAllTx.value ? 15 : TX_CAP))
+
+const toneOf = (s: Severity | string | undefined): StatItem['tone'] =>
+	s === 'critical' || s === 'high' ? 'neg' : s === 'medium' ? 'warn' : undefined
+
+/** Five figures that answer "what do we hold and for how long": the rest lives in the sections below. */
+const positionItems = computed<StatItem[]>(() => {
+	const d = props.data
+	const overdrawn = d.bank_balance != null && d.bank_balance < 0
+	return [
+		{ label: 'Total cash', amount: d.total_cash, sublabel: accountCountLabel.value },
+		{ label: 'Liquid cash', amount: d.liquid_cash, tone: toneOf(d.runway_severity ?? freeCashSeverity.value), sublabel: 'Bank and cash, fixed deposits excluded' },
+		{ label: 'In fixed deposits', amount: d.fd_balance, sublabel: fdShareLabel.value },
+		{ label: 'Bank', amount: d.bank_balance, tone: overdrawn ? 'neg' : undefined, sublabel: overdrawn ? 'Overdrawn on the books' : 'Current accounts' },
+		{
+			label: 'Cash runway, months',
+			value: runwayLabel.value,
+			tone: toneOf((d.runway_severity as Severity | undefined) ?? runwaySeverity(d.runway_months)),
+			sublabel: burnLabel.value,
+		},
+	]
+})
+
+const fdItems = computed<StatItem[]>(() => {
+	const f = fd.value
+	if (!f) return []
+	const months = f.window_months ?? 12
+	return [
+		{ label: `Placed, last ${months} months`, amount: f.placed, sublabel: placementLabel.value },
+		{ label: `Released, last ${months} months`, amount: f.released, sublabel: releaseLabel.value },
+		{
+			label: 'Interest booked',
+			amount: f.interest_booked_fy,
+			sublabel: [f.fiscal_year ? `${formatFiscalYear(f.fiscal_year)} to date` : null, f.interest_accrued != null ? `${formatCurrency(f.interest_accrued, props.currency, { compact: true })} accrued, unrealised` : null].filter(Boolean).join(' · ') || undefined,
+		},
+		// A term deposit yielding under 3% usually means interest is posted elsewhere.
+		{ label: 'Implied yield', percent: f.yield_pct ?? null, tone: toneOf(yieldSeverity.value), sublabel: yieldNote.value },
+	]
+})
+
+/** Class and share on one line; the class is dropped when the account name already says it. */
+const accountSubline = (acc: { account_name?: string; account_class?: string; account_type?: string; share_pct?: number | null }) => {
+	const kind = acc.account_class || acc.account_type || 'Unclassified'
+	return [
+		(acc.account_name ?? '').toLowerCase().includes(kind.trim().toLowerCase()) ? null : kind,
+		acc.share_pct != null ? `${formatPercent(acc.share_pct)} of cash` : null,
+	].filter(Boolean).join(' · ')
+}
+
 const asOfLabel = computed(() =>
-	props.data.as_of ? `As of ${formatDate(props.data.as_of)}` : '',
+	props.data.as_of ? `${props.currency}; as of ${formatDate(props.data.as_of)}` : props.currency,
 )
 
 const accountCountLabel = computed(() => {
@@ -342,11 +371,14 @@ const freeCashSeverity = computed<Severity>(() => {
 	return free < (props.data.avg_monthly_outflow ?? 0) ? 'medium' : 'low'
 })
 
-/** Runway is months of cash left at the current burn; the server sends `null`
- * when the company is not burning cash. */
-const runwayLabel = computed(() =>
-	props.data.runway_months === null ? 'Not burning cash' : cashRunwayLabel(props.data.runway_months),
-)
+/** The figure is the number of months, like every other tile; the unit sits in the label. The server
+ * sends `null` when the company is not burning cash and 999 as the same flag. */
+const runwayLabel = computed(() => {
+	const months = props.data.runway_months
+	if (months === null) return 'Not burning cash'
+	if (months === undefined || !Number.isFinite(months)) return undefined
+	return months >= 999 ? 'No net burn' : formatCount(months, { decimals: 1 })
+})
 
 function runwaySeverity(months: number | null | undefined): Severity {
 	if (months === null) return 'low'
@@ -410,90 +442,108 @@ const yieldNote = computed(() => {
 	return y < 3 ? 'check interest posting' : `interest booked · ${fd.value?.window_months ?? 12} mo`
 })
 
-const depositConfig = computed(() => {
-	const rows = fd.value?.monthly ?? []
-	if (!rows.length) return null
-	return {
-		title: '',
-		data: rows.map(r => ({
-			period: formatPeriod(r.period),
-			Placed: r.placed,
-			Released: r.released,
-			Balance: r.closing ?? 0,
-		})),
-		xAxis: { key: 'period', type: 'category' as const },
-		yAxis: { title: props.currency, yMin: 0 },
-		// A line axis that does not start at zero overstates every swing on it.
-		y2Axis: { title: 'Balance', yMin: 0 },
-		series: [
-			{ name: 'Placed', type: 'bar' as const, color: themeColor('--app-pos-fill'), axis: 'y' as const },
-			{ name: 'Released', type: 'bar' as const, color: themeColor('--app-neg-fill'), axis: 'y' as const },
-			{
-				name: 'Balance',
-				type: 'line' as const,
-				color: themeColor('--app-accent-strong'),
-				axis: 'y2' as const,
-				showDataPoints: true,
-			},
-		],
+/** The row with the smallest `pick`, or null when no row has a value. */
+function lowest<T>(rows: T[], pick: (row: T) => number | null | undefined): T | null {
+	let best: T | null = null
+	for (const row of rows) {
+		const v = pick(row)
+		if (v != null && (best === null || v < (pick(best) as number))) best = row
 	}
-})
+	return best
+}
 
-const movementConfig = computed(() => {
+/** Month-end balance and net movement against the same month a year earlier (PY); a month without a PY figure is a gap. */
+const priorYear = computed(() => props.data.monthly_cash_movement_prior_year)
+const closingRows = computed(() => withPriorYear(movement.value, priorYear.value, r => r.closing, r => r.closing))
+const netRows = computed(() => withPriorYear(movement.value, priorYear.value, r => r.net, r => r.net))
+const hasPy = computed(() => hasPriorYear(netRows.value))
+
+const movementHint = computed(
+	() =>
+		`${props.currency}; all ledger movement on cash, bank and deposit accounts; outflows are negative${hasPy.value ? '; AC actual, PY prior year' : ''}`,
+)
+
+const compactMoney = (v: number) => formatCurrency(v, props.currency, { compact: true })
+
+/**
+ * Three panels on one month axis, one unit each: the monthly flows (outflows below zero), the
+ * month-end balance (a running total, so not on the flows' scale), and the net movement against PY.
+ * The balance axis has no `yMin`: an overdrawn balance extends below zero instead of being clipped.
+ */
+const flowsConfig = computed(() => {
 	const rows = movement.value
 	if (!rows.length) return null
+	const peak = lowest(rows, r => -r.outflow)
 	return {
 		title: '',
-		data: rows.map(r => ({
-			period: formatPeriod(r.period),
-			In: r.inflow,
-			Out: r.outflow,
-			Closing: r.closing ?? 0,
-		})),
+		data: rows.map(r => ({ period: formatPeriod(r.period), In: r.inflow, Out: -r.outflow })),
 		xAxis: { key: 'period', type: 'category' as const },
-		yAxis: { title: props.currency, yMin: 0 },
-		y2Axis: { title: 'Balance', yMin: 0 },
+		yAxis: { title: `Monthly flow, ${props.currency}` },
+		stacked: true,
 		series: [
-			{ name: 'In', type: 'bar' as const, color: themeColor('--app-pos-fill'), axis: 'y' as const },
-			{ name: 'Out', type: 'bar' as const, color: themeColor('--app-neg-fill'), axis: 'y' as const },
-			{
-				name: 'Closing',
-				type: 'line' as const,
-				color: themeColor('--app-accent-strong'),
-				axis: 'y2' as const,
-				showDataPoints: true,
-			},
+			{ name: 'In', type: 'bar' as const, color: themeColor('--app-pos-fill'), stackName: 'in' },
+			{ name: 'Out', type: 'bar' as const, color: themeColor('--app-neg-fill'), stackName: 'out' },
 		],
+		annotations: rows.length > 1 && peak && peak.outflow > 0
+			? [{ x: formatPeriod(peak.period), series: 'Out', text: `Largest outflow, ${compactMoney(peak.outflow)}` }]
+			: [],
 	}
 })
 
+const balanceConfig = computed(() => {
+	const rows = closingRows.value
+	const low = lowest(rows, r => r.AC)
+	return {
+		title: '',
+		data: rows.map(r => ({ period: r.period, AC: r.AC, PY: r.PY })),
+		xAxis: { key: 'period', type: 'category' as const },
+		yAxis: { title: `Month-end balance, ${props.currency}` },
+		series: [
+			{ name: 'AC', type: 'line' as const, scenario: 'AC' as const, showDataPoints: true },
+			...(hasPy.value ? [{ name: 'PY', type: 'line' as const, scenario: 'PY' as const }] : []),
+		],
+		annotations: rows.length > 1 && low && low.AC !== null
+			? [{ x: low.period, text: `Lowest month-end balance, ${compactMoney(low.AC)}${low.AC < 0 ? ', overdrawn' : ''}` }]
+			: [],
+	}
+})
+
+const netVarianceConfig = computed(() => ({
+	title: '',
+	data: netRows.value.map(r => ({ period: r.period, 'ΔPY': r['ΔPY'] })),
+	xAxis: { key: 'period', type: 'category' as const },
+	yAxis: { title: props.currency },
+	// More net cash than a year earlier is the good direction.
+	series: [{ name: 'ΔPY', type: 'bar' as const, variance: 'up-good' as const }],
+}))
+
+/**
+ * Receipts and payments by party type as two bridges, each from zero to its total. Steps are
+ * neutral (a payment is not "bad"): payments are negative so they run left of the zero line.
+ */
 const sources = computed(() =>
 	(props.data.inflow_by_source ?? []).map(row => ({
 		label: row.source,
 		amount: row.amount,
-		direction: 'positive' as const,
+		direction: 'neutral' as const,
 	})),
 )
 
 const uses = computed(() =>
 	(props.data.outflow_by_use ?? []).map(row => ({
 		label: row.category,
-		amount: row.amount,
-		direction: 'negative' as const,
+		amount: -Math.abs(row.amount),
+		direction: 'neutral' as const,
 	})),
 )
 
 /**
- * One scale across both waterfalls below. They are a pair -- the same money,
- * arriving and leaving -- rendered in adjacent panels, and each normalises to
- * its own largest row by default. Unshared, the largest outflow drew the same
- * bar as the largest inflow however far apart the two actually were, which is
- * the one comparison this section exists to support.
+ * One scale across both bridges below. They are a pair -- the same money, arriving and leaving --
+ * in adjacent panels, and each normalises to its own extent by default. The larger of the two
+ * totals sets the common length, so the receipts total and the payments total compare directly.
  */
-const flowScaleMax = computed(() =>
-	[...sources.value, ...uses.value].reduce(
-		(max, row) => (Number.isFinite(row.amount) ? Math.max(max, Math.abs(row.amount)) : max),
-		0,
-	),
-)
+const flowScaleMax = computed(() => {
+	const total = (rows: { amount: number }[]) => Math.abs(rows.reduce((s, r) => s + (Number.isFinite(r.amount) ? r.amount : 0), 0))
+	return Math.max(total(sources.value), total(uses.value))
+})
 </script>

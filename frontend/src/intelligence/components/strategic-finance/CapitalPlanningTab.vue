@@ -7,71 +7,33 @@
 -->
 <template>
   <div class="space-y-6">
-
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-      <KpiCard
-        label="Net Book Value"
-        :amount="data?.total_net_assets"
-        :currency="currency"
-        :sublabel="data?.asset_count != null ? `${data.asset_count} registered assets` : undefined"
-        :loading="!data"
-      />
-      <KpiCard
-        label="Gross Asset Value"
-        :amount="data?.total_gross_assets"
-        :currency="currency"
-        :loading="!data"
-      />
-      <KpiCard
-        label="Accumulated Depreciation"
-        :amount="data?.total_accumulated_depreciation"
-        :currency="currency"
-        :loading="!data"
-      />
-      <KpiCard
-        label="YTD CAPEX"
-        :amount="data?.ytd_capex"
-        :currency="currency"
-        :delta="capexDelta"
-        sublabel="vs same period last year"
-        :loading="!data"
-      />
-      <KpiCard
-        label="Same Period Last Year"
-        :amount="data?.prior_year_capex"
-        :currency="currency"
-        :loading="!data"
-      />
-    </div>
-    <p v-if="registerNote" class="text-xs text-ink-gray-6">{{ registerNote }}</p>
+    <StatStrip v-if="data" :items="stripItems" :currency="currency" />
 
     <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-      <SectionHeader variant="caption" title="Assets by Category · Register Net Value" :level="3">
-        <template #actions>
-          <PieChartIcon class="h-5 w-5 text-ink-gray-5" />
-        </template>
-      </SectionHeader>
+      <SectionHeader
+        variant="caption"
+        title="Net book value by asset category"
+        :hint="`${currency}; registered assets only, largest first; share of total in %`"
+        :level="2"
+      />
       <div v-if="categories.length" class="space-y-4 mt-4">
-        <div v-for="(category, index) in categories" :key="category.category">
+        <div v-for="category in categories" :key="category.category">
           <div class="flex justify-between mb-1 gap-3">
             <span class="text-sm font-medium text-ink-gray-7">
               {{ category.category }}
               <span class="text-ink-gray-5 font-normal">({{ category.asset_count }})</span>
             </span>
             <span class="text-sm text-ink-gray-6 tnum">
-              {{ formatMoney(category.net_value, currency) }} ({{ category.share.toFixed(1) }}%)
+              {{ formatMoney(category.net_value, currency, { compact: true }) }} ({{ fmtPct(category.share) }})
             </span>
           </div>
-          <!-- Non-text fill bar; CSS var for series colour; aria-label makes it accessible -->
+          <!-- One grey fill on a 0-100% track: the length is the share, the category is the label. -->
           <div
-            class="h-3 bg-surface-gray-3 rounded-full overflow-hidden"
-            :aria-label="`${category.category}: ${category.share.toFixed(1)}% of net book value`"
+            class="h-3 bg-surface-gray-2 overflow-hidden"
+            :aria-label="`${category.category}: ${fmtPct(category.share)} of net book value`"
             role="img"
           >
-            <div
-              class="h-full rounded-full transition-all motion-reduce:transition-none"
-              :style="{ width: `${category.share}%`, backgroundColor: categoryColors[index % categoryColors.length] }"
-            ></div>
+            <div class="h-full bg-accent" :style="{ width: `${category.share}%` }"></div>
           </div>
         </div>
       </div>
@@ -79,84 +41,87 @@
     </div>
 
     <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-      <SectionHeader variant="caption" title="Top Assets" :level="3">
-        <template #actions>
-          <Building2 class="h-5 w-5 text-ink-gray-5" />
-        </template>
-      </SectionHeader>
+      <SectionHeader variant="caption" title="Largest registered assets" :hint="`${currency}; gross and net value`" :level="2" />
       <div v-if="data?.top_assets?.length" class="overflow-x-auto mt-4">
-        <table class="min-w-full divide-y divide-outline-gray-1">
-          <thead class="bg-surface-gray-1">
-            <tr>
-              <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Asset</th>
-              <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Category</th>
-              <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Gross Value</th>
-              <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Net Value</th>
-              <th scope="col" class="px-4 py-3 text-center text-xs font-medium text-ink-gray-6 uppercase">Status</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-outline-gray-1">
-            <tr v-for="asset in data.top_assets" :key="asset.name" class="hover:bg-surface-gray-1">
-              <td class="px-4 py-3 text-sm font-medium text-ink-gray-9">{{ asset.asset_name || asset.name }}</td>
-              <td class="px-4 py-3 text-sm text-ink-gray-6">{{ asset.category || NO_VALUE }}</td>
-              <td class="px-4 py-3 text-sm text-right text-ink-gray-6 tnum">{{ formatMoney(asset.gross_value, currency) }}</td>
-              <td class="px-4 py-3 text-sm text-right text-ink-gray-6 tnum">{{ formatMoney(asset.net_value, currency) }}</td>
-              <td class="px-4 py-3 text-sm text-center text-ink-gray-6">{{ asset.status || NO_VALUE }}</td>
-            </tr>
-          </tbody>
-          <tfoot v-if="ledgerOnlyGap !== null">
-            <tr class="bg-surface-amber-1">
-              <td colspan="2" class="px-4 py-3 text-sm font-medium text-ink-gray-9">Ledger-only assets (not in the Asset register)</td>
-              <td class="px-4 py-3 text-sm text-right font-medium text-ink-gray-9 tnum">{{ formatMoney(ledgerOnlyGap, currency) }}</td>
-              <td class="px-4 py-3 text-sm text-right text-ink-gray-6">{{ NO_VALUE }}</td>
-              <td class="px-4 py-3 text-sm text-center text-ink-gray-6">Gap</td>
-            </tr>
-          </tfoot>
-        </table>
+        <List
+          :columns="['minmax(0,1.5fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', '7rem']"
+          class="list-row-px-3 w-full min-w-[40rem]"
+          aria-label="Top assets"
+        >
+          <ListHeader>
+            <ListHeaderCell>Asset</ListHeaderCell>
+            <ListHeaderCell>Category</ListHeaderCell>
+            <ListHeaderCell class="justify-end">Gross value</ListHeaderCell>
+            <ListHeaderCell class="justify-end">Net value</ListHeaderCell>
+            <ListHeaderCell class="justify-center">Status</ListHeaderCell>
+          </ListHeader>
+          <ListRows :items="data.top_assets" row-key="name">
+            <template #default="{ item: asset, value }">
+              <ListRow :value="value" class="min-h-10 py-1.5">
+                <ListCell class="text-sm font-medium text-ink-gray-9"><span class="truncate">{{ asset.asset_name || asset.name }}</span></ListCell>
+                <ListCell class="text-sm text-ink-gray-6"><span class="truncate">{{ asset.category || NO_VALUE }}</span></ListCell>
+                <ListCell class="justify-end text-sm text-ink-gray-6 tnum">{{ formatMoney(asset.gross_value, currency, { compact: true }) }}</ListCell>
+                <ListCell class="justify-end text-sm text-ink-gray-6 tnum">{{ formatMoney(asset.net_value, currency, { compact: true }) }}</ListCell>
+                <ListCell class="justify-center text-sm text-ink-gray-6">{{ asset.status || NO_VALUE }}</ListCell>
+              </ListRow>
+            </template>
+          </ListRows>
+          <ListRow v-if="ledgerOnlyGap !== null" class="min-h-10 bg-surface-gray-1 py-1.5">
+            <ListCell class="col-span-2 text-sm font-medium text-ink-gray-9">Ledger-only assets (not in the Asset register)</ListCell>
+            <ListCell class="justify-end text-sm font-medium text-ink-gray-9 tnum">{{ formatMoney(ledgerOnlyGap, currency, { compact: true }) }}</ListCell>
+            <ListCell class="justify-end text-sm text-ink-gray-6">{{ NO_VALUE }}</ListCell>
+            <ListCell class="justify-center text-sm text-ink-gray-6">Gap</ListCell>
+          </ListRow>
+        </List>
       </div>
       <div v-else class="text-center py-8 text-ink-gray-6 mt-4">No assets recorded</div>
     </div>
 
-    <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-      <SectionHeader variant="caption" title="Scheduled Depreciation (Next 12 Months)" :level="3">
-        <template #actions>
-          <TrendingDown class="h-5 w-5 text-ink-gray-5" />
+    <div v-if="data" class="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+      <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+        <SectionHeader variant="caption" title="Scheduled depreciation by month, next 12 months" :hint="`${currency}; FC from the asset depreciation schedules`" :level="2" />
+        <template v-if="data.upcoming_depreciation?.length">
+          <IntelligenceChart class="mt-4 h-72" hide-legend :config="depreciationChartConfig" :value-format="(v) => formatMoney(v, currency, { compact: true })" />
+          <table class="sr-only">
+            <caption>Scheduled depreciation by month</caption>
+            <tbody>
+              <tr v-for="row in data.upcoming_depreciation" :key="row.period">
+                <th scope="row">{{ row.period }}</th>
+                <td>{{ formatMoney(row.amount, currency) }}</td>
+              </tr>
+            </tbody>
+          </table>
         </template>
-      </SectionHeader>
-      <div v-if="data?.upcoming_depreciation?.length" class="overflow-x-auto mt-4">
-        <table class="min-w-full divide-y divide-outline-gray-1">
-          <thead class="bg-surface-gray-1">
-            <tr>
-              <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Month</th>
-              <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Depreciation</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-outline-gray-1">
-            <tr v-for="row in data.upcoming_depreciation" :key="row.period" class="hover:bg-surface-gray-1">
-              <td class="px-4 py-3 text-sm font-medium text-ink-gray-9">{{ row.period }}</td>
-              <td class="px-4 py-3 text-sm text-right text-ink-gray-6 tnum">{{ formatMoney(row.amount, currency) }}</td>
-            </tr>
-          </tbody>
-        </table>
+        <p v-else class="mt-3 text-sm text-ink-gray-7">No depreciation is scheduled for the next 12 months.</p>
       </div>
-      <div v-else class="text-center py-8 text-ink-gray-6 mt-4">No depreciation scheduled</div>
+      <div v-if="data.ytd_capex != null" class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+        <SectionHeader variant="caption" title="Capex, year to date and prior year" :hint="`${currency}; AC and PY`" :level="2" />
+        <IntelligenceChart class="mt-4 h-72" :config="capexChartConfig" :value-format="(v) => formatMoney(v, currency, { compact: true })" />
+      </div>
     </div>
+
+    <TabSource
+      :sources="['Asset register', 'Depreciation Schedule', 'ERPNext General Ledger (Fixed Asset and Accumulated Depreciation accounts)']"
+      footnote="Headline figures come from the ledger; categories and largest assets from the Asset register."
+    />
 
   </div>
 </template>
 
 <script setup lang="ts">
-import { Building2, TrendingDown, PieChart as PieChartIcon } from 'lucide-vue-next'
+import { List, ListCell, ListHeader, ListHeaderCell, ListRow, ListRows } from 'frappe-ui/list'
 import { computed } from 'vue'
 import { useCurrency } from '../../composables/useCurrency'
-import { formatMoney, NO_VALUE } from '../../utils/format'
-import KpiCard from '../KpiCard.vue'
+import { fmtPct, formatMoney, NO_VALUE } from '../../utils/format'
+import StatStrip, { type StatItem } from '../StatStrip.vue'
 import SectionHeader from '../SectionHeader.vue'
+import IntelligenceChart from '../IntelligenceChart.vue'
+import TabSource from '../financial/TabSource.vue'
 import type { CapitalPlanningData } from './types'
 
 const props = defineProps<{ data?: CapitalPlanningData }>()
 
-const currency = useCurrency('INR')
+const currency = useCurrency('')
 
 // The server reports 0 (not null) when there is no prior-year base, so a delta
 // is only meaningful when prior-year CAPEX is positive.
@@ -164,21 +129,55 @@ const capexDelta = computed(() =>
   (props.data?.prior_year_capex ?? 0) > 0 ? (props.data?.capex_change_pct ?? null) : null,
 )
 
-// Share of total net book value, for the category bars.
+const stripItems = computed<StatItem[]>(() => {
+  const d = props.data
+  const delta = capexDelta.value
+  return [
+    {
+      label: 'Net book value',
+      amount: d?.total_net_assets,
+      sublabel: d?.asset_count != null ? `${d.asset_count} registered assets` : undefined,
+    },
+    { label: 'Gross asset value', amount: d?.total_gross_assets },
+    { label: 'Accumulated depreciation', amount: d?.total_accumulated_depreciation },
+    {
+      label: 'Year to date capex',
+      amount: d?.ytd_capex,
+      delta,
+      deltaBasis: 'PY',
+      neutral: true,
+    },
+  ]
+})
+
+// Share of total net book value, for the category bars, largest first.
 const categories = computed(() => {
   const rows = props.data?.category_summary ?? []
   const total = rows.reduce((sum, r) => sum + (r.net_value || 0), 0)
-  return rows.map((r) => ({ ...r, share: total > 0 ? ((r.net_value || 0) / total) * 100 : 0 }))
+  return rows
+    .map((r) => ({ ...r, share: total > 0 ? ((r.net_value || 0) / total) * 100 : 0 }))
+    .sort((a, b) => b.net_value - a.net_value)
 })
 
-// Headline figures are the GL book of record; categories and the table below
-// come from the Asset register. Say so when the register covers less.
-const registerNote = computed(() => {
-  const gross = props.data?.total_gross_assets ?? 0
-  const reg = props.data?.register_gross_assets ?? 0
-  if (gross - reg <= 1) return null
-  return `The Asset register covers ${formatMoney(reg, currency.value)} of ${formatMoney(gross, currency.value)} fixed assets on the books. Categories and the table below show registered assets only.`
-})
+// Scheduled depreciation is forward-looking: FC columns, time on the horizontal axis.
+const depreciationChartConfig = computed(() => ({
+  title: '',
+  data: (props.data?.upcoming_depreciation ?? []).map((r) => ({ month: r.period, Depreciation: r.amount })),
+  xAxis: { key: 'month', type: 'category' as const },
+  yAxis: { title: currency.value },
+  series: [{ name: 'Depreciation', type: 'bar' as const, scenario: 'FC' as const }],
+}))
+
+const capexChartConfig = computed(() => ({
+  title: '',
+  data: [{ measure: 'Capex', AC: props.data?.ytd_capex ?? undefined, PY: props.data?.prior_year_capex ?? undefined }],
+  xAxis: { key: 'measure', type: 'category' as const },
+  yAxis: { title: currency.value },
+  series: [
+    { name: 'AC', type: 'bar' as const, scenario: 'AC' as const },
+    { name: 'PY', type: 'bar' as const, scenario: 'PY' as const },
+  ],
+}))
 
 /** Gross assets on the ledger that have no Asset record, or null when the register covers them. */
 const ledgerOnlyGap = computed(() => {
@@ -186,13 +185,5 @@ const ledgerOnlyGap = computed(() => {
   return gap > 1 ? gap : null
 })
 
-// CSS var-based series colours for category bars (non-text fills, >=3:1 on white).
-const categoryColors = [
-  'var(--surface-blue-3)',
-  'var(--surface-green-3)',
-  'var(--surface-amber-3)',
-  'var(--surface-red-5)',
-  'var(--surface-gray-4)',
-  'var(--surface-red-6)',
-]
+
 </script>

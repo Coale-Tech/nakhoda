@@ -7,29 +7,37 @@
 -->
 <script setup lang="ts">
 defineOptions({ name: 'CustomerSections' })
-import { Badge, Button, FormControl, Select, Tooltip } from 'frappe-ui'
+import { Button, FormControl, Select, Tooltip } from 'frappe-ui'
+import {
+  List, ListCell, ListHeader, ListHeaderCell, ListHeaderCellSort, ListRow, ListRows,
+} from 'frappe-ui/list'
 import { apiCall, readFrappeError } from '../helpers/api'
 import {
-  Search, Filter, Star, ChevronRight, MapPin, Target, Activity, AlertTriangle,
+  Search, ChevronRight,
 } from 'lucide-vue-next'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useMediaQuery } from '@vueuse/core'
 import { createToast } from '../helpers/toasts'
 import TerritoryMap from '../components/TerritoryMap.vue'
+import IntelligenceChart from '../components/IntelligenceChart.vue'
+import { themeColor } from '../utils/chartTheme'
 import {
-  formatCurrency, formatNumber, formatPercent,
+  formatNumber, formatPercent,
   tierFilterOptions, rfmSegmentFilterOptions, riskFilterOptions,
   getRecentCustomers, addRecentCustomer, actionLabel,
 } from '../utils/customerUtils'
-import { asNumber, NO_VALUE } from '../utils/format'
+import { asNumber, fmtDays, fmtInt, fmtMoney, formatDate, formatMonth, formatPeriodRange, NO_VALUE } from '../utils/format'
 import { DEFAULT_DATE_RANGES, FISCAL_PERIOD_RANGES, decodeCustomRange } from '../utils/dateRangePresets'
-import { severityBadge, severityFill, scoreSeverity, ragSeverity, prioritySeverity, deltaInk, type Severity } from '../utils/status'
+import { severityFill, scoreSeverity, ragSeverity, prioritySeverity, deltaInk, type Severity } from '../utils/status'
 import type { DrillDownParams } from '../composables/useDrillDown'
-import KpiCard from '../components/KpiCard.vue'
 import SectionHeader from '../components/SectionHeader.vue'
 import SkeletonBlock from '../components/SkeletonBlock.vue'
-import TabBrief, { type Brief } from '../components/TabBrief.vue'
-import TabActions from '../components/TabActions.vue'
+import StatusDot from '../components/StatusDot.vue'
+import type { Brief } from '../components/TabBrief.vue'
+import BriefBlock from '../components/BriefBlock.vue'
 import StatStrip, { type StatItem } from '../components/StatStrip.vue'
+import ScrollX from '../components/financial/ScrollX.vue'
+import ShowAllToggle from '../components/ShowAllToggle.vue'
 
 // ── Props & emits ──────────────────────────────────────────────────────────
 const props = defineProps<{
@@ -47,6 +55,12 @@ const emit = defineEmits<{
 
 function drillOpen(title: string, params: DrillDownParams) {
   emit('drill-down', props.drillDownEndpoint, title, params)
+}
+
+// Long lists open on their first 10 rows; each list has its own "Show all".
+const expanded = reactive<Record<string, boolean>>({})
+function shown<T>(key: string, rows: T[], limit = 10): T[] {
+  return expanded[key] ? rows : rows.slice(0, limit)
 }
 
 function viewCustomerDetail(customerId: string) {
@@ -155,9 +169,9 @@ const minScore = ref('')
 const rankSort = ref<RankSortKey>('revenue')
 const rankDir = ref<'asc' | 'desc'>('desc')
 const sortableCols: { key: RankSortKey; label: string }[] = [
-  { key: 'revenue', label: 'Revenue' },
-  { key: 'gross_profit', label: 'Gross Profit' },
-  { key: 'margin_pct', label: 'Margin %' },
+  { key: 'revenue', label: 'Net sales' },
+  { key: 'gross_profit', label: 'Gross profit' },
+  { key: 'margin_pct', label: 'Gross margin %' },
   { key: 'months_active', label: 'Months' },
   { key: 'consistency_score', label: 'Consistency' },
   { key: 'health_score', label: 'Health' },
@@ -181,8 +195,29 @@ const revenueBasisNote = computed(() =>
 const windowLabel = computed(() => {
   const f = props.dateFilter
   const custom = decodeCustomRange(f)
-  if (custom) return `${custom.start} to ${custom.end}`
+  if (custom) return formatPeriodRange(custom)
   return [...DEFAULT_DATE_RANGES, ...FISCAL_PERIOD_RANGES].find(r => r.value === f)?.label ?? f
+})
+// IBCS footnotes: where each tab's figures come from.
+const TAB_SOURCES: Record<string, string[]> = {
+  'cust-overview': ['ERPNext Sales Invoice (net sales, lifetime)', 'ERPNext Customer', 'Nakhoda RFM, CLV and churn model'],
+  'cust-list': ['ERPNext Customer', 'ERPNext Sales Invoice', 'Nakhoda CLV, health and churn model'],
+  'cust-geography': ['ERPNext Sales Invoice', 'ERPNext Customer and Territory'],
+  'cust-actions': ['Nakhoda next-best-action rules on ERPNext Sales Invoice and Payment Entry'],
+  'cust-cohorts': ['ERPNext Sales Invoice (first purchase month per customer)'],
+  'cust-patterns': ['ERPNext Sales Invoice (top customers by CLV)'],
+  'cust-rankings': ['ERPNext Sales Invoice', 'ERPNext Stock Ledger (cost of sales)'],
+}
+const sourceNote = computed(() => {
+  const s = TAB_SOURCES[props.activeTab]
+  return s ? `Source: ${s.join('; ')}. Retrieved ${formatDate(props.data.analysis_date as string | undefined)}.` : ''
+})
+/** In-cell bar length against the largest value in the column; zero baseline. */
+const barPct = (value: number | null | undefined, max: number): string =>
+  `${max > 0 && typeof value === 'number' ? Math.max(0, Math.min(100, (value / max) * 100)) : 0}%`
+/** Single-hue shade for a retention cell from M1 on: the accent, stronger as the share nears the best cell; the figure stays printed. */
+const cohortShade = (v: number, max: number): Record<string, string> => ({
+  backgroundColor: `color-mix(in srgb, var(--app-accent) ${max > 0 ? Math.round(Math.min(1, Math.max(0, v) / max) * 55) : 0}%, transparent)`,
 })
 const customers = computed(() => {
   let list: CustomerRow[] = (props.data.customers ?? []) as unknown as CustomerRow[]
@@ -246,11 +281,12 @@ const rankMeta = computed(() => {
 // consistency; a customer is "high" only when strictly above the median (many
 // customers share the median consistency of a single active month).
 type Quadrant = 'Stars' | 'Cash Traps' | 'Growing' | 'Drag'
-const QUADRANT_THEME: Record<Quadrant, 'green' | 'red' | 'blue' | 'gray'> = {
-  Stars: 'green', 'Cash Traps': 'red', Growing: 'blue', Drag: 'gray',
-}
+// Dot colour carries the quadrant: Stars good, Cash Traps bad, Growing the accent, Drag neutral.
 const QUADRANT_FILL: Record<Quadrant, string> = {
-  Stars: 'var(--app-pos)', 'Cash Traps': 'var(--app-neg)', Growing: 'var(--app-accent)', Drag: 'var(--ink-gray-5)',
+  Stars: '--app-pos-fill',
+  'Cash Traps': '--app-neg-fill',
+  Growing: '--app-accent',
+  Drag: '--ink-gray-6',
 }
 function median(xs: number[]): number | null {
   if (!xs.length) return null
@@ -272,6 +308,9 @@ function quadrantOf(r: { margin_pct: number | null; consistency_score: number | 
   return hiMargin ? (hiConsistency ? 'Stars' : 'Growing') : (hiConsistency ? 'Cash Traps' : 'Drag')
 }
 const QP = { L: 50, R: 540, T: 20, B: 220 }
+// Dot area follows lifetime net sales (radius ~ sqrt), so large customers read as large. The
+// labelled outliers are the three biggest customers and the highest and lowest margin.
+const QUADRANT_OUTLIER_LABELS = 3
 const quadrantPlot = computed(() => {
   const cut = quadrantCut.value
   const pts = (scorecard.value?.customers ?? []).filter(r => r.margin_pct != null && r.consistency_score != null)
@@ -279,12 +318,22 @@ const quadrantPlot = computed(() => {
   const xs = pts.map(r => Number(r.margin_pct))
   const xmin = Math.min(...xs), xmax = Math.max(...xs)
   const ymax = Math.max(...pts.map(r => Number(r.consistency_score)))
+  const revMax = Math.max(...pts.map(r => Math.max(Number(r.revenue) || 0, 0)))
   if (xmax === xmin || ymax <= 0) return null
   const px = (v: number) => QP.L + ((v - xmin) / (xmax - xmin)) * (QP.R - QP.L)
   const py = (v: number) => QP.B - (v / ymax) * (QP.B - QP.T)
+  const radius = (rev: number) => 2.5 + 6 * Math.sqrt(revMax > 0 ? Math.max(rev, 0) / revMax : 0)
+  const byRevenue = [...pts].sort((a, b) => (Number(b.revenue) || 0) - (Number(a.revenue) || 0))
+  const labelled = new Set<string>([
+    ...byRevenue.slice(0, QUADRANT_OUTLIER_LABELS).map(r => r.customer),
+    pts[xs.indexOf(xmin)].customer,
+    pts[xs.indexOf(xmax)].customer,
+  ])
   const points = pts.map(r => ({
     id: r.customer, name: r.customer_name, margin: Number(r.margin_pct), consistency: Number(r.consistency_score),
+    revenue: Number(r.revenue) || 0,
     x: px(Number(r.margin_pct)), y: py(Number(r.consistency_score)), q: quadrantOf(r) as Quadrant,
+    r: radius(Number(r.revenue) || 0), label: labelled.has(r.customer),
   }))
   const counts: Record<Quadrant, number> = { Stars: 0, 'Cash Traps': 0, Growing: 0, Drag: 0 }
   for (const p of points) counts[p.q]++
@@ -372,76 +421,71 @@ const nextActions = computed(() => (props.data.next_best_actions ?? []) as Actio
 // The payload caps next_best_actions; the true flagged count rides alongside.
 const nextActionsTotal = computed(() => asNumber(props.data.next_best_actions_total) ?? nextActions.value.length)
 
-// ── Customer Overview: Pareto SVG, at-risk rail, RFM ranked list ──────────
-interface ParetoCurvePoint { customer_pct: number; cumulative_percent: number }
+// ── Customer Overview: Pareto columns, at-risk rail, RFM ranked list ──────
 interface AtRiskRow {
   customer_id: string; customer_name: string; churn_risk: string
   historical_clv: number; recency_days: number; outstanding_amount: number
 }
-interface RfmSegRow { label: string; count: number; pct: number; barWidth: number; fillClass: string }
+interface RfmSegRow { label: string; count: number; pct: number; barWidth: number }
 
-// SVG chart layout constants (viewBox 0 0 560 220)
-const CHART_L = 50, CHART_T = 20, CHART_R = 540, CHART_B = 175
-const CHART_W = CHART_R - CHART_L   // 490
-const CHART_H = CHART_B - CHART_T   // 155
-function sx(pct: number): number { return CHART_L + (pct / 100) * CHART_W }
-function sy(pct: number): number { return CHART_B - (pct / 100) * CHART_H }
-
-const paretoCurve = computed<ParetoCurvePoint[]>(() =>
-  (paretoAnalysis.value.pareto_curve ?? []) as ParetoCurvePoint[])
-const pareto80ThresholdPct = computed<number>(() =>
-  asNumber(paretoAnalysis.value.pareto_80_threshold_pct) ?? 0)
-const paretoPoints = computed(() =>
-  paretoCurve.value.map(p => `${sx(p.customer_pct).toFixed(1)},${sy(p.cumulative_percent).toFixed(1)}`))
-const paretoLinePath = computed(() => {
-  const pts = paretoPoints.value
-  if (pts.length < 2) return ''
-  return `M ${pts[0]} L ${pts.slice(1).join(' L ')}`
+// Pareto: the top customers by lifetime net sales as sorted columns (share of total net sales),
+// with the cumulative share as a line on the same % axis. 80% and 100% are reference lines.
+interface ParetoCustomer { customer: string; customer_name?: string; cumulative_percent: number }
+const paretoTop = computed(() => ((paretoAnalysis.value.top_customers ?? []) as ParetoCustomer[]))
+const paretoConfig = computed(() => {
+  const rows = paretoTop.value
+  if (!rows.length) return null
+  return {
+    data: rows.map((r, i) => ({
+      customer: r.customer_name || r.customer,
+      'Share of net sales': r.cumulative_percent - (i ? rows[i - 1].cumulative_percent : 0),
+      'Cumulative share': r.cumulative_percent,
+    })),
+    title: '',
+    xAxis: { key: 'customer', type: 'category' as const },
+    yAxis: { title: '', yMin: 0, yMax: 100 },
+    reference: [{ value: 80, label: '80%' }, { value: 100, label: '100%' }],
+    series: [
+      { name: 'Share of net sales', type: 'bar' as const, scenario: 'AC' as const },
+      { name: 'Cumulative share', type: 'line' as const, color: themeColor('--ink-gray-7'), showDataPoints: true },
+    ],
+  }
 })
-const paretoAreaPath = computed(() => {
-  const pts = paretoPoints.value
-  if (!pts.length) return ''
-  return `M ${CHART_L},${CHART_B} L ${pts.join(' L ')} L ${CHART_R},${CHART_B} Z`
-})
 
-const retentionCurve = computed(() => {
+// M0 is 100% by definition and would flatten the curve that matters, so the chart starts at M1.
+const retentionConfig = computed(() => {
   const avg = (cohortAnalysis.value.average_retention ?? {}) as Record<string, number>
-  const rows = Object.entries(avg).map(([m, v]) => ({ month: Number(m), value: Number(v) })).sort((a, b) => a.month - b.month)
-  return rows.map((r, i) => ({ ...r, x: sx((i / Math.max(rows.length - 1, 1)) * 100), y: sy(r.value) }))
+  const rows = Object.entries(avg).map(([m, v]) => ({ month: Number(m), value: Number(v) })).filter(r => r.month > 0).sort((a, b) => a.month - b.month)
+  if (rows.length < 2) return null
+  return {
+    data: rows.map(r => ({ month: `M${r.month}`, 'Average retention': r.value })),
+    title: '',
+    xAxis: { key: 'month', type: 'category' as const },
+    yAxis: { title: '', yMin: 0 },
+    series: [{ name: 'Average retention', type: 'line' as const, scenario: 'AC' as const, showDataPoints: true, annotate: ['peak' as const, 'low' as const, 'latest' as const] }],
+  }
 })
-const retentionLinePath = computed(() =>
-  retentionCurve.value.length < 2 ? '' : `M ${retentionCurve.value.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' L ')}`)
-const retentionAreaPath = computed(() =>
-  retentionCurve.value.length < 2 ? '' : `${retentionLinePath.value} L ${CHART_R},${CHART_B} L ${CHART_L},${CHART_B} Z`)
+const cohortRows = computed(() => (cohortAnalysis.value.cohort_retention ?? []) as { cohort: string; size: number; retention: Record<string, number> }[])
+// The best M1+ cell sets the shading scale; M0 stays unshaded.
+const cohortBest = computed(() => Math.max(0, ...cohortRows.value.flatMap(c => Object.entries(c.retention).filter(([m]) => m !== '0').map(([, v]) => v))))
+// How many cohorts each month's average rests on: later months rest on fewer.
+const cohortsAveraged = computed(() => Array.from({ length: 12 }, (_, n) => cohortRows.value.filter(c => c.retention[String(n)] !== undefined).length))
 
 const atRiskCustomers = computed<AtRiskRow[]>(() =>
   (props.data.at_risk_customers ?? []) as AtRiskRow[])
 // Already sorted by historical_clv desc from backend
 const atRiskCritical = computed(() => atRiskCustomers.value.filter(c => c.churn_risk === 'Critical'))
 const atRiskHigh = computed(() => atRiskCustomers.value.filter(c => c.churn_risk === 'High'))
+const railItems = computed(() => [
+  ...atRiskCritical.value.slice(0, 3).map(c => ({ ...c, severity: 'critical' })),
+  ...atRiskHigh.value.slice(0, 4).map(c => ({ ...c, severity: 'high' })),
+])
 const atRiskSummaryCount = computed<number>(() => {
   const dist = (summary.value.churn_risk_distribution ?? {}) as Record<string, number>
   return (dist.High ?? 0) + (dist.Critical ?? 0)
 })
 const healthDistribution = computed<Record<string, number>>(() =>
   (summary.value.health_distribution ?? {}) as Record<string, number>)
-
-function rfmSegmentFill(label: string): string {
-  const neg = new Set(['At Risk', 'Hibernating', 'Lost', "Can't Lose"])
-  const warn = new Set(['Need Attention', 'About to Sleep'])
-  const pos = new Set(['Champions', 'Loyal Customers', 'Potential Loyalists', 'Promising', 'New Customers'])
-  if (neg.has(label)) return severityFill('high')
-  if (warn.has(label)) return severityFill('medium')
-  if (pos.has(label)) return severityFill('low')
-  return severityFill('none')
-}
-
-function healthDistTint(status: string): string {
-  if (status === 'Excellent' || status === 'Healthy') return 'bg-surface-green-2'
-  if (status === 'At Risk') return 'bg-surface-amber-2'
-  if (status === 'Critical') return 'bg-surface-red-2'
-  return 'bg-surface-gray-2'
-}
 
 const rfmSortedSegments = computed<RfmSegRow[]>(() => {
   const dist = (summary.value.rfm_segment_distribution ?? {}) as Record<string, number>
@@ -453,7 +497,6 @@ const rfmSortedSegments = computed<RfmSegRow[]>(() => {
     count,
     pct: (count / total) * 100,
     barWidth: (count / maxC) * 100,
-    fillClass: rfmSegmentFill(label),
   }))
 })
 
@@ -551,6 +594,8 @@ const filteredActions = computed<ActionItem[]>(() => {
   return [...list].sort((a, b) =>
     (Number(hasHighPriority(b)) - Number(hasHighPriority(a))) || (atStake(b) - atStake(a)))
 })
+// The biggest stake sets the scale of the at-stake bars, so a card shows how it ranks at a glance.
+const topStake = computed(() => Math.max(1, ...filteredActions.value.map(atStake)))
 // Impact summary — one action item is one customer, so these sums never
 // double-count a customer across its own recommendations.
 const actionsSummary = computed(() => {
@@ -586,10 +631,12 @@ const actionTypeBreakdown = computed(() => {
 })
 const ACTION_CARD_LIMIT = 50
 const actionsCountLabel = computed(() => {
-  const shown = Math.min(filteredActions.value.length, ACTION_CARD_LIMIT)
+  const reachable = Math.min(filteredActions.value.length, ACTION_CARD_LIMIT)
+  const shown = expanded.actions ? reachable : Math.min(reachable, 10)
+  // Only the 50 largest are listed; say so, or "of 257" promises rows nobody can open.
   if (actionType.value || actionPriority.value)
-    return `Showing ${shown} of ${filteredActions.value.length} matching (${nextActions.value.length} loaded of ${nextActionsTotal.value} flagged)`
-  return `Showing ${shown} of ${nextActionsTotal.value} flagged customers`
+    return `Showing ${shown} of ${filteredActions.value.length > reachable ? 'the top ' : ''}${reachable} matching, high priority then largest stake first`
+  return `Showing ${shown} of the top ${reachable}, high priority then largest stake first · ${formatNumber(nextActionsTotal.value)} flagged in all`
 })
 // `totalCrossSellRecommendations`, `crossSellData`, `loadCrossSellData`,
 // `revenueSplit`/`loadRevenueSplit` and `variance`/`loadVariance` were removed:
@@ -601,10 +648,52 @@ const maxDayOfWeekOrders = computed((): number => {
   if (!rows.length) return 1
   return Math.max(...rows.map(d => d.order_count))
 })
+// Purchase patterns as columns with the peak and low labelled. Revenue is net of tax.
+const patternConfig = (rows: Record<string, unknown>[] | undefined, key: string) => {
+  if (!rows?.length) return null
+  return {
+    data: rows.map(r => ({ [key]: r[key], 'Net sales': r.total_revenue })),
+    title: '',
+    xAxis: { key, type: 'category' as const },
+    yAxis: { title: '', yMin: 0 },
+    series: [{ name: 'Net sales', type: 'bar' as const, scenario: 'AC' as const, annotate: ['peak' as const, 'low' as const] }],
+  }
+}
+const monthlyPatternConfig = computed(() => patternConfig(purchasePatternsData.value?.monthly?.data, 'month_name'))
+// Four quarters are parts of one whole, so the share view is a donut.
+// Quarters are ordered, not categorical: one accent, fading with the quarter. The key under the donut
+// carries the figures, because the chart's own legend collapses to "Q1 +3 more".
+const QUARTER_ALPHA = [1, 0.7, 0.45, 0.25]
+const quarterColors = computed(() => {
+  const hex = themeColor('--app-accent').replace('#', '')
+  const [r, g, b] = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16))
+  return QUARTER_ALPHA.map(a => `rgba(${r},${g},${b},${a})`)
+})
+const seasonalRows = computed(() => (purchasePatternsData.value?.seasonal?.data ?? []) as { quarter: string; total_revenue: number }[])
+const seasonalDonutConfig = computed(() => {
+  if (!seasonalRows.value.length) return null
+  return {
+    data: seasonalRows.value.map(r => ({ quarter: r.quarter, 'Net sales': r.total_revenue })),
+    title: '',
+    categoryColumn: 'quarter',
+    valueColumn: 'Net sales',
+    colors: quarterColors.value,
+  }
+})
+const seasonalKey = computed(() => {
+  const total = seasonalRows.value.reduce((s, r) => s + (r.total_revenue || 0), 0)
+  return seasonalRows.value.map((r, i) => ({ ...r, color: quarterColors.value[i], share: total > 0 ? (r.total_revenue / total) * 100 : 0 }))
+})
+const listMaxClv = computed(() => customers.value.slice(0, 100).reduce((m, c) => Math.max(m, Number(c.total_clv ?? c.historical_clv ?? 0)), 0))
+const rankMaxRevenue = computed(() => scorecardRows.value.reduce((m, r) => Math.max(m, r.revenue ?? 0), 0))
+const geoMaxRevenue = computed(() => geoRows.value.reduce((m, r) => Math.max(m, Number(r.revenue) || 0), 0))
 
 // ── Money formatter (server currency) ──────────────────────────────────────
 function money(value: number | undefined | null): string {
-  return formatCurrency(value, baseCurrency.value)
+  return fmtMoney(value, baseCurrency.value)
+}
+function moneyCompact(value: number | null | undefined): string {
+  return fmtMoney(value, baseCurrency.value, { compact: true })
 }
 
 // ── Severity helpers ───────────────────────────────────────────────────────
@@ -668,9 +757,11 @@ async function loadPeriodCounts() {
   }
 }
 function periodLabel(p: Record<string, string>): string {
-  const d = (iso: string) => new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })
-  return p.period_start === p.period_end ? d(p.period_start) : `${d(p.period_start)} – ${d(p.period_end)}`
+  return p.period_start === p.period_end
+    ? formatDate(p.period_start)
+    : `${formatDate(p.period_start)} to ${formatDate(p.period_end)}`
 }
+const cohortLabel = (key: string) => (/^\d{4}-\d{2}$/.test(key) ? formatMonth(key) : key)
 // A period row drills with its own range, so the list matches the cell.
 function drillPeriod(metric: 'new_customers' | 'reactivated_customers', title: string, p: Record<string, string>) {
   drillOpen(`${title} · ${periodLabel(p)}`, {
@@ -766,6 +857,14 @@ watch(() => props.activeTab, (tab) => {
   if (tab === 'cust-geography') { loadGeoOptions(); loadGeoBreakdown() }
 })
 
+// Territory and customer group sit side by side from 1400px; each half then drops its secondary columns.
+const geoCompact = useMediaQuery('(min-width: 1400px)')
+const geoColumns = computed(() => {
+  const customer = effectiveGeoDim.value === 'customer'
+  if (geoCompact.value) return customer ? ['minmax(5rem,1fr)', '9rem', '6rem', '7.25rem', '1.5rem'] : ['minmax(5rem,1fr)', '5.75rem', '9rem', '6rem', '7.25rem', '1.5rem']
+  return customer ? ['minmax(8rem,1fr)', '5rem', '7rem', '7rem', '5rem', '7rem', '6rem', '1.5rem'] : ['minmax(8rem,1fr)', '6.5rem', '5rem', '7rem', '7rem', '5rem', '7rem', '6rem', '1.5rem']
+})
+
 // Reload the geography slice whenever its dimension, drill state, narrow
 // filters or the dashboard window change -- but only while the tab is open.
 watch([effectiveGeoDim, geoNarrow, () => props.dateFilter], () => {
@@ -783,6 +882,8 @@ onMounted(() => {
   recentCustomerIds.value = getRecentCustomers()
   loadCustomerCounts()
   loadRankings()
+  if (props.activeTab === 'cust-geography') { loadGeoOptions(); loadGeoBreakdown() }
+  if (props.activeTab === 'cust-patterns') loadPurchasePatterns()
 })
 
 // ── Server briefs + stat strips ───────────────────────────────────────────
@@ -799,9 +900,9 @@ const listStrip = computed<StatItem[]>(() => {
   const atRisk = health['At Risk']
   return [
     { label: 'Portfolio CLV', amount: asNumber(s.total_clv) ?? null, sublabel: 'predicted lifetime' },
-    { label: 'At Risk', value: atRisk != null ? formatNumber(atRisk) : null, sublabel: atRisk != null && total ? `${formatPercent((atRisk / total) * 100)} of accounts` : undefined },
-    { label: 'Critical Churn', value: churn.Critical != null ? formatNumber(churn.Critical) : null, sublabel: 'accounts' },
-    { label: 'Quote Conversion', percent: asNumber(s.quote_conversion_rate) ?? null, sublabel: s.total_quotes != null ? `${formatNumber(s.converted_quotes as number)} of ${formatNumber(s.total_quotes as number)} quotes` : undefined },
+    { label: 'Health: at risk', value: atRisk != null ? formatNumber(atRisk) : null, sublabel: atRisk != null && total ? `${formatPercent((atRisk / total) * 100)} of accounts` : undefined },
+    { label: 'Churn: critical', value: churn.Critical != null ? formatNumber(churn.Critical) : null, sublabel: 'accounts' },
+    { label: 'Quote conversion', percent: asNumber(s.quote_conversion_rate) ?? null, sublabel: s.total_quotes != null ? `${formatNumber(s.converted_quotes as number)} of ${formatNumber(s.total_quotes as number)} quotes` : undefined },
   ]
 })
 
@@ -810,20 +911,20 @@ const geoStrip = computed<StatItem[]>(() => {
   const terr = (geoAnalysis.value.territory_analysis ?? []) as { revenue_share?: number }[]
   const top3 = terr.length >= 3 ? terr.slice(0, 3).reduce((a, t) => a + (t.revenue_share ?? 0), 0) : null
   return [
-    { label: 'Territories Covered', value: cov.territories_covered != null ? formatNumber(cov.territories_covered) : null },
-    { label: 'Customer Groups', value: cov.customer_groups_covered != null ? formatNumber(cov.customer_groups_covered) : null },
-    { label: 'Total Revenue', amount: asNumber(cov.total_revenue) ?? null },
-    { label: 'Top 3 Territories', percent: top3, sublabel: 'of revenue' },
+    { label: 'Territories covered', value: cov.territories_covered != null ? formatNumber(cov.territories_covered) : null },
+    { label: 'Customer groups', value: cov.customer_groups_covered != null ? formatNumber(cov.customer_groups_covered) : null },
+    { label: 'Net sales', amount: asNumber(cov.total_revenue) ?? null },
+    { label: 'Top 3 territories', percent: top3, sublabel: 'of net sales' },
   ]
 })
 
 const actionsStrip = computed<StatItem[]>(() => {
   const scope = nextActionsTotal.value > nextActions.value.length ? ` · top ${nextActions.value.length} customers` : ''
   return [
-    { label: 'Customers Flagged', value: formatNumber(nextActionsTotal.value), sublabel: `${actionsSummary.value.high} high priority${nextActionsTotal.value > nextActions.value.length ? ` (of top ${nextActions.value.length})` : ''}` },
-    { label: 'Revenue at Risk', amount: actionsSummary.value.revenueAtRisk, sublabel: `churn + re-engagement${scope}`, tone: actionsSummary.value.revenueAtRisk > 0 ? 'neg' : undefined },
-    { label: 'Outstanding to Collect', amount: actionsSummary.value.outstanding, sublabel: `payment follow-ups${scope}`, tone: actionsSummary.value.outstanding > 0 ? 'warn' : undefined },
-    { label: 'Upsell + Nurture Upside', amount: actionsSummary.value.upside, sublabel: `predicted 12-mo value${scope}` },
+    { label: 'Customers flagged', value: formatNumber(nextActionsTotal.value), sublabel: `${actionsSummary.value.high} high priority${nextActionsTotal.value > nextActions.value.length ? ` (of top ${nextActions.value.length})` : ''}` },
+    { label: 'Net sales at risk', amount: actionsSummary.value.revenueAtRisk, sublabel: `lifetime, churn + re-engagement${scope}`, tone: actionsSummary.value.revenueAtRisk > 0 ? 'neg' : undefined },
+    { label: 'Outstanding to collect', amount: actionsSummary.value.outstanding, sublabel: `payment follow-ups${scope}`, tone: actionsSummary.value.outstanding > 0 ? 'warn' : undefined },
+    { label: 'Upsell and nurture upside', amount: actionsSummary.value.upside, sublabel: `predicted 12-month value${scope}` },
   ]
 })
 
@@ -833,10 +934,10 @@ const cohortStrip = computed<StatItem[]>(() => {
   const best = cohorts.reduce<(typeof cohorts)[number] | null>(
     (a, c) => (c.retention?.['1'] != null && (a === null || c.retention['1'] > (a.retention['1'] ?? -1)) ? c : a), null)
   return [
-    { label: 'Month 1 Retention', percent: avg['1'] ?? null, sublabel: 'average across cohorts', tone: avg['1'] != null ? toneOf(retentionSeverity(avg['1'])) : undefined },
-    { label: 'Month 2 Retention', percent: avg['2'] ?? null, sublabel: 'average across cohorts' },
-    { label: 'Cohorts Tracked', value: cohorts.length ? String(cohorts.length) : null },
-    { label: 'Best Month 1 Cohort', percent: best ? best.retention['1'] : null, sublabel: best ? `${best.cohort}, ${best.size} customers` : undefined },
+    { label: 'Month 1 retention', percent: avg['1'] ?? null, sublabel: 'average across cohorts', tone: avg['1'] != null ? toneOf(retentionSeverity(avg['1'])) : undefined },
+    { label: 'Month 2 retention', percent: avg['2'] ?? null, sublabel: 'average across cohorts' },
+    { label: 'Cohorts tracked', value: cohorts.length ? String(cohorts.length) : null },
+    { label: 'Best month 1 cohort', percent: best ? best.retention['1'] : null, sublabel: best ? `${cohortLabel(best.cohort)}, ${best.size} customers` : undefined },
   ]
 })
 const toneOf = (s: Severity): StatItem['tone'] =>
@@ -845,7 +946,7 @@ const toneOf = (s: Severity): StatItem['tone'] =>
 
 <template>
   <!-- Customer counts strip: always visible above tab content -->
-  <div v-if="counts" class="mb-6">
+  <div v-if="counts && activeTab === 'cust-overview'" class="mb-6">
     <dl class="grid grid-cols-2 gap-x-6 gap-y-4 rounded-lg border border-outline-gray-1 bg-card p-4 sm:grid-cols-4 xl:grid-cols-9">
       <div v-for="tile in countTiles" :key="tile.label" class="min-w-0" :title="tile.hint">
         <dt class="text-sm text-ink-gray-6">{{ tile.label }}</dt>
@@ -876,32 +977,30 @@ const toneOf = (s: Severity): StatItem['tone'] =>
         <p class="text-sm text-ink-gray-6">Buyers, Repeat and Reactivated count a customer in every period they bought; New adds up to the window total.</p>
       </div>
       <div v-if="periodData?.periods.length" class="mt-3 max-h-80 overflow-auto">
-        <table class="w-full text-sm">
-          <thead class="sticky top-0 bg-card text-left text-ink-gray-6">
-            <tr>
-              <th class="py-1 pr-4 font-medium">Period</th>
-              <th class="py-1 pr-4 text-right font-medium">Buyers</th>
-              <th class="py-1 pr-4 text-right font-medium">New</th>
-              <th class="py-1 pr-4 text-right font-medium">Repeat</th>
-              <th class="py-1 text-right font-medium">Reactivated</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="p in periodData.periods" :key="p.period_start" class="border-t border-outline-gray-1">
-              <td class="py-1 pr-4 text-ink-gray-8">{{ periodLabel(p) }}</td>
-              <td class="tnum py-1 pr-4 text-right">{{ formatNumber(p.buyers) }}</td>
-              <td class="tnum py-1 pr-4 text-right">
+        <List class="list-row-px-3 min-w-[34rem] text-sm" :columns="['minmax(8rem,1fr)', '5rem', '5rem', '5rem', '6.5rem']" aria-label="Customer cohorts by period">
+          <ListHeader class="sticky top-0 z-10 bg-surface-base text-ink-gray-6">
+            <ListHeaderCell>Period</ListHeaderCell>
+            <ListHeaderCell class="justify-end">Buyers</ListHeaderCell>
+            <ListHeaderCell class="justify-end">New</ListHeaderCell>
+            <ListHeaderCell class="justify-end">Repeat</ListHeaderCell>
+            <ListHeaderCell class="justify-end">Reactivated</ListHeaderCell>
+          </ListHeader>
+          <ListRows :items="periodData.periods" row-key="period_start" v-slot="{ item: p }">
+            <ListRow class="py-1">
+              <ListCell class="text-ink-gray-8">{{ periodLabel(p) }}</ListCell>
+              <ListCell class="tnum justify-end">{{ formatNumber(p.buyers) }}</ListCell>
+              <ListCell class="tnum justify-end">
                 <button v-if="p.new" type="button" class="underline decoration-dotted underline-offset-4 hover:text-ink-blue-3" @click="drillPeriod('new_customers', 'New Customers', p)">{{ formatNumber(p.new) }}</button>
                 <template v-else>{{ formatNumber(p.new) }}</template>
-              </td>
-              <td class="tnum py-1 pr-4 text-right">{{ formatNumber(p.repeat) }}</td>
-              <td class="tnum py-1 text-right">
+              </ListCell>
+              <ListCell class="tnum justify-end">{{ formatNumber(p.repeat) }}</ListCell>
+              <ListCell class="tnum justify-end">
                 <button v-if="p.reactivated" type="button" class="underline decoration-dotted underline-offset-4 hover:text-ink-blue-3" @click="drillPeriod('reactivated_customers', 'Reactivated Customers', p)">{{ formatNumber(p.reactivated) }}</button>
                 <template v-else>{{ formatNumber(p.reactivated) }}</template>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+              </ListCell>
+            </ListRow>
+          </ListRows>
+        </List>
       </div>
       <p v-else-if="periodData" class="mt-3 text-sm text-ink-gray-6">No periods for this window.</p>
     </details>
@@ -926,83 +1025,81 @@ const toneOf = (s: Severity): StatItem['tone'] =>
   <!-- ═══ Customer Overview (Variant C: Hero + Attention Rail, + A's RFM ranked-bar list) ═══ -->
   <div v-if="activeTab === 'cust-overview'" class="grid gap-6 lg:grid-cols-3">
 
-    <!-- Left: Hero Pareto + stat tiles + RFM ranked bar list (2/3 width) -->
+    <!-- Left: Attention Rail first (at-risk customers sorted by CLV; stacks first on mobile) -->
+    <section class="flex min-h-0 flex-col overflow-hidden rounded-lg border border-outline-gray-1 bg-surface-white" aria-label="Needs attention">
+      <div class="shrink-0 border-b border-outline-gray-1 px-4 py-3">
+        <SectionHeader variant="caption" title="Needs attention" :level="2" />
+        <p class="mt-0.5 text-sm text-ink-gray-7">
+          {{ formatNumber(atRiskSummaryCount) }} accounts with high or critical churn risk
+        </p>
+      </div>
+      <ul v-if="railItems.length" class="divide-y divide-outline-gray-1">
+        <li v-for="item in railItems" :key="item.customer_id">
+          <button
+            type="button"
+            class="flex w-full min-w-0 flex-col gap-0.5 px-4 py-3 text-left hover:bg-surface-gray-1"
+            @click="viewCustomerDetail(item.customer_id)"
+          >
+            <span class="flex min-w-0 items-center gap-2 text-sm font-medium text-ink-gray-9">
+              <StatusDot :severity="item.severity" dot-only />
+              <span class="truncate">{{ item.customer_name }}</span>
+            </span>
+            <span class="tnum flex flex-wrap gap-x-3 text-sm text-ink-gray-7">
+              <span class="font-semibold text-ink-gray-9">{{ money(item.historical_clv) }}</span>
+              <span>{{ fmtDays(item.recency_days) }} inactive</span>
+              <span v-if="(item.outstanding_amount ?? 0) > 0">{{ money(item.outstanding_amount) }} outstanding</span>
+            </span>
+          </button>
+        </li>
+      </ul>
+      <p v-else class="px-4 py-6 text-sm text-ink-gray-7">No accounts at high or critical churn risk.</p>
+
+      <p class="mt-auto border-t border-outline-gray-1 bg-surface-gray-1 px-4 py-3 text-sm text-ink-gray-7">
+        {{ formatNumber(nextActionsTotal) }} actions queued across flagged accounts
+      </p>
+
+      <div class="border-t border-outline-gray-1 px-4 py-3">
+        <h3 class="subhead mb-2">Health distribution</h3>
+        <ul class="space-y-1 text-sm">
+          <li v-for="(count, status) in healthDistribution" :key="status" class="flex items-center justify-between gap-2">
+            <span class="text-ink-gray-7">{{ status }}</span>
+            <span class="tnum font-medium text-ink-gray-9">{{ formatNumber(count) }}</span>
+          </li>
+        </ul>
+        <button
+          type="button"
+          class="mt-2 text-sm text-accent hover:underline"
+          @click="drillOpen('Customers by Health Status', { metric: 'customers_by_health', date_filter: props.dateFilter })"
+        >
+          View customers
+        </button>
+      </div>
+    </section>
+
+    <!-- Right: Hero Pareto + stat tiles + RFM ranked bar list (2/3 width) -->
     <div class="lg:col-span-2 flex flex-col gap-5">
 
       <!-- Hero Pareto panel -->
-      <div class="p-5 rounded-lg border border-outline-gray-1 bg-accent-soft">
-        <Badge theme="blue" variant="subtle" label="Key finding" size="sm" class="mb-3" />
-        <h3 class="text-sm font-semibold text-ink-gray-9 leading-snug mb-1">
+      <div class="rounded-lg border border-outline-gray-1 bg-card p-5">
+        <h2 class="mb-1 text-base font-semibold leading-snug text-ink-gray-9">
           {{ formatPercent(paretoAnalysis.top_80_percent_customers as number) }} of customers
-          account for 80% of revenue.
-          <template v-if="atRiskSummaryCount > 0"> Most of them are At Risk.</template>
-        </h3>
-        <p class="text-xs text-ink-gray-6 mb-3">
-          Concentration risk is structural; {{ atRiskSummaryCount }} at-risk accounts make it urgent.
+          account for 80% of lifetime net sales.
+        </h2>
+        <p class="mb-3 text-xs text-ink-gray-7">
+          Top {{ formatNumber(paretoTop.length) }} customers ranked by lifetime net sales, each as a share of the total, with the cumulative share. Net of tax, in %.
         </p>
 
-        <!-- Pareto SVG (rendered from full downsampled curve) -->
-        <svg
-          v-if="paretoCurve.length"
-          xmlns="http://www.w3.org/2000/svg"
-          viewBox="0 0 560 220"
-          width="100%"
-          class="max-h-56"
-          role="img"
-          :aria-label="`Pareto chart: ${formatPercent(paretoAnalysis.top_80_percent_customers as number)} of customers generate 80% of revenue`"
-        >
-          <!-- Y-grid lines -->
-          <line v-for="yp in [25, 50, 75, 100]" :key="yp" :x1="CHART_L" :y1="sy(yp)" :x2="CHART_R" :y2="sy(yp)" style="stroke: var(--outline-gray-1)" stroke-width="1" />
-          <!-- 80% revenue threshold line (horizontal) -->
-          <line :x1="CHART_L" :y1="sy(80)" :x2="CHART_R" :y2="sy(80)" style="stroke: var(--app-warn)" stroke-width="1.2" stroke-dasharray="4 3" opacity="0.7" />
-          <!-- 80% threshold crossing line (vertical) -->
-          <line v-if="pareto80ThresholdPct > 0" :x1="sx(pareto80ThresholdPct)" :y1="CHART_T" :x2="sx(pareto80ThresholdPct)" :y2="CHART_B" style="stroke: var(--app-warn)" stroke-width="1.2" stroke-dasharray="4 3" opacity="0.7" />
-          <!-- Equal-distribution diagonal -->
-          <line :x1="CHART_L" :y1="CHART_B" :x2="CHART_R" :y2="CHART_T" style="stroke: var(--outline-gray-2)" stroke-width="1" stroke-dasharray="3 3" />
-          <!-- Area fill under the Pareto curve -->
-          <path :d="paretoAreaPath" style="fill: var(--app-accent)" opacity="0.07" />
-          <!-- Pareto curve line -->
-          <path :d="paretoLinePath" style="stroke: var(--app-accent); fill: none" stroke-width="2.5" stroke-linejoin="round" />
-          <!-- 80% threshold dot -->
-          <circle v-if="pareto80ThresholdPct > 0" :cx="sx(pareto80ThresholdPct)" :cy="sy(80)" r="4" style="fill: var(--app-warn); stroke: var(--app-card)" stroke-width="1.5" />
-          <!-- 80% annotation label -->
-          <text v-if="pareto80ThresholdPct > 0" :x="sx(pareto80ThresholdPct) + 6" :y="sy(80) - 6" font-size="11" style="fill: var(--app-warn)" font-family="Inter,sans-serif">
-            {{ formatPercent(pareto80ThresholdPct) }} customers → 80% revenue
-          </text>
-          <!-- Axis borders -->
-          <line :x1="CHART_L" :y1="CHART_B" :x2="CHART_R" :y2="CHART_B" style="stroke: var(--outline-gray-2)" stroke-width="1" />
-          <line :x1="CHART_L" :y1="CHART_T" :x2="CHART_L" :y2="CHART_B" style="stroke: var(--outline-gray-2)" stroke-width="1" />
-          <!-- X-axis labels -->
-          <text v-for="xp in [0, 20, 40, 60, 80, 100]" :key="xp" :x="sx(xp)" y="189" font-size="10" style="fill: var(--ink-gray-5)" text-anchor="middle" font-family="Inter,sans-serif">{{ xp }}%</text>
-          <!-- Y-axis labels -->
-          <text v-for="yp in [0, 25, 50, 75, 100]" :key="yp" x="44" :y="sy(yp) + 4" font-size="10" style="fill: var(--ink-gray-5)" text-anchor="end" font-family="Inter,sans-serif">{{ yp }}%</text>
-          <!-- Axis titles -->
-          <text :x="(CHART_L + CHART_R) / 2" y="214" font-size="11" style="fill: var(--ink-gray-5)" text-anchor="middle" font-family="Inter,sans-serif">% of customers (by CLV rank)</text>
-          <text x="12" :y="(CHART_T + CHART_B) / 2" font-size="11" style="fill: var(--ink-gray-5)" text-anchor="middle" :transform="`rotate(-90,12,${(CHART_T + CHART_B) / 2})`" font-family="Inter,sans-serif">Cumulative revenue %</text>
-        </svg>
+        <IntelligenceChart v-if="paretoConfig" :config="paretoConfig" hide-legend label="Pareto of customers: share of lifetime net sales per customer and cumulative share" />
         <div v-else class="h-32 flex items-center justify-center text-sm text-ink-gray-5">
           No Pareto data available
         </div>
-
-        <!-- Legend + drill link -->
-        <div class="flex flex-wrap items-center gap-4 mt-2 text-xs text-ink-gray-6">
-          <span class="flex items-center gap-1.5">
-            <span class="inline-block w-5 h-0.5 bg-accent rounded" aria-hidden="true" />
-            Pareto curve
-          </span>
-          <span class="flex items-center gap-1.5">
-            <span class="inline-block w-4 border-t border-dashed border-outline-gray-3" aria-hidden="true" />
-            Equal distribution
-          </span>
-          <span class="flex items-center gap-1.5 text-warn">
-            <span class="inline-block w-2 h-2 rounded-full bg-warn-fill" aria-hidden="true" />
-            80% revenue threshold
-          </span>
+        <div class="flex flex-wrap items-center gap-4 mt-2 text-xs text-ink-gray-7">
+          <span>Columns: share of net sales. Line: cumulative share.</span>
           <button
             class="ml-auto text-xs text-accent hover:underline"
             @click="drillOpen('Customers by Revenue', { metric: 'customer_revenue', date_filter: props.dateFilter })"
           >
-            View rankings →
+            View rankings
           </button>
         </div>
       </div>
@@ -1010,31 +1107,31 @@ const toneOf = (s: Severity): StatItem['tone'] =>
       <!-- Stat tiles: CLV portfolio / Diamond tier / Champions / Quote conversion -->
       <div class="grid grid-cols-2 sm:grid-cols-4 rounded-lg border border-outline-gray-1 bg-surface-white overflow-hidden">
         <div class="px-4 py-3 border-b sm:border-b-0 border-r border-outline-gray-1">
-          <div class="text-xs font-medium uppercase tracking-wide text-ink-gray-5 mb-1">CLV Portfolio</div>
+          <div class="subhead mb-1">CLV portfolio</div>
           <div class="text-lg font-semibold text-ink-gray-9 tnum leading-tight">{{ money(summary.total_clv as number) }}</div>
-          <div class="text-xs text-ink-gray-6 mt-0.5">{{ money(summary.avg_clv as number) }} avg</div>
+          <div class="text-xs text-ink-gray-7 mt-0.5">{{ money(summary.avg_clv as number) }} avg</div>
         </div>
         <div class="px-4 py-3 border-b sm:border-b-0 sm:border-r border-outline-gray-1">
-          <div class="text-xs font-medium uppercase tracking-wide text-ink-gray-5 mb-1">Diamond Tier</div>
+          <div class="subhead mb-1">Diamond tier</div>
           <div class="text-lg font-semibold text-ink-gray-9 tnum leading-tight">{{ formatNumber((summary.clv_tier_distribution as Record<string,number>)?.Diamond ?? 0) }}</div>
-          <div class="text-xs text-ink-gray-6 mt-0.5">Top 10% → {{ formatPercent(paretoAnalysis.top_10_percent_contribute as number) }}</div>
+          <div class="text-xs text-ink-gray-7 mt-0.5">Top 10% → {{ formatPercent(paretoAnalysis.top_10_percent_contribute as number) }}</div>
         </div>
         <div class="px-4 py-3 border-r border-outline-gray-1">
-          <div class="text-xs font-medium uppercase tracking-wide text-ink-gray-5 mb-1">Champions</div>
+          <div class="subhead mb-1">Champions</div>
           <div class="text-lg font-semibold text-ink-gray-9 tnum leading-tight">{{ formatNumber((summary.rfm_segment_distribution as Record<string,number>)?.Champions ?? 0) }}</div>
-          <div class="text-xs text-ink-gray-6 mt-0.5">+ {{ formatNumber((summary.rfm_segment_distribution as Record<string,number>)?.['Loyal Customers'] ?? 0) }} Loyal</div>
+          <div class="text-xs text-ink-gray-7 mt-0.5">+ {{ formatNumber((summary.rfm_segment_distribution as Record<string,number>)?.['Loyal Customers'] ?? 0) }} Loyal</div>
         </div>
         <div class="px-4 py-3">
-          <div class="text-xs font-medium uppercase tracking-wide text-ink-gray-5 mb-1">Quote Conversion</div>
+          <div class="subhead mb-1">Quote conversion</div>
           <div class="text-lg font-semibold text-ink-gray-9 tnum leading-tight">{{ summary.quote_conversion_rate != null ? formatPercent(summary.quote_conversion_rate as number) : NO_VALUE }}</div>
-          <div class="text-xs text-ink-gray-6 mt-0.5">{{ formatNumber(summary.converted_quotes as number) }} / {{ formatNumber(summary.total_quotes as number) }}</div>
+          <div class="text-xs text-ink-gray-7 mt-0.5">{{ formatNumber(summary.converted_quotes as number) }} / {{ formatNumber(summary.total_quotes as number) }}</div>
         </div>
       </div>
 
       <!-- RFM ranked bar list (Variant A: horizontal, sorted by count desc) -->
       <div class="rounded-lg border border-outline-gray-1 bg-surface-white">
         <div class="px-4 py-3 border-b border-outline-gray-1">
-          <SectionHeader variant="caption" title="RFM Segment Distribution" :level="3"
+          <SectionHeader variant="caption" title="RFM segment distribution" :level="2"
             :hint="`${formatNumber(summary.total_customers as number)} customers`" />
         </div>
         <div class="p-4 space-y-2.5">
@@ -1050,124 +1147,34 @@ const toneOf = (s: Severity): StatItem['tone'] =>
                 role="img"
                 :aria-label="`${seg.label}: ${seg.count} customers (${formatPercent(seg.pct)})`"
               >
-                <div class="h-full rounded-full" :class="seg.fillClass" :style="{ width: `${seg.barWidth}%` }" />
+                <div class="h-full rounded-full bg-accent" :style="{ width: `${seg.barWidth}%` }" />
               </div>
             </div>
             <span class="tnum text-sm font-medium text-ink-gray-9 w-8 text-right shrink-0">{{ formatNumber(seg.count) }}</span>
-            <span class="text-xs text-ink-gray-6 w-10 text-right shrink-0">{{ formatPercent(seg.pct) }}</span>
+            <span class="text-xs text-ink-gray-7 w-10 text-right shrink-0">{{ formatPercent(seg.pct) }}</span>
           </div>
         </div>
-      </div>
-    </div>
-
-    <!-- Right: Attention Rail (1/3 width, at-risk customers sorted by CLV) -->
-    <div class="flex flex-col rounded-lg border border-outline-gray-1 bg-surface-white overflow-hidden min-h-0">
-      <!-- Rail header -->
-      <div class="px-4 py-3 bg-surface-red-1 border-b border-outline-gray-1 shrink-0">
-        <div class="flex items-center gap-2 text-sm font-semibold text-ink-gray-9">
-          <AlertTriangle class="w-3.5 h-3.5 text-neg shrink-0" aria-hidden="true" />
-          Needs Attention
-        </div>
-        <div class="text-xs text-ink-gray-6 mt-0.5">
-          {{ atRiskSummaryCount }} accounts · High + Critical churn risk
-        </div>
-      </div>
-
-      <!-- Critical section -->
-      <template v-if="atRiskCritical.length">
-        <div class="px-4 py-1.5 text-xs font-semibold uppercase tracking-wider text-neg bg-surface-gray-1 border-b border-outline-gray-1">
-          Critical ({{ atRiskCritical.length }})
-        </div>
-        <div
-          v-for="item in atRiskCritical.slice(0, 3)"
-          :key="item.customer_id"
-          class="px-4 py-3 border-b border-outline-gray-1"
-        >
-          <div class="flex items-start justify-between gap-2 mb-1">
-            <span class="text-xs font-medium text-ink-gray-9 leading-snug truncate">{{ item.customer_name }}</span>
-            <Badge v-bind="severityBadge('critical')" size="sm" class="shrink-0" />
-          </div>
-          <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-            <span class="tnum text-sm font-semibold text-ink-gray-8">{{ money(item.historical_clv) }}</span>
-            <span class="text-xs text-ink-gray-6">{{ item.recency_days }}d inactive</span>
-            <span v-if="(item.outstanding_amount ?? 0) > 0" class="text-xs text-warn">{{ money(item.outstanding_amount) }} o/s</span>
-          </div>
-          <button class="mt-1.5 text-xs text-accent hover:underline" @click="viewCustomerDetail(item.customer_id)">
-            View →
-          </button>
-        </div>
-      </template>
-
-      <!-- High section -->
-      <template v-if="atRiskHigh.length">
-        <div class="px-4 py-1.5 text-xs font-semibold uppercase tracking-wider text-warn bg-surface-gray-1 border-b border-outline-gray-1">
-          High ({{ atRiskHigh.length }})
-        </div>
-        <div
-          v-for="item in atRiskHigh.slice(0, 4)"
-          :key="item.customer_id"
-          class="px-4 py-3 border-b border-outline-gray-1"
-        >
-          <div class="flex items-start justify-between gap-2 mb-1">
-            <span class="text-xs font-medium text-ink-gray-9 leading-snug truncate">{{ item.customer_name }}</span>
-            <Badge v-bind="severityBadge('high')" size="sm" class="shrink-0" />
-          </div>
-          <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-            <span class="tnum text-sm font-semibold text-ink-gray-8">{{ money(item.historical_clv) }}</span>
-            <span class="text-xs text-ink-gray-6">{{ item.recency_days }}d inactive</span>
-            <span v-if="(item.outstanding_amount ?? 0) > 0" class="text-xs text-warn">{{ money(item.outstanding_amount) }} o/s</span>
-          </div>
-          <button class="mt-1.5 text-xs text-accent hover:underline" @click="viewCustomerDetail(item.customer_id)">
-            View →
-          </button>
-        </div>
-      </template>
-
-      <!-- Footer: actions count -->
-      <div class="px-4 py-3 bg-surface-gray-1 border-t border-outline-gray-1 mt-auto shrink-0">
-        <div class="text-xs text-ink-gray-6 mb-2">{{ nextActionsTotal }} actions queued across flagged accounts</div>
-      </div>
-
-      <!-- Health distribution mini-grid -->
-      <div class="px-4 py-3 border-t border-outline-gray-1 shrink-0">
-        <div class="text-xs font-medium uppercase tracking-wider text-ink-gray-5 mb-2">Health distribution</div>
-        <div class="grid grid-cols-2 gap-1.5">
-          <div
-            v-for="(count, status) in healthDistribution"
-            :key="status"
-            class="text-center py-2 rounded"
-            :class="healthDistTint(String(status))"
-          >
-            <div class="text-sm font-semibold text-ink-gray-9 tnum">{{ formatNumber(count) }}</div>
-            <div class="text-xs text-ink-gray-7">{{ status }}</div>
-          </div>
-        </div>
-        <button
-          class="mt-2 text-xs text-accent hover:underline"
-          @click="drillOpen('Customers by Health Status', { metric: 'customers_by_health', date_filter: props.dateFilter })"
-        >
-          View customers →
-        </button>
       </div>
     </div>
   </div>
 
   <!-- ═══ Customers (list) ═══ -->
   <div v-if="activeTab === 'cust-list'" class="space-y-4">
-    <TabBrief :brief="tabBriefs['cust-list']" />
-    <StatStrip :items="listStrip" :currency="baseCurrency" />
+    <BriefBlock :brief="tabBriefs['cust-list']">
+      <StatStrip :items="listStrip" :currency="baseCurrency" />
+    </BriefBlock>
     <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
       <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card">
-        <h3 class="border-b border-outline-gray-1 px-4 py-3 text-base font-semibold text-ink-gray-9">Critical accounts</h3>
+        <h2 class="border-b border-outline-gray-1 px-4 py-3 text-base font-semibold text-ink-gray-9">Critical accounts</h2>
         <p v-if="!criticalTop.length" class="px-4 py-6 text-sm text-ink-gray-6">No customers are at Critical churn risk.</p>
         <ol v-else class="divide-y divide-outline-gray-1">
           <li v-for="(c, i) in criticalTop" :key="c.customer_id" class="flex min-w-0 items-center gap-3 px-4 py-3">
             <span class="tnum w-5 shrink-0 text-sm text-ink-gray-6">{{ i + 1 }}</span>
             <div class="min-w-0 flex-1">
               <p class="truncate text-sm font-semibold text-ink-gray-9">{{ c.customer_name || c.customer_id }}</p>
-              <p class="truncate text-xs text-ink-gray-6">{{ c.territory || NO_VALUE }} · {{ c.recency_days == null ? NO_VALUE : `${c.recency_days}d inactive` }}</p>
+              <p class="truncate text-xs text-ink-gray-7">{{ c.territory || NO_VALUE }} · {{ c.recency_days == null ? NO_VALUE : `${fmtDays(c.recency_days)} inactive` }}</p>
             </div>
-            <Badge theme="gray" variant="subtle" :label="c.clv_tier || '-'" size="sm" />
+            <span class="shrink-0 text-sm text-ink-gray-7">{{ c.clv_tier || NO_VALUE }}</span>
             <div class="shrink-0 text-right">
               <p class="tnum text-sm font-semibold text-ink-gray-9">{{ money(c.predicted_12m_clv) }}</p>
               <p class="text-xs text-ink-gray-6">12m CLV</p>
@@ -1176,39 +1183,29 @@ const toneOf = (s: Severity): StatItem['tone'] =>
         </ol>
       </section>
       <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card">
-        <h3 class="border-b border-outline-gray-1 px-4 py-3 text-base font-semibold text-ink-gray-9">Health by tier</h3>
-        <table class="w-full text-sm">
-          <thead class="bg-surface-gray-1">
-            <tr>
-              <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Tier</th>
-              <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Accounts</th>
-              <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">At Risk</th>
-              <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Healthy</th>
-              <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Critical</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="t in tierHealth" :key="t.tier" class="border-b border-outline-gray-1">
-              <td class="px-4 py-2 font-medium text-ink-gray-9">{{ t.tier }}</td>
-              <td class="tnum px-4 py-2 text-right text-ink-gray-9">{{ t.accounts }}</td>
-              <td class="tnum px-4 py-2 text-right text-ink-red-3">{{ t.atRisk }}</td>
-              <td class="tnum px-4 py-2 text-right text-ink-green-3">{{ t.healthy }}</td>
-              <td class="tnum px-4 py-2 text-right text-ink-gray-9">{{ t.critical }}</td>
-            </tr>
-          </tbody>
-        </table>
+        <h2 class="border-b border-outline-gray-1 px-4 py-3 text-base font-semibold text-ink-gray-9">Health by tier</h2>
+        <ScrollX label="Health by tier">
+        <List class="list-row-px-3 min-w-[26rem] text-sm" :columns="['minmax(0,1fr)', '5rem', '5rem', '5rem', '5rem']" aria-label="Health by tier">
+          <ListHeader class="bg-surface-gray-1 text-ink-gray-6">
+            <ListHeaderCell>Tier</ListHeaderCell>
+            <ListHeaderCell class="justify-end">Accounts</ListHeaderCell>
+            <ListHeaderCell class="justify-end">At Risk</ListHeaderCell>
+            <ListHeaderCell class="justify-end">Healthy</ListHeaderCell>
+            <ListHeaderCell class="justify-end">Critical</ListHeaderCell>
+          </ListHeader>
+          <ListRows :items="tierHealth" row-key="tier" v-slot="{ item: t }">
+            <ListRow class="py-2">
+              <ListCell class="font-medium text-ink-gray-9"><span class="truncate">{{ t.tier }}</span></ListCell>
+              <ListCell class="tnum justify-end text-ink-gray-9">{{ t.accounts }}</ListCell>
+              <ListCell class="tnum justify-end" :class="t.atRisk > 0 ? 'text-neg' : 'text-ink-gray-7'">{{ t.atRisk }}</ListCell>
+              <ListCell class="tnum justify-end text-ink-gray-9">{{ t.healthy }}</ListCell>
+              <ListCell class="tnum justify-end text-ink-gray-9">{{ t.critical }}</ListCell>
+            </ListRow>
+          </ListRows>
+        </List>
+        </ScrollX>
       </section>
     </div>
-    <section class="rounded-lg border border-outline-gray-1 bg-card" aria-label="RFM segments">
-      <h3 class="border-b border-outline-gray-1 px-4 py-3 text-base font-semibold text-ink-gray-9">RFM segments</h3>
-      <dl class="grid grid-cols-2 gap-3 p-4 sm:grid-cols-4 lg:grid-cols-8">
-        <div v-for="seg in rfmSortedSegments" :key="seg.label" class="min-w-0 rounded-md border border-outline-gray-1 bg-surface-gray-1 p-3">
-          <dt class="truncate text-xs uppercase tracking-wide text-ink-gray-6" :title="seg.label">{{ seg.label }}</dt>
-          <dd class="tnum text-xl font-semibold text-ink-gray-9">{{ formatNumber(seg.count) }}</dd>
-          <dd class="text-xs text-ink-gray-6">{{ formatPercent(seg.pct) }} of customers</dd>
-        </div>
-      </dl>
-    </section>
     <div class="flex flex-wrap gap-4 p-4 bg-surface-white rounded-lg border border-outline-gray-1">
       <div class="flex-1 min-w-[200px]">
         <FormControl
@@ -1245,99 +1242,94 @@ const toneOf = (s: Severity): StatItem['tone'] =>
     </div>
 
     <div class="overflow-hidden bg-surface-white rounded-lg border border-outline-gray-1">
-      <table class="w-full">
-        <caption class="sr-only">Customers by lifetime value, highest first. Shows up to 100 rows of the filtered set.</caption>
-        <thead class="bg-surface-gray-1">
-          <tr>
-            <th scope="col" class="px-4 py-3 text-sm font-medium text-left text-ink-gray-6">Customer</th>
-            <th scope="col" class="px-4 py-3 text-sm font-medium text-left text-ink-gray-6">Territory</th>
-            <th scope="col" class="px-4 py-3 text-sm font-medium text-left text-ink-gray-6">CLV Tier</th>
-            <th scope="col" class="px-4 py-3 text-sm font-medium text-left text-ink-gray-6">RFM Segment</th>
-            <th scope="col" class="px-4 py-3 text-sm font-medium text-right text-ink-gray-6">Hist CLV</th>
-            <th scope="col" class="px-4 py-3 text-sm font-medium text-right text-ink-gray-6">12M CLV</th>
-            <th scope="col" class="px-4 py-3 text-sm font-medium text-right text-ink-gray-6">Total CLV</th>
-            <th scope="col" class="px-4 py-3 text-sm font-medium text-right text-ink-gray-6">Orders</th>
-            <th scope="col" class="px-4 py-3 text-sm font-medium text-center text-ink-gray-6">Health</th>
-            <th scope="col" class="px-4 py-3 text-sm font-medium text-center text-ink-gray-6">Churn Risk</th>
-            <th scope="col" class="px-4 py-3 text-sm font-medium text-center text-ink-gray-6"></th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-outline-gray-1">
-          <tr v-for="customer in customers.slice(0, 100)" :key="customer.customer_id"
-            class="hover:bg-surface-gray-1 cursor-pointer transition-colors motion-reduce:transition-none"
-            tabindex="0" role="button"
-            @click="viewCustomerDetail(customer.customer_id)"
-            @keydown.enter="viewCustomerDetail(customer.customer_id)"
-            @keydown.space.prevent="viewCustomerDetail(customer.customer_id)">
-            <td class="px-4 py-3">
-              <p class="font-medium text-ink-gray-8">{{ customer.customer_name }}</p>
-              <p class="text-sm text-ink-gray-6">{{ customer.customer_id }}</p>
-            </td>
-            <td class="px-4 py-3 text-ink-gray-7">{{ customer.territory || NO_VALUE }}</td>
-            <td class="px-4 py-3"><Badge theme="gray" variant="subtle" :label="customer.clv_tier || '-'" size="sm" /></td>
-            <td class="px-4 py-3 whitespace-nowrap"><Badge theme="gray" variant="subtle" :label="customer.rfm_segment || '-'" size="sm" /></td>
-            <td class="px-4 py-3 text-right tnum text-ink-gray-7">{{ money(customer.historical_clv) }}</td>
-            <td class="px-4 py-3 text-right tnum text-ink-gray-7">{{ money(customer.predicted_12m_clv) }}</td>
-            <td class="px-4 py-3 text-right tnum font-medium text-ink-gray-8">{{ money(customer.total_clv ?? customer.historical_clv) }}</td>
-            <td class="px-4 py-3 text-right tnum text-ink-gray-7">{{ customer.order_count }}</td>
-            <td class="px-4 py-3 text-center" :title="customer.health_score == null ? undefined : `Health score ${Math.round(customer.health_score)}`">
-              <Badge v-bind="severityBadge(healthSeverity(customer.health_status))" :label="customer.health_status || NO_VALUE" size="sm" />
-            </td>
-            <td class="px-4 py-3 text-center">
-              <Badge v-bind="severityBadge(churnSeverity(customer.churn_risk))" :label="customer.churn_risk || '-'" size="sm" />
-            </td>
-            <td class="px-4 py-3 text-center"><ChevronRight class="w-4 h-4 text-ink-gray-5 inline" aria-hidden="true" /></td>
-          </tr>
-        </tbody>
-      </table>
-      <div v-if="customers.length > 100" class="px-4 py-3 text-sm text-center text-ink-gray-6 bg-surface-gray-1">
+      <ScrollX label="Customers by lifetime value">
+        <List class="list-row-px-3 min-w-[56rem] text-sm" :columns="['minmax(11rem,1.5fr)', 'minmax(6rem,1fr)', '5.5rem', '9rem', '6.5rem', '4.5rem', '6rem', '6rem', '1.5rem']" aria-label="Customers by lifetime value, highest first. Shows up to 100 rows of the filtered set.">
+          <ListHeader class="bg-surface-gray-1 text-ink-gray-6">
+            <ListHeaderCell>Customer</ListHeaderCell>
+            <ListHeaderCell>Territory</ListHeaderCell>
+            <ListHeaderCell>CLV tier</ListHeaderCell>
+            <ListHeaderCell>RFM segment</ListHeaderCell>
+            <ListHeaderCell>Total CLV</ListHeaderCell>
+            <ListHeaderCell class="justify-end">Orders</ListHeaderCell>
+            <ListHeaderCell class="justify-center">Health</ListHeaderCell>
+            <ListHeaderCell class="justify-center">Churn risk</ListHeaderCell>
+            <ListHeaderCell><span class="sr-only">Open</span></ListHeaderCell>
+          </ListHeader>
+          <ListRows :items="shown('list', customers.slice(0, 100))" row-key="customer_id" v-slot="{ item: customer }">
+            <ListRow class="cursor-pointer py-3" tabindex="0" @click="viewCustomerDetail(customer.customer_id)" @keydown.enter="viewCustomerDetail(customer.customer_id)">
+              <ListCell>
+                <div class="min-w-0">
+                  <p class="truncate font-medium text-ink-gray-8">{{ customer.customer_name }}</p>
+                  <p class="truncate text-sm text-ink-gray-6">{{ customer.customer_id }}</p>
+                </div>
+              </ListCell>
+              <ListCell class="text-ink-gray-7"><span class="truncate">{{ customer.territory || NO_VALUE }}</span></ListCell>
+              <ListCell class="text-ink-gray-7"><span class="truncate">{{ customer.clv_tier || NO_VALUE }}</span></ListCell>
+              <ListCell class="whitespace-nowrap text-ink-gray-7">{{ customer.rfm_segment || NO_VALUE }}</ListCell>
+              <ListCell class="gap-2 tnum font-medium text-ink-gray-8">
+                <span class="relative h-3 flex-1 min-w-0"><span class="absolute inset-y-0 left-0 bg-accent" :style="{ width: barPct(Number(customer.total_clv ?? customer.historical_clv ?? 0), listMaxClv) }" /></span>
+                <span class="shrink-0">{{ money(customer.total_clv ?? customer.historical_clv) }}</span>
+              </ListCell>
+              <ListCell class="justify-end tnum text-ink-gray-7">{{ customer.order_count }}</ListCell>
+              <ListCell class="justify-center" :title="customer.health_score == null ? undefined : `Health score ${Math.round(customer.health_score)}`">
+                <StatusDot :severity="healthSeverity(customer.health_status)" :label="customer.health_status || NO_VALUE" />
+              </ListCell>
+              <ListCell class="justify-center">
+                <StatusDot :severity="churnSeverity(customer.churn_risk)" :label="customer.churn_risk || NO_VALUE" />
+              </ListCell>
+              <ListCell class="justify-center"><ChevronRight class="w-4 h-4 text-ink-gray-5" aria-hidden="true" /></ListCell>
+            </ListRow>
+          </ListRows>
+        </List>
+      </ScrollX>
+      <ShowAllToggle :total="Math.min(customers.length, 100)" :expanded="!!expanded.list" @toggle="expanded.list = !expanded.list" />
+      <div v-if="expanded.list && customers.length > 100" class="px-4 py-3 text-sm text-center text-ink-gray-6 bg-surface-gray-1">
         Showing 100 of {{ customers.length }} customers
       </div>
     </div>
-    <TabActions class="mt-6" :actions="tabBriefs['cust-list']?.actions" />
   </div>
 
   <!-- ═══ Geography ═══ -->
   <div v-if="activeTab === 'cust-geography'" class="space-y-6">
-    <TabBrief :brief="tabBriefs['cust-geography']" />
-    <StatStrip :items="geoStrip" :currency="baseCurrency" />
+    <BriefBlock :brief="tabBriefs['cust-geography']">
+      <StatStrip :items="geoStrip" :currency="baseCurrency" />
+    </BriefBlock>
 
     <div class="rounded-lg border border-outline-gray-1 bg-card">
-      <div class="h-[500px]">
+      <div>
         <TerritoryMap
           :worldData="territoryWorld"
           :indiaData="territoryIndia"
           :unmapped="territoryUnmapped"
           metric="Customers"
-          colorScale="blue"
         />
       </div>
       <p v-if="unmappedCustomers > 0" class="border-t border-outline-gray-1 px-4 py-3 text-sm text-ink-gray-6">
-        Shaded regions cover {{ formatNumber(mappedCustomers) }} of
+        Bars cover {{ formatNumber(mappedCustomers) }} of
         {{ formatNumber(totalGeoCustomers) }} customers
         ({{ formatPercent(mapCoveragePct) }}). City territories are counted
-        under their parent state, so click India to see them. The remaining
+        under their parent state, so select India to see them. The remaining
         {{ formatNumber(unmappedCustomers) }} have no usable parent territory;
-        those with a territory name are listed below the map.
+        those with a territory name are listed below the chart.
       </p>
     </div>
 
     <!-- Dimension-driven, drillable breakdown -->
-    <div class="overflow-hidden bg-surface-white rounded-lg border border-outline-gray-1">
+    <div class="grid grid-cols-1 items-start gap-6 min-[1400px]:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+    <div class="min-w-0 overflow-hidden bg-surface-white rounded-lg border border-outline-gray-1">
       <div class="flex flex-wrap items-center gap-3 px-4 py-3 border-b border-outline-gray-1">
         <SectionHeader variant="caption"
-          :title="geoDrill ? 'Customers' : (GEO_DIM_LABELS[geoDim] + ' Breakdown')" :level="3" />
+          :title="geoDrill ? 'Customers' : (GEO_DIM_LABELS[geoDim] + ' breakdown')" :level="2" />
         <div class="flex flex-wrap items-center gap-2 ml-auto">
           <Select v-if="!geoDrill" v-model="geoDim" aria-label="Group by" class="text-sm"
-            :options="[{ value: 'territory', label: 'By Territory' }, { value: 'item_group', label: 'By Item Group' }, { value: 'sales_person', label: 'By Salesperson' }]" />
+            :options="[{ value: 'territory', label: 'By territory' }, { value: 'item_group', label: 'By item group' }, { value: 'sales_person', label: 'By salesperson' }]" />
           <Select v-model="geoSortKey" aria-label="Sort by measure" class="text-sm"
-            :options="[{ value: 'revenue', label: 'Sort: Revenue' }, { value: 'gross_profit', label: 'Sort: Gross Profit' }, { value: 'customers', label: 'Sort: Customers' }, { value: 'margin_pct', label: 'Sort: Margin %' }, { value: 'transactions', label: 'Sort: Transactions' }]" />
+            :options="[{ value: 'revenue', label: 'Sort: Net sales' }, { value: 'gross_profit', label: 'Sort: Gross profit' }, { value: 'customers', label: 'Sort: Customers' }, { value: 'margin_pct', label: 'Sort: Gross margin %' }, { value: 'transactions', label: 'Sort: Transactions' }]" />
         </div>
       </div>
 
       <!-- Narrowing filters -->
       <div class="flex flex-wrap items-center gap-2 px-4 py-3 border-b border-outline-gray-1 bg-surface-gray-1">
-        <Filter class="w-4 h-4 text-ink-gray-5" aria-hidden="true" />
         <Select v-model="geoNarrow.territory" aria-label="Filter by territory" class="text-sm"
           :options="asSelectOptions('All territories', geoOptions.territories)" />
         <Select v-model="geoNarrow.item_group" aria-label="Filter by item group" class="text-sm"
@@ -1346,126 +1338,111 @@ const toneOf = (s: Severity): StatItem['tone'] =>
           :options="asSelectOptions('All salespeople', geoOptions.sales_persons)" />
         <Button v-if="geoActiveNarrow.length || geoDrill" variant="outline" theme="gray" size="sm" label="Clear" @click="clearGeoAll" />
         <span v-if="geoTotals" class="ml-auto text-sm text-ink-gray-6">
-          {{ money(geoTotals.revenue) }} rev · {{ formatPercent(geoTotals.margin_pct) }} margin · {{ formatNumber(geoTotals.customers) }} customers
+          {{ money(geoTotals.revenue) }} net sales · {{ formatPercent(geoTotals.margin_pct) }} gross margin · {{ formatNumber(geoTotals.customers) }} customers
         </span>
       </div>
 
       <!-- Drill breadcrumb -->
       <div v-if="geoDrill" class="flex flex-wrap items-center gap-2 px-4 py-2 border-b border-outline-gray-1">
         <Button variant="subtle" theme="gray" size="sm" :label="'Back to ' + GEO_DIM_LABELS[geoDim]" @click="clearGeoDrill" />
-        <Badge v-for="[f, v] in geoActiveNarrow" :key="f" theme="blue" variant="subtle"
-          :label="GEO_DIM_LABELS[f] + ': ' + v" size="sm" />
+        <span v-for="[f, v] in geoActiveNarrow" :key="f" class="rounded bg-surface-gray-2 px-2 py-0.5 text-sm text-ink-gray-8">
+          {{ GEO_DIM_LABELS[f] }}: {{ v }}
+        </span>
       </div>
 
       <div v-if="geoLoading" class="p-6"><SkeletonBlock :rows="6" /></div>
-      <table v-else-if="geoRows.length" class="w-full">
-        <caption class="sr-only">Sales breakdown: revenue, gross profit, margin, customers and transactions.</caption>
-        <thead class="bg-surface-gray-1">
-          <tr>
-            <th scope="col" class="px-4 py-3 text-sm font-medium text-left text-ink-gray-6">
-              {{ effectiveGeoDim === 'customer' ? 'Customer' : GEO_DIM_LABELS[geoDim] }}
-            </th>
-            <th v-if="effectiveGeoDim !== 'customer'" scope="col" tabindex="0" role="button"
-              class="px-4 py-3 text-sm font-medium text-right text-ink-gray-6 cursor-pointer select-none"
-              :aria-sort="geoSortKey === 'customers' ? (geoSortDir === 'asc' ? 'ascending' : 'descending') : 'none'"
-              @click="setGeoSort('customers')" @keydown.enter="setGeoSort('customers')" @keydown.space.prevent="setGeoSort('customers')">
-              Customers <span v-if="geoSortKey === 'customers'" aria-hidden="true">{{ geoSortDir === 'desc' ? '▼' : '▲' }}</span>
-            </th>
-            <th scope="col" class="px-4 py-3 text-sm font-medium text-right text-ink-gray-6">Rev share</th>
-            <th scope="col" tabindex="0" role="button" class="px-4 py-3 text-sm font-medium text-right text-ink-gray-6 cursor-pointer select-none"
-              :aria-sort="geoSortKey === 'revenue' ? (geoSortDir === 'asc' ? 'ascending' : 'descending') : 'none'"
-              @click="setGeoSort('revenue')" @keydown.enter="setGeoSort('revenue')" @keydown.space.prevent="setGeoSort('revenue')">
-              Revenue <span v-if="geoSortKey === 'revenue'" aria-hidden="true">{{ geoSortDir === 'desc' ? '▼' : '▲' }}</span>
-            </th>
-            <th scope="col" tabindex="0" role="button" class="px-4 py-3 text-sm font-medium text-right text-ink-gray-6 cursor-pointer select-none"
-              :aria-sort="geoSortKey === 'gross_profit' ? (geoSortDir === 'asc' ? 'ascending' : 'descending') : 'none'"
-              @click="setGeoSort('gross_profit')" @keydown.enter="setGeoSort('gross_profit')" @keydown.space.prevent="setGeoSort('gross_profit')">
-              Gross Profit <span v-if="geoSortKey === 'gross_profit'" aria-hidden="true">{{ geoSortDir === 'desc' ? '▼' : '▲' }}</span>
-            </th>
-            <th scope="col" tabindex="0" role="button" class="px-4 py-3 text-sm font-medium text-right text-ink-gray-6 cursor-pointer select-none"
-              :aria-sort="geoSortKey === 'margin_pct' ? (geoSortDir === 'asc' ? 'ascending' : 'descending') : 'none'"
-              @click="setGeoSort('margin_pct')" @keydown.enter="setGeoSort('margin_pct')" @keydown.space.prevent="setGeoSort('margin_pct')">
-              Margin % <span v-if="geoSortKey === 'margin_pct'" aria-hidden="true">{{ geoSortDir === 'desc' ? '▼' : '▲' }}</span>
-            </th>
-            <th scope="col" tabindex="0" role="button" class="px-4 py-3 text-sm font-medium text-right text-ink-gray-6 cursor-pointer select-none"
-              :aria-sort="geoSortKey === 'transactions' ? (geoSortDir === 'asc' ? 'ascending' : 'descending') : 'none'"
-              @click="setGeoSort('transactions')" @keydown.enter="setGeoSort('transactions')" @keydown.space.prevent="setGeoSort('transactions')">
-              Transactions <span v-if="geoSortKey === 'transactions'" aria-hidden="true">{{ geoSortDir === 'desc' ? '▼' : '▲' }}</span>
-            </th>
-            <th scope="col" class="px-4 py-3 text-sm font-medium text-right text-ink-gray-6">Avg order</th>
-            <th scope="col" class="px-4 py-3"></th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-outline-gray-1">
-          <tr v-for="row in geoRows.slice(0, 100)" :key="row.key || row.label"
-            class="hover:bg-surface-gray-1 cursor-pointer transition-colors motion-reduce:transition-none" tabindex="0" role="button"
-            @click="geoRowClick(row)" @keydown.enter="geoRowClick(row)" @keydown.space.prevent="geoRowClick(row)">
-            <td class="px-4 py-3">
-              <div class="flex items-center gap-2">
-                <MapPin v-if="effectiveGeoDim === 'territory'" class="w-4 h-4 text-ink-gray-5" aria-hidden="true" />
-                <span class="font-medium text-ink-gray-8">{{ row.label }}</span>
-              </div>
-            </td>
-            <td v-if="effectiveGeoDim !== 'customer'" class="px-4 py-3 text-right tnum text-ink-gray-7">{{ formatNumber(row.customers) }}</td>
-            <td class="px-4 py-3 text-right tnum text-ink-gray-6">{{ Number(geoTotals?.revenue) ? formatPercent((Number(row.revenue) / Number(geoTotals?.revenue)) * 100) : NO_VALUE }}</td>
-            <td class="px-4 py-3 text-right tnum font-medium text-ink-gray-8">{{ money(row.revenue) }}</td>
-            <td class="px-4 py-3 text-right tnum text-ink-gray-7">{{ money(row.gross_profit) }}</td>
-            <td class="px-4 py-3 text-right tnum text-ink-gray-6">{{ formatPercent(row.margin_pct) }}</td>
-            <td class="px-4 py-3 text-right tnum text-ink-gray-6">{{ formatNumber(row.transactions) }}</td>
-            <td class="px-4 py-3 text-right tnum text-ink-gray-6">{{ Number(row.transactions) ? money(Number(row.revenue) / Number(row.transactions)) : NO_VALUE }}</td>
-            <td class="px-4 py-3 text-center"><ChevronRight class="w-4 h-4 text-ink-gray-5 inline" aria-hidden="true" /></td>
-          </tr>
-        </tbody>
-      </table>
+      <ScrollX v-else-if="geoRows.length" label="Sales breakdown">
+      <List class="list-row-px-3 text-sm" :class="geoCompact ? '' : 'min-w-[56rem]'"
+        :columns="geoColumns"
+        aria-label="Sales breakdown: revenue, gross profit, margin, customers and transactions.">
+        <ListHeader class="bg-surface-gray-1">
+          <ListHeaderCell>{{ effectiveGeoDim === 'customer' ? 'Customer' : GEO_DIM_LABELS[geoDim] }}</ListHeaderCell>
+          <ListHeaderCellSort v-if="effectiveGeoDim !== 'customer'" align="end"
+            :direction="geoSortKey === 'customers' ? geoSortDir : null" @click="setGeoSort('customers')">Customers</ListHeaderCellSort>
+          <ListHeaderCell v-if="!geoCompact" class="justify-end">Share of net sales</ListHeaderCell>
+          <ListHeaderCellSort align="end"
+            :direction="geoSortKey === 'revenue' ? geoSortDir : null" @click="setGeoSort('revenue')">Net sales</ListHeaderCellSort>
+          <ListHeaderCellSort align="end"
+            :direction="geoSortKey === 'gross_profit' ? geoSortDir : null" @click="setGeoSort('gross_profit')">Gross profit</ListHeaderCellSort>
+          <ListHeaderCellSort align="end"
+            :direction="geoSortKey === 'margin_pct' ? geoSortDir : null" @click="setGeoSort('margin_pct')">Gross margin %</ListHeaderCellSort>
+          <ListHeaderCellSort v-if="!geoCompact" align="end"
+            :direction="geoSortKey === 'transactions' ? geoSortDir : null" @click="setGeoSort('transactions')">Transactions</ListHeaderCellSort>
+          <ListHeaderCell v-if="!geoCompact" class="justify-end">Avg order</ListHeaderCell>
+          <ListHeaderCell><span class="sr-only">Open</span></ListHeaderCell>
+        </ListHeader>
+        <ListRows :items="shown('geo', geoRows.slice(0, 100))" :row-key="(row) => row.key || row.label" v-slot="{ item: row }">
+          <ListRow class="py-3" @click="geoRowClick(row)">
+            <ListCell class="gap-2">
+              <span class="truncate font-medium text-ink-gray-8">{{ row.label }}</span>
+            </ListCell>
+            <ListCell v-if="effectiveGeoDim !== 'customer'" class="justify-end tnum text-ink-gray-7">{{ formatNumber(row.customers) }}</ListCell>
+            <ListCell v-if="!geoCompact" class="justify-end tnum text-ink-gray-6">{{ Number(geoTotals?.revenue) ? formatPercent((Number(row.revenue) / Number(geoTotals?.revenue)) * 100) : NO_VALUE }}</ListCell>
+            <ListCell class="gap-2 tnum font-medium text-ink-gray-8">
+              <span class="relative h-3 flex-1 min-w-0"><span class="absolute inset-y-0 left-0 bg-accent" :style="{ width: barPct(Number(row.revenue), geoMaxRevenue) }" /></span>
+              <span class="shrink-0">{{ money(row.revenue) }}</span>
+            </ListCell>
+            <ListCell class="justify-end tnum text-ink-gray-7">{{ money(row.gross_profit) }}</ListCell>
+            <ListCell class="justify-end tnum text-ink-gray-6">{{ formatPercent(row.margin_pct) }}</ListCell>
+            <ListCell v-if="!geoCompact" class="justify-end tnum text-ink-gray-6">{{ formatNumber(row.transactions) }}</ListCell>
+            <ListCell v-if="!geoCompact" class="justify-end tnum text-ink-gray-6">{{ Number(row.transactions) ? money(Number(row.revenue) / Number(row.transactions)) : NO_VALUE }}</ListCell>
+            <ListCell class="justify-center"><ChevronRight class="w-4 h-4 text-ink-gray-5" aria-hidden="true" /></ListCell>
+          </ListRow>
+        </ListRows>
+      </List>
+      </ScrollX>
       <div v-else class="p-10 text-center text-ink-gray-6">
-        <MapPin class="w-8 h-8 mx-auto text-ink-gray-4 mb-2" aria-hidden="true" />
         <p class="text-sm">No data for this slice.</p>
       </div>
-      <div v-if="geoRows.length > 100" class="px-4 py-3 text-sm text-center text-ink-gray-6 bg-surface-gray-1">
+      <ShowAllToggle :total="Math.min(geoRows.length, 100)" :expanded="!!expanded.geo" @toggle="expanded.geo = !expanded.geo" />
+      <div v-if="expanded.geo && geoRows.length > 100" class="px-4 py-3 text-sm text-center text-ink-gray-6 bg-surface-gray-1">
         Showing 100 of {{ geoRows.length }} rows
       </div>
     </div>
 
-    <div v-if="customerGroups.length" class="rounded-lg border border-outline-gray-1 bg-card overflow-x-auto">
+    <div v-if="customerGroups.length" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card">
       <div class="px-4 py-3 border-b border-outline-gray-1">
         <h3 class="text-base font-semibold text-ink-gray-9">Customer group breakdown</h3>
         <p class="text-xs text-ink-gray-6">Revenue and health by customer group.</p>
       </div>
-      <table class="w-full">
-        <caption class="sr-only">Customer groups: accounts, revenue, average order value and average health score.</caption>
-        <thead class="bg-surface-gray-1">
-          <tr>
-            <th scope="col" class="px-4 py-3 text-sm font-medium text-left text-ink-gray-6">Customer group</th>
-            <th scope="col" class="px-4 py-3 text-sm font-medium text-right text-ink-gray-6">Accounts</th>
-            <th scope="col" class="px-4 py-3 text-sm font-medium text-right text-ink-gray-6">Revenue</th>
-            <th scope="col" class="px-4 py-3 text-sm font-medium text-right text-ink-gray-6">Avg order value</th>
-            <th scope="col" class="px-4 py-3 text-sm font-medium text-right text-ink-gray-6">Avg health score</th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-outline-gray-1">
-          <tr v-for="g in customerGroups.slice(0, 10)" :key="g.customer_group">
-            <td class="px-4 py-3 font-medium text-ink-gray-8">{{ g.customer_group || 'Unclassified' }}</td>
-            <td class="px-4 py-3 text-right tnum text-ink-gray-7">{{ formatNumber(g.customer_count) }}</td>
-            <td class="px-4 py-3 text-right tnum font-medium text-ink-gray-8">{{ money(g.total_revenue) }}</td>
-            <td class="px-4 py-3 text-right tnum text-ink-gray-7">{{ money(g.avg_order_value) }}</td>
-            <td class="px-4 py-3 text-right tnum text-ink-gray-7">{{ formatNumber(g.avg_health_score, 1) }}</td>
-          </tr>
-        </tbody>
-      </table>
-      <div v-if="customerGroups.length > 10" class="px-4 py-3 text-sm text-center text-ink-gray-6 bg-surface-gray-1">
-        Showing 10 of {{ customerGroups.length }} groups
-      </div>
+      <ScrollX label="Customer group breakdown">
+      <List class="list-row-px-3 text-sm" :class="geoCompact ? '' : 'min-w-[34rem]'" :columns="geoCompact ? ['minmax(0,1fr)', '7.5rem'] : ['minmax(0,1fr)', '6rem', '8rem', '8rem', '8rem']" aria-label="Customer groups: accounts, revenue, average order value and average health score.">
+        <ListHeader class="bg-surface-gray-1 text-ink-gray-6">
+          <ListHeaderCell>Customer group</ListHeaderCell>
+          <ListHeaderCell v-if="!geoCompact" class="justify-end">Accounts</ListHeaderCell>
+          <ListHeaderCell class="justify-end">Net sales</ListHeaderCell>
+          <ListHeaderCell v-if="!geoCompact" class="justify-end">Avg order value</ListHeaderCell>
+          <ListHeaderCell v-if="!geoCompact" class="justify-end">Avg health score</ListHeaderCell>
+        </ListHeader>
+        <ListRows :items="shown('groups', customerGroups)" row-key="customer_group" v-slot="{ item: g }">
+          <ListRow class="py-3">
+            <ListCell class="min-w-0 font-medium text-ink-gray-8">
+              <span class="block min-w-0">
+                <span class="block truncate">{{ g.customer_group || 'Unclassified' }}</span>
+                <span v-if="geoCompact" class="block text-xs font-normal text-ink-gray-6">{{ formatNumber(g.customer_count) }} {{ Number(g.customer_count) === 1 ? 'account' : 'accounts' }} · avg order {{ money(g.avg_order_value) }} · health {{ formatNumber(g.avg_health_score, 1) }}</span>
+              </span>
+            </ListCell>
+            <ListCell v-if="!geoCompact" class="justify-end tnum text-ink-gray-7">{{ formatNumber(g.customer_count) }}</ListCell>
+            <ListCell class="justify-end tnum font-medium text-ink-gray-8">{{ money(g.total_revenue) }}</ListCell>
+            <ListCell v-if="!geoCompact" class="justify-end tnum text-ink-gray-7">{{ money(g.avg_order_value) }}</ListCell>
+            <ListCell v-if="!geoCompact" class="justify-end tnum text-ink-gray-7">{{ formatNumber(g.avg_health_score, 1) }}</ListCell>
+          </ListRow>
+        </ListRows>
+      </List>
+      </ScrollX>
+      <ShowAllToggle :total="customerGroups.length" :expanded="!!expanded.groups" @toggle="expanded.groups = !expanded.groups" />
     </div>
-    <TabActions class="mt-6" :actions="tabBriefs['cust-geography']?.actions" />
+    </div>
   </div>
 
   <!-- ═══ Actions ═══ -->
   <div v-if="activeTab === 'cust-actions'" class="space-y-6">
-    <TabBrief :brief="tabBriefs['cust-actions']" />
-    <StatStrip :items="actionsStrip" :currency="baseCurrency" />
+    <BriefBlock :brief="tabBriefs['cust-actions']">
+      <StatStrip :items="actionsStrip" :currency="baseCurrency" />
+    </BriefBlock>
     <div v-if="actionTypeBreakdown.length" class="p-6 bg-surface-white rounded-lg border border-outline-gray-1">
-      <SectionHeader variant="caption" title="Action Type Breakdown"
-        :hint="`Customers per action type among the ${formatNumber(nextActions.length)} loaded of ${formatNumber(nextActionsTotal)} flagged; a customer can appear under several types`" :level="3" />
+      <SectionHeader variant="caption" title="Action type breakdown"
+        :hint="`Customers per action type among the ${formatNumber(nextActions.length)} loaded of ${formatNumber(nextActionsTotal)} flagged; a customer can appear under several types`" :level="2" />
       <div class="mt-4 space-y-3">
         <button v-for="row in actionTypeBreakdown" :key="row.value" type="button"
           class="flex w-full items-center gap-3 min-w-0 text-left"
@@ -1483,7 +1460,6 @@ const toneOf = (s: Severity): StatItem['tone'] =>
 
     <!-- Filters -->
     <div class="flex flex-wrap items-center gap-3 p-4 bg-surface-white rounded-lg border border-outline-gray-1">
-      <Filter class="w-4 h-4 text-ink-gray-5" aria-hidden="true" />
       <Select v-model="actionType" :options="actionTypeOptions" aria-label="Filter by action type" class="text-sm" />
       <Select v-model="actionPriority" :options="actionPriorityOptions" aria-label="Filter by priority" class="text-sm" />
       <Button variant="outline" label="Clear filters" @click="clearActionFilters" />
@@ -1492,130 +1468,119 @@ const toneOf = (s: Severity): StatItem['tone'] =>
 
     <!-- Empty state -->
     <div v-if="!filteredActions.length" class="p-10 text-center bg-surface-white rounded-lg border border-outline-gray-1">
-      <Target class="w-8 h-8 mx-auto text-ink-gray-4" aria-hidden="true" />
       <p class="mt-3 text-sm text-ink-gray-6">No action items match the current filters.</p>
     </div>
 
-    <!-- Action cards, biggest money at stake first -->
-    <div v-else class="space-y-3">
-      <div v-for="item in filteredActions.slice(0, 50)" :key="item.customer_id"
-        class="bg-surface-white rounded-lg border border-outline-gray-1 overflow-hidden">
-        <!-- Header: customer, tier/risk/health, money at stake, drill-in -->
-        <button type="button"
-          class="w-full flex items-center justify-between gap-4 px-4 py-3 text-left hover:bg-surface-gray-1 transition-colors motion-reduce:transition-none"
-          @click="viewCustomerDetail(item.customer_id)">
-          <div class="min-w-0">
-            <div class="flex items-center gap-2">
-              <h4 class="font-semibold text-ink-gray-9 truncate">{{ item.customer_name }}</h4>
-              <Badge v-if="hasHighPriority(item)" theme="red" variant="subtle" label="High priority" size="sm" />
-            </div>
-            <div class="flex flex-wrap items-center gap-2 mt-1">
-              <Badge theme="gray" variant="subtle" :label="item.clv_tier || '-'" size="sm" />
-              <Badge v-bind="severityBadge(churnSeverity(item.churn_risk))" :label="(item.churn_risk || '-') + ' risk'" size="sm" />
-              <Badge v-bind="severityBadge(healthSeverity(item.health_status))" :label="item.health_status || '-'" size="sm" />
-            </div>
-          </div>
-          <div class="flex items-center gap-3 shrink-0">
-            <div class="text-right">
-              <div class="text-xs text-ink-gray-5">At stake</div>
-              <div class="font-semibold tnum text-ink-gray-9">{{ money(atStake(item)) }}</div>
-            </div>
-            <ChevronRight class="w-4 h-4 text-ink-gray-5" aria-hidden="true" />
-          </div>
-        </button>
-        <!-- Recommendations, each with its own money figure -->
-        <div class="divide-y divide-outline-gray-1 border-t border-outline-gray-1">
-          <div v-for="rec in item.recommendations" :key="rec.action" class="px-4 py-3">
-            <div class="flex items-center justify-between gap-3 mb-1">
-              <span class="text-sm font-semibold text-ink-gray-8">{{ actionLabel(rec.action) }}</span>
-              <div class="flex items-center gap-2 shrink-0">
-                <span v-if="recImpact(item, rec) > 0" class="text-sm tnum text-ink-gray-6">
-                  {{ recImpactLabel(rec) }}: <span class="font-medium text-ink-gray-9">{{ money(recImpact(item, rec)) }}</span>
-                </span>
-                <Badge v-bind="severityBadge(prioritySeverity(rec.priority))" :label="rec.priority" size="sm" />
-              </div>
-            </div>
-            <p class="text-sm text-ink-gray-7">{{ rec.description }}</p>
-            <p class="mt-1 text-sm text-ink-gray-6">{{ rec.suggestion }}</p>
-          </div>
-        </div>
-      </div>
+    <!-- Action table, biggest money at stake first; each action is one aligned line in both action columns -->
+    <div v-else class="overflow-hidden bg-surface-white rounded-lg border border-outline-gray-1">
+      <ScrollX label="Customers needing action">
+        <List class="list-row-px-3 min-w-[56rem] text-sm" :columns="['2rem', 'minmax(12rem,1.2fr)', '8rem', 'minmax(12rem,1fr)', 'minmax(16rem,1.8fr)', '1.5rem']" aria-label="Customers needing action, largest money at stake first. Shows up to 50 rows of the filtered set.">
+          <ListHeader class="bg-surface-gray-1 text-ink-gray-6">
+            <ListHeaderCell class="pr-3 border-r border-outline-gray-1">#</ListHeaderCell>
+            <ListHeaderCell class="pr-3 border-r border-outline-gray-1">Customer</ListHeaderCell>
+            <ListHeaderCell class="pr-3 justify-end border-r border-outline-gray-1">At stake</ListHeaderCell>
+            <ListHeaderCell class="pr-3 border-r border-outline-gray-1">Actions</ListHeaderCell>
+            <ListHeaderCell class="pr-3 border-r border-outline-gray-1">Next step</ListHeaderCell>
+            <ListHeaderCell><span class="sr-only">Open</span></ListHeaderCell>
+          </ListHeader>
+          <ListRows :items="shown('actions', filteredActions.slice(0, 50))" row-key="customer_id" v-slot="{ item, index }">
+            <ListRow class="cursor-pointer items-stretch py-0 border-b border-outline-gray-1" tabindex="0" @click="viewCustomerDetail(item.customer_id)" @keydown.enter="viewCustomerDetail(item.customer_id)">
+              <ListCell class="py-3 pr-3 border-r border-outline-gray-1 tnum font-medium text-ink-gray-6">{{ index + 1 }}</ListCell>
+              <ListCell class="py-3 pr-3 border-r border-outline-gray-1">
+                <div class="min-w-0">
+                  <p class="font-semibold text-ink-gray-9">{{ item.customer_name }}</p>
+                  <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-ink-gray-7">
+                    <span>{{ item.clv_tier || NO_VALUE }}</span>
+                    <StatusDot :severity="churnSeverity(item.churn_risk)" :label="`${item.churn_risk || NO_VALUE} risk`" />
+                    <StatusDot :severity="healthSeverity(item.health_status)" :label="item.health_status || NO_VALUE" />
+                  </div>
+                </div>
+              </ListCell>
+              <ListCell class="py-3 pr-3 border-r border-outline-gray-1 justify-end">
+                <div class="w-full text-right">
+                  <div class="font-semibold tnum text-ink-gray-9">{{ money(atStake(item)) }}</div>
+                  <div class="mt-1 h-1 rounded-full bg-surface-gray-2" aria-hidden="true">
+                    <div class="ml-auto h-full rounded-full bg-accent" :style="{ width: `${(atStake(item) / topStake) * 100}%` }" />
+                  </div>
+                </div>
+              </ListCell>
+              <ListCell class="py-3 pr-3 border-r border-outline-gray-1">
+                <div class="w-full min-w-0">
+                  <div v-for="rec in item.recommendations" :key="rec.action" class="flex h-6 items-center gap-2 min-w-0" :title="`${rec.description}${recImpact(item, rec) > 0 ? ` ${recImpactLabel(rec)}: ${money(recImpact(item, rec))}` : ''}`">
+                    <StatusDot :severity="prioritySeverity(rec.priority)" :label="rec.priority" />
+                    <span class="truncate font-medium text-ink-gray-8">{{ actionLabel(rec.action) }}</span>
+                  </div>
+                </div>
+              </ListCell>
+              <ListCell class="py-3 pr-3 border-r border-outline-gray-1">
+                <div class="w-full min-w-0">
+                  <p v-for="rec in item.recommendations" :key="rec.action" class="h-6 leading-6 truncate text-ink-gray-9" :title="rec.suggestion">{{ rec.suggestion }}</p>
+                </div>
+              </ListCell>
+              <ListCell class="py-3 justify-center"><ChevronRight class="w-4 h-4 text-ink-gray-5" aria-hidden="true" /></ListCell>
+            </ListRow>
+          </ListRows>
+        </List>
+      </ScrollX>
+      <ShowAllToggle v-if="filteredActions.length > 10" :total="Math.min(filteredActions.length, 50)" :expanded="!!expanded.actions" @toggle="expanded.actions = !expanded.actions" />
     </div>
-    <TabActions class="mt-6" :actions="tabBriefs['cust-actions']?.actions" />
   </div>
 
   <!-- ═══ Cohorts ═══ -->
   <div v-if="activeTab === 'cust-cohorts'" class="space-y-6">
-    <TabBrief :brief="tabBriefs['cust-cohorts']" />
-    <StatStrip :items="cohortStrip" :currency="baseCurrency" />
+    <BriefBlock :brief="tabBriefs['cust-cohorts']">
+      <StatStrip :items="cohortStrip" :currency="baseCurrency" />
+    </BriefBlock>
     <div class="p-6 bg-surface-white rounded-lg border border-outline-gray-1">
-      <SectionHeader variant="caption" title="Average Retention by Month" hint="Share of each cohort that bought again, by month since first purchase" :level="3" />
-      <svg
-        v-if="retentionCurve.length > 1"
-        xmlns="http://www.w3.org/2000/svg"
-        viewBox="0 0 560 220"
-        width="100%"
-        class="mt-4 max-h-56"
-        role="img"
-        aria-label="Average cohort retention by month since first purchase"
-      >
-        <line v-for="yp in [25, 50, 75, 100]" :key="yp" :x1="CHART_L" :y1="sy(yp)" :x2="CHART_R" :y2="sy(yp)" style="stroke: var(--outline-gray-1)" stroke-width="1" />
-        <path :d="retentionAreaPath" style="fill: var(--app-accent)" opacity="0.07" />
-        <path :d="retentionLinePath" style="stroke: var(--app-accent); fill: none" stroke-width="2.5" stroke-linejoin="round" />
-        <g v-for="pt in retentionCurve" :key="pt.month">
-          <circle :cx="pt.x" :cy="pt.y" r="3.5" style="fill: var(--app-accent); stroke: var(--app-card)" stroke-width="1.5" />
-          <text :x="pt.x" :y="pt.y - 8" font-size="10" style="fill: var(--ink-gray-7)" text-anchor="middle" font-family="Inter,sans-serif">{{ formatPercent(pt.value) }}</text>
-          <text :x="pt.x" y="189" font-size="10" style="fill: var(--ink-gray-5)" text-anchor="middle" font-family="Inter,sans-serif">M{{ pt.month }}</text>
-        </g>
-        <line :x1="CHART_L" :y1="CHART_B" :x2="CHART_R" :y2="CHART_B" style="stroke: var(--outline-gray-2)" stroke-width="1" />
-        <text v-for="yp in [0, 25, 50, 75, 100]" :key="yp" x="44" :y="sy(yp) + 4" font-size="10" style="fill: var(--ink-gray-5)" text-anchor="end" font-family="Inter,sans-serif">{{ yp }}%</text>
-      </svg>
+      <SectionHeader variant="caption" title="Average retention by month since first purchase" hint="Share of each cohort that bought again, in %. M0 is always 100% and is left out; later months average fewer cohorts" :level="2" />
+      <IntelligenceChart v-if="retentionConfig" class="mt-4 h-64" :config="retentionConfig" :value-format="(v) => formatPercent(v, Number.isInteger(v) ? 0 : 1)" hide-legend label="Average cohort retention by month since first purchase" />
     </div>
     <div class="p-6 bg-surface-white rounded-lg border border-outline-gray-1">
-      <SectionHeader variant="caption" title="Cohort Retention Matrix" :level="3" />
-      <div class="overflow-x-auto mt-4">
-        <table class="w-full text-sm">
-          <caption class="sr-only">Cohort retention by month since first purchase.</caption>
-          <thead>
-            <tr>
-              <th scope="col" class="px-3 py-2 text-left text-ink-gray-6">Cohort</th>
-              <th scope="col" class="px-3 py-2 text-right text-ink-gray-6">Size</th>
-              <th v-for="n in 12" :key="n" scope="col" class="px-3 py-2 text-center text-ink-gray-6">M{{ n - 1 }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="cohort in (cohortAnalysis.cohort_retention as Record<string, unknown>[])" :key="cohort.cohort as string">
-              <td class="px-3 py-2 font-medium text-ink-gray-8">{{ cohort.cohort }}</td>
-              <td class="px-3 py-2 text-right text-ink-gray-7">{{ cohort.size }}</td>
-              <td v-for="n in 12" :key="n" class="px-3 py-2 text-center">
-                <Badge v-if="(cohort.retention as Record<string, number>)[n - 1] !== undefined"
-                  v-bind="severityBadge(retentionSeverity((cohort.retention as Record<string, number>)[n - 1]))"
-                  :label="formatPercent((cohort.retention as Record<string, number>)[n - 1])" size="sm" />
+      <SectionHeader variant="caption" title="Cohort retention matrix by first-purchase month" hint="Retention in %; a stronger blue cell is a higher share. M0 is always 100%" :level="2" />
+      <ScrollX class="mt-4" label="Cohort retention matrix">
+        <List class="list-row-px-3 min-w-[58rem] text-sm" :columns="['7rem', '3.5rem', ...Array(12).fill('3.75rem')]" aria-label="Cohort retention by month since first purchase.">
+          <ListHeader class="bg-surface-gray-1 text-ink-gray-7">
+            <ListHeaderCell>Cohort</ListHeaderCell>
+            <ListHeaderCell class="justify-end">Size</ListHeaderCell>
+            <ListHeaderCell v-for="n in 12" :key="n" class="justify-end">M{{ n - 1 }}</ListHeaderCell>
+          </ListHeader>
+          <ListRows :items="cohortRows" row-key="cohort" v-slot="{ item: cohort }">
+            <ListRow class="py-1.5">
+              <ListCell class="font-medium text-ink-gray-8">{{ cohortLabel(cohort.cohort) }}</ListCell>
+              <ListCell class="justify-end tnum text-ink-gray-7">{{ cohort.size }}</ListCell>
+              <ListCell v-for="n in 12" :key="n" class="justify-end">
+                <span v-if="cohort.retention[n - 1] !== undefined"
+                  class="tnum block w-full rounded px-1 py-1 text-right text-ink-gray-8"
+                  :style="n > 1 ? cohortShade(cohort.retention[n - 1], cohortBest) : undefined">
+                  {{ formatPercent(cohort.retention[n - 1]) }}
+                </span>
                 <span v-else class="text-ink-gray-5" aria-label="Not reached yet">{{ NO_VALUE }}</span>
-              </td>
-            </tr>
-          </tbody>
-          <tfoot v-if="Object.keys((cohortAnalysis.average_retention ?? {}) as Record<string, number>).length">
-            <tr class="border-t border-outline-gray-2">
-              <td class="px-3 py-2 font-semibold text-ink-gray-8">Average</td>
-              <td class="px-3 py-2 text-right text-ink-gray-5">{{ NO_VALUE }}</td>
-              <td v-for="n in 12" :key="n" class="px-3 py-2 text-center">
-                <Badge v-if="(cohortAnalysis.average_retention as Record<string, number>)[n - 1] !== undefined"
-                  v-bind="severityBadge(retentionSeverity((cohortAnalysis.average_retention as Record<string, number>)[n - 1]))"
-                  :label="formatPercent((cohortAnalysis.average_retention as Record<string, number>)[n - 1])" size="sm" />
-                <span v-else class="text-ink-gray-5" aria-label="Not reached yet">{{ NO_VALUE }}</span>
-              </td>
-            </tr>
-          </tfoot>
-        </table>
-      </div>
+              </ListCell>
+            </ListRow>
+          </ListRows>
+          <ListRow v-if="Object.keys((cohortAnalysis.average_retention ?? {}) as Record<string, number>).length" class="border-t border-outline-gray-2 py-2">
+            <ListCell class="font-semibold text-ink-gray-8">Average</ListCell>
+            <ListCell class="justify-end text-ink-gray-5">{{ NO_VALUE }}</ListCell>
+            <ListCell v-for="n in 12" :key="n" class="justify-end">
+              <span v-if="(cohortAnalysis.average_retention as Record<string, number>)[n - 1] !== undefined" class="tnum px-1 font-medium text-ink-gray-9">
+                {{ formatPercent((cohortAnalysis.average_retention as Record<string, number>)[n - 1]) }}
+              </span>
+              <span v-else class="text-ink-gray-5" aria-label="Not reached yet">{{ NO_VALUE }}</span>
+            </ListCell>
+          </ListRow>
+          <ListRow class="py-1 text-xs text-ink-gray-6">
+            <ListCell>Cohorts averaged</ListCell>
+            <ListCell />
+            <ListCell v-for="n in 12" :key="n" class="justify-end tnum"><span class="px-1">{{ cohortsAveraged[n - 1] || NO_VALUE }}</span></ListCell>
+          </ListRow>
+        </List>
+      </ScrollX>
     </div>
-    <TabActions class="mt-6" :actions="tabBriefs['cust-cohorts']?.actions" />
   </div>
 
   <!-- ═══ Patterns ═══ -->
   <div v-if="activeTab === 'cust-patterns'" class="space-y-6">
-    <TabBrief :brief="patternsBrief" />
+    <BriefBlock :brief="patternsBrief" />
     <div v-if="isLoadingPatterns" class="flex items-center justify-center h-64">
       <div class="text-center space-y-3">
         <SkeletonBlock class="h-24 w-96 rounded-xl mx-auto" />
@@ -1629,158 +1594,117 @@ const toneOf = (s: Severity): StatItem['tone'] =>
       <p class="mt-1 text-sm text-ink-gray-6">{{ purchasePatternsData.message || 'The analysis returned an error.' }}</p>
     </div>
 
-    <div v-else-if="purchasePatternsData">
-      <div class="p-4 bg-surface-gray-1 rounded-lg border border-outline-gray-1">
-        <p class="text-sm text-ink-gray-7">
-          <strong>Analysis Scope:</strong> {{ windowLabel }} · Top {{ purchasePatternsData.analysis_scope?.top_percentile }}% of customers by CLV
-          ({{ purchasePatternsData.analysis_scope?.customer_count }} customers, {{ purchasePatternsData.analysis_scope?.transaction_count }} transactions)
-        </p>
-      </div>
+    <p v-else-if="purchasePatternsData && !purchasePatternsData.summary?.total_orders" class="rounded-lg border border-outline-gray-1 bg-card p-6 text-sm text-ink-gray-7">
+      No orders from the top customers by lifetime value fall in {{ windowLabel }}, so there are no weekday or seasonal patterns to show. Widen the date range.
+    </p>
+    <div v-else-if="purchasePatternsData" class="space-y-6">
+      <p class="text-sm text-ink-gray-7">
+        <strong class="text-ink-gray-9">Analysis scope:</strong> {{ windowLabel }} · Top {{ purchasePatternsData.analysis_scope?.top_percentile }}% of customers by CLV
+        ({{ formatNumber(purchasePatternsData.analysis_scope?.customer_count as number) }} customers, {{ formatNumber(purchasePatternsData.analysis_scope?.transaction_count as number) }} transactions)
+      </p>
 
-      <div class="grid gap-4 lg:grid-cols-4">
-        <KpiCard
-          label="Total Orders"
-          :value="formatNumber(purchasePatternsData.summary?.total_orders as number)"
-          variant="tile"
-        />
-        <KpiCard
-          label="Total Revenue"
-          :value="money(purchasePatternsData.summary?.total_revenue as number)"
-          variant="tile"
-        />
-        <KpiCard
-          label="Peak Day"
-          :value="purchasePatternsData.summary?.peak_day as string | undefined"
-          variant="tile"
-        />
-        <KpiCard
-          label="Peak Month"
-          :value="purchasePatternsData.summary?.peak_month as string | undefined"
-          variant="tile"
-        />
-      </div>
+      <StatStrip
+        :items="[
+          { label: 'Total orders', value: formatNumber(purchasePatternsData.summary?.total_orders as number) },
+          { label: 'Net sales', amount: (purchasePatternsData.summary?.total_revenue as number) ?? null },
+          { label: 'Peak day', value: (purchasePatternsData.summary?.peak_day as string | undefined) ?? null },
+          { label: 'Peak month', value: (purchasePatternsData.summary?.peak_month as string | undefined) ?? null },
+        ]"
+        :currency="baseCurrency"
+      />
 
       <div class="p-6 bg-surface-white rounded-lg border border-outline-gray-1">
-        <SectionHeader variant="caption" title="Day of Week Analysis" :level="3" />
-        <div class="overflow-x-auto mt-4">
-          <table class="w-full text-sm">
-            <caption class="sr-only">Order activity by day of week.</caption>
-            <thead class="bg-surface-gray-1">
-              <tr>
-                <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Day</th>
-                <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Orders</th>
-                <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Revenue</th>
-                <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Gross Profit</th>
-                <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Avg Order</th>
-                <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Activity</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="day in (purchasePatternsData.day_of_week?.data as Record<string, unknown>[])" :key="day.day_name as string"
-                :class="day.day_name === purchasePatternsData.day_of_week?.peak_day ? 'bg-surface-gray-1' : 'hover:bg-surface-gray-1'">
-                <td class="px-4 py-2 font-medium text-ink-gray-8">
+        <SectionHeader variant="caption" title="Orders and net sales by day of week" :level="2" />
+        <ScrollX class="mt-4" label="Day of week analysis">
+          <List class="list-row-px-3 min-w-[40rem] text-sm" :columns="['minmax(8rem,1fr)', '5rem', '7rem', '7rem', '7rem', 'minmax(6rem,1fr)']" aria-label="Order activity by day of week.">
+            <ListHeader class="bg-surface-gray-1 text-ink-gray-6">
+              <ListHeaderCell>Day</ListHeaderCell>
+              <ListHeaderCell class="justify-end">Orders</ListHeaderCell>
+              <ListHeaderCell class="justify-end">Net sales</ListHeaderCell>
+              <ListHeaderCell class="justify-end">Gross profit</ListHeaderCell>
+              <ListHeaderCell class="justify-end">AOV</ListHeaderCell>
+              <ListHeaderCell>Orders, relative</ListHeaderCell>
+            </ListHeader>
+            <ListRows :items="(purchasePatternsData.day_of_week?.data as Record<string, unknown>[])" row-key="day_name" v-slot="{ item: day }">
+              <ListRow class="py-2" :class="day.day_name === purchasePatternsData.day_of_week?.peak_day ? 'bg-surface-gray-1' : 'hover:bg-surface-gray-1'">
+                <ListCell class="font-medium text-ink-gray-8">
                   {{ day.day_name }}
-                  <Badge v-if="day.day_name === purchasePatternsData.day_of_week?.peak_day" theme="gray" variant="subtle" label="Peak" size="sm" class="ml-2" />
-                </td>
-                <td class="px-4 py-2 text-right tnum text-ink-gray-7">{{ formatNumber(day.order_count as number) }}</td>
-                <td class="px-4 py-2 text-right tnum text-ink-gray-7">{{ money(day.total_revenue as number) }}</td>
-                <td class="px-4 py-2 text-right tnum text-ink-gray-7">{{ money(day.gross_profit as number) }}</td>
-                <td class="px-4 py-2 text-right tnum text-ink-gray-7">{{ money(day.avg_order_value as number) }}</td>
-                <td class="px-4 py-2">
+                  <span v-if="day.day_name === purchasePatternsData.day_of_week?.peak_day" class="ml-2 text-xs font-normal text-ink-gray-7">Peak</span>
+                </ListCell>
+                <ListCell class="justify-end tnum text-ink-gray-7">{{ formatNumber(day.order_count as number) }}</ListCell>
+                <ListCell class="justify-end tnum text-ink-gray-7">{{ money(day.total_revenue as number) }}</ListCell>
+                <ListCell class="justify-end tnum text-ink-gray-7">{{ money(day.gross_profit as number) }}</ListCell>
+                <ListCell class="justify-end tnum text-ink-gray-7">{{ money(day.avg_order_value as number) }}</ListCell>
+                <ListCell>
                   <div class="w-full bg-surface-gray-2 rounded-full h-2" role="img" :aria-label="'Activity bar: ' + day.day_name">
-                    <div class="bg-surface-gray-4 h-2 rounded-full" :style="{ width: `${maxDayOfWeekOrders > 0 ? ((day.order_count as number) / maxDayOfWeekOrders) * 100 : 0}%` }" />
+                    <div class="bg-accent h-2 rounded-full" :style="{ width: `${maxDayOfWeekOrders > 0 ? ((day.order_count as number) / maxDayOfWeekOrders) * 100 : 0}%` }" />
                   </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+                </ListCell>
+              </ListRow>
+            </ListRows>
+          </List>
+        </ScrollX>
       </div>
 
-      <div class="p-6 bg-surface-white rounded-lg border border-outline-gray-1">
-        <SectionHeader variant="caption" title="Monthly Trends" :level="3" />
-        <div class="overflow-x-auto mt-4">
-          <table class="w-full text-sm">
-            <caption class="sr-only">Order activity by month.</caption>
-            <thead class="bg-surface-gray-1">
-              <tr>
-                <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Month</th>
-                <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Orders</th>
-                <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Revenue</th>
-                <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Gross Profit</th>
-                <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Avg Order</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="month in (purchasePatternsData.monthly?.data as Record<string, unknown>[])" :key="month.month_name as string"
-                :class="month.month_name === purchasePatternsData.monthly?.peak_month ? 'bg-surface-gray-1' : 'hover:bg-surface-gray-1'">
-                <td class="px-4 py-2 font-medium text-ink-gray-8">
-                  {{ month.month_name }}
-                  <Badge v-if="month.month_name === purchasePatternsData.monthly?.peak_month" theme="gray" variant="subtle" label="Peak" size="sm" class="ml-2" />
-                </td>
-                <td class="px-4 py-2 text-right tnum text-ink-gray-7">{{ formatNumber(month.order_count as number) }}</td>
-                <td class="px-4 py-2 text-right tnum text-ink-gray-7">{{ money(month.total_revenue as number) }}</td>
-                <td class="px-4 py-2 text-right tnum text-ink-gray-7">{{ money(month.gross_profit as number) }}</td>
-                <td class="px-4 py-2 text-right tnum text-ink-gray-7">{{ money(month.avg_order_value as number) }}</td>
-              </tr>
-            </tbody>
-          </table>
+      <div class="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <div class="p-6 bg-surface-white rounded-lg border border-outline-gray-1">
+          <SectionHeader variant="caption" title="Net sales by month of year, top customers" :hint="`Peak month ${purchasePatternsData.monthly?.peak_month ?? NO_VALUE}; net of tax`" :level="2" />
+          <IntelligenceChart v-if="monthlyPatternConfig" class="mt-4" :config="monthlyPatternConfig" :value-format="moneyCompact" hide-legend label="Net sales by month of year" />
         </div>
-      </div>
 
-      <div class="p-6 bg-surface-white rounded-lg border border-outline-gray-1">
-        <SectionHeader variant="caption" title="Seasonal Patterns" :level="3" />
-        <div class="grid gap-4 lg:grid-cols-4 mt-4">
-          <div v-for="season in (purchasePatternsData.seasonal?.data as Record<string, unknown>[])" :key="season.quarter as string"
-            :class="[
-              'p-4 rounded-lg border',
-              season.quarter === purchasePatternsData.seasonal?.peak_quarter
-                ? 'border-outline-gray-2 bg-surface-gray-2'
-                : 'border-outline-gray-1 bg-surface-white'
-            ]">
-            <p class="text-sm font-medium text-ink-gray-7">{{ season.quarter }}</p>
-            <p class="text-xl font-bold text-ink-gray-9">{{ money(season.total_revenue as number) }}</p>
-            <p class="text-sm text-ink-gray-6">{{ formatNumber(season.order_count as number) }} orders</p>
-            <p class="text-sm text-ink-gray-6">Avg: {{ money(season.avg_order_value as number) }}</p>
-          </div>
+        <div class="p-6 bg-surface-white rounded-lg border border-outline-gray-1">
+          <SectionHeader variant="caption" title="Net sales by quarter, top customers" :hint="`Peak quarter ${purchasePatternsData.seasonal?.peak_quarter ?? NO_VALUE}; net of tax`" :level="2" />
+          <IntelligenceChart v-if="seasonalDonutConfig" kind="donut" class="mt-4" :config="seasonalDonutConfig" :value-format="moneyCompact" hide-legend label="Net sales by quarter" />
+          <ul v-if="seasonalKey.length" class="mt-4 space-y-2 text-sm">
+            <li v-for="q in seasonalKey" :key="q.quarter" class="flex items-center gap-2">
+              <span class="size-3 shrink-0 rounded-full" :style="{ background: q.color }" aria-hidden="true" />
+              <span class="flex-1 truncate text-ink-gray-8">{{ q.quarter }}</span>
+              <span class="tnum text-ink-gray-9">{{ moneyCompact(q.total_revenue) }}</span>
+              <span class="w-12 text-right tnum text-ink-gray-7">{{ formatPercent(q.share) }}</span>
+            </li>
+          </ul>
         </div>
       </div>
     </div>
 
     <div v-else class="text-center py-12">
-      <Activity class="w-12 h-12 mx-auto text-ink-gray-4" aria-hidden="true" />
       <p class="mt-4 text-ink-gray-6">No purchase pattern data available</p>
     </div>
-    <TabActions class="mt-6" :actions="patternsBrief?.actions" />
   </div>
 
   <!-- ═══ Rankings ═══ -->
-  <div v-if="activeTab === 'cust-rankings'" class="p-6 space-y-4">
-    <TabBrief :brief="tabBriefs['cust-rankings']" />
+  <div v-if="activeTab === 'cust-rankings'" class="space-y-4">
+    <BriefBlock :brief="tabBriefs['cust-rankings']">
+      <StatStrip v-if="quadrantPlot" :items="quadrantStrip" :currency="baseCurrency" />
+    </BriefBlock>
     <template v-if="quadrantPlot">
-      <StatStrip :items="quadrantStrip" :currency="baseCurrency" />
       <div class="p-6 bg-surface-white rounded-lg border border-outline-gray-1">
-        <SectionHeader variant="caption" title="Margin and Consistency Quadrant"
-          :hint="`Split at the median margin ${formatPercent(quadrantPlot.cut.margin)} and median consistency ${formatPercent(quadrantPlot.cut.consistency * 100)}; one dot per customer`" :level="3" />
+        <SectionHeader variant="caption" title="Margin and consistency quadrant"
+          :hint="`Split at the median margin ${formatPercent(quadrantPlot.cut.margin)} and median consistency ${formatPercent(quadrantPlot.cut.consistency * 100)}; one dot per customer, dot area is lifetime net sales`" :level="2" />
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 250" width="100%" class="mt-4 max-h-72" role="img"
           aria-label="Each customer plotted by gross margin percent and consistency score, split into four quadrants at the median of each">
           <line :x1="QP.L" :y1="QP.B" :x2="QP.R" :y2="QP.B" style="stroke: var(--outline-gray-2)" stroke-width="1" />
           <line :x1="QP.L" :y1="QP.T" :x2="QP.L" :y2="QP.B" style="stroke: var(--outline-gray-2)" stroke-width="1" />
           <line :x1="quadrantPlot.cx" :y1="QP.T" :x2="quadrantPlot.cx" :y2="QP.B" style="stroke: var(--app-warn)" stroke-width="1.2" stroke-dasharray="4 3" opacity="0.7" />
           <line :x1="QP.L" :y1="quadrantPlot.cy" :x2="QP.R" :y2="quadrantPlot.cy" style="stroke: var(--app-warn)" stroke-width="1.2" stroke-dasharray="4 3" opacity="0.7" />
-          <circle v-for="p in quadrantPlot.points" :key="p.id" :cx="p.x" :cy="p.y" r="3" :style="{ fill: QUADRANT_FILL[p.q] }" opacity="0.6">
-            <title>{{ p.name }}: margin {{ formatPercent(p.margin) }}, consistency {{ formatPercent(p.consistency * 100) }}</title>
+          <circle v-for="p in quadrantPlot.points" :key="p.id" :cx="p.x" :cy="p.y" :r="p.r" :style="{ fill: `var(${QUADRANT_FILL[p.q]})`, stroke: 'var(--surface-white)' }" stroke-width="0.75" opacity="0.7">
+            <title>{{ p.name }}: margin {{ formatPercent(p.margin) }}, consistency {{ formatPercent(p.consistency * 100) }}, net sales {{ money(p.revenue) }}</title>
           </circle>
-          <text :x="QP.L + 6" :y="QP.T + 12" font-size="11" font-weight="600" style="fill: var(--ink-gray-7)" font-family="Inter,sans-serif">Cash Traps</text>
-          <text :x="QP.R - 6" :y="QP.T + 12" font-size="11" font-weight="600" style="fill: var(--ink-gray-7)" text-anchor="end" font-family="Inter,sans-serif">Stars</text>
-          <text :x="QP.L + 6" :y="QP.B - 6" font-size="11" font-weight="600" style="fill: var(--ink-gray-7)" font-family="Inter,sans-serif">Drag</text>
-          <text :x="QP.R - 6" :y="QP.B - 6" font-size="11" font-weight="600" style="fill: var(--ink-gray-7)" text-anchor="end" font-family="Inter,sans-serif">Growing</text>
-          <text :x="QP.L" y="236" font-size="10" style="fill: var(--ink-gray-5)" text-anchor="start" font-family="Inter,sans-serif">{{ formatPercent(quadrantPlot.xmin) }}</text>
-          <text :x="QP.R" y="236" font-size="10" style="fill: var(--ink-gray-5)" text-anchor="end" font-family="Inter,sans-serif">{{ formatPercent(quadrantPlot.xmax) }}</text>
-          <text :x="(QP.L + QP.R) / 2" y="248" font-size="11" style="fill: var(--ink-gray-5)" text-anchor="middle" font-family="Inter,sans-serif">Gross margin %</text>
-          <text x="44" :y="QP.B + 4" font-size="10" style="fill: var(--ink-gray-5)" text-anchor="end" font-family="Inter,sans-serif">0%</text>
-          <text x="44" :y="QP.T + 4" font-size="10" style="fill: var(--ink-gray-5)" text-anchor="end" font-family="Inter,sans-serif">{{ formatPercent(quadrantPlot.ymax * 100) }}</text>
-          <text x="10" :y="(QP.T + QP.B) / 2" font-size="11" style="fill: var(--ink-gray-5)" text-anchor="middle" :transform="`rotate(-90,10,${(QP.T + QP.B) / 2})`" font-family="Inter,sans-serif">Consistency</text>
+          <template v-for="p in quadrantPlot.points" :key="`l-${p.id}`">
+            <text v-if="p.label" :x="p.x > QP.R - 130 ? p.x - p.r - 3 : p.x + p.r + 3" :y="p.y + 3.5" font-size="10" :text-anchor="p.x > QP.R - 130 ? 'end' : 'start'" style="fill: var(--ink-gray-9); stroke: var(--surface-white); stroke-width: 3px; paint-order: stroke">{{ p.name.length > 24 ? `${p.name.slice(0, 23)}…` : p.name }}</text>
+          </template>
+          <path :d="`M ${QP.L - 5} ${QP.B + 4} l 4 -8 M ${QP.L + 1} ${QP.B + 4} l 4 -8`" fill="none" style="stroke: var(--ink-gray-7)" stroke-width="1.2" />
+          <text :x="QP.L + 6" :y="QP.T + 12" font-size="11" font-weight="600" style="fill: var(--ink-gray-7); stroke: var(--surface-white); stroke-width: 3px; paint-order: stroke">Cash Traps</text>
+          <text :x="QP.R - 6" :y="QP.T + 12" font-size="11" font-weight="600" style="fill: var(--ink-gray-7); stroke: var(--surface-white); stroke-width: 3px; paint-order: stroke" text-anchor="end">Stars</text>
+          <text :x="QP.L + 6" :y="QP.B - 14" font-size="11" font-weight="600" style="fill: var(--ink-gray-7); stroke: var(--surface-white); stroke-width: 3px; paint-order: stroke">Drag</text>
+          <text :x="QP.R - 6" :y="QP.B - 14" font-size="11" font-weight="600" style="fill: var(--ink-gray-7); stroke: var(--surface-white); stroke-width: 3px; paint-order: stroke" text-anchor="end">Growing</text>
+          <text :x="QP.L" y="236" font-size="10" style="fill: var(--ink-gray-5)" text-anchor="start">{{ formatPercent(quadrantPlot.xmin) }}</text>
+          <text :x="QP.R" y="236" font-size="10" style="fill: var(--ink-gray-5)" text-anchor="end">{{ formatPercent(quadrantPlot.xmax) }}</text>
+          <text :x="(QP.L + QP.R) / 2" y="248" font-size="11" style="fill: var(--ink-gray-5)" text-anchor="middle">Gross margin %</text>
+          <text :x="QP.R" y="248" font-size="10" style="fill: var(--ink-gray-7)" text-anchor="end">Axis starts at {{ formatPercent(quadrantPlot.xmin) }}, not 0%</text>
+          <text x="44" :y="QP.B + 4" font-size="10" style="fill: var(--ink-gray-5)" text-anchor="end">0%</text>
+          <text x="44" :y="QP.T + 4" font-size="10" style="fill: var(--ink-gray-5)" text-anchor="end">{{ formatPercent(quadrantPlot.ymax * 100) }}</text>
+          <text :x="QP.L" y="10" font-size="11" style="fill: var(--ink-gray-5)" text-anchor="start">Consistency score</text>
         </svg>
       </div>
     </template>
@@ -1792,101 +1716,78 @@ const toneOf = (s: Severity): StatItem['tone'] =>
           <template #prefix><Search class="w-4 h-4 text-ink-gray-5" aria-hidden="true" /></template>
         </FormControl>
       </div>
-      <Filter class="w-4 h-4 text-ink-gray-5" aria-hidden="true" />
       <Select v-model="rankTier" :options="tierFilterOptions" aria-label="Filter by tier" class="text-sm" />
       <Select v-model="rankSegment" :options="rfmSegmentFilterOptions" aria-label="Filter by segment" class="text-sm" />
       <Select v-model="rankRisk" :options="riskFilterOptions" aria-label="Filter by risk level" class="text-sm" />
     </div>
     <!-- Numeric thresholds -->
     <div class="flex flex-wrap items-end gap-3 p-4 bg-surface-white rounded-lg border border-outline-gray-1">
-      <label class="text-xs text-ink-gray-6">Min Revenue
+      <label class="text-xs text-ink-gray-6">Min net sales
         <FormControl v-model="minRevenue" type="number" placeholder="0" aria-label="Minimum revenue" class="mt-1 w-32" />
       </label>
-      <label class="text-xs text-ink-gray-6">Min Gross Profit
+      <label class="text-xs text-ink-gray-6">Min gross profit
         <FormControl v-model="minGrossProfit" type="number" placeholder="0" aria-label="Minimum gross profit" class="mt-1 w-32" />
       </label>
-      <label class="text-xs text-ink-gray-6">Min Margin %
+      <label class="text-xs text-ink-gray-6">Min gross margin %
         <FormControl v-model="minMargin" type="number" placeholder="0" aria-label="Minimum margin percent" class="mt-1 w-24" />
       </label>
-      <label class="text-xs text-ink-gray-6">Min Months Active
+      <label class="text-xs text-ink-gray-6">Min months active
         <FormControl v-model="minMonths" type="number" placeholder="0" aria-label="Minimum months active" class="mt-1 w-24" />
       </label>
-      <label class="text-xs text-ink-gray-6">Min Consistency %
+      <label class="text-xs text-ink-gray-6">Min consistency %
         <FormControl v-model="minScore" type="number" placeholder="0" aria-label="Minimum consistency score" class="mt-1 w-24" />
       </label>
       <Button variant="outline" label="Clear filters" @click="clearRankFilters" />
     </div>
 
     <div v-if="isLoadingRankings && !scorecard" class="text-center py-12">
-      <Activity class="w-12 h-12 mx-auto text-ink-gray-4 animate-pulse" aria-hidden="true" />
-      <p class="mt-4 text-ink-gray-6">Loading customer scorecard…</p>
+      <p class="mt-4 text-ink-gray-7">Loading customer scorecard…</p>
     </div>
 
     <div v-else class="overflow-hidden bg-surface-white rounded-lg border border-outline-gray-1">
-      <div class="overflow-x-auto">
-        <table class="w-full text-sm">
-          <caption class="sr-only">Customer scorecard with revenue, gross profit, margin, months active and consistency. Click a metric header to sort, or a row to drill into that customer's orders.</caption>
-          <thead class="bg-surface-gray-1">
-            <tr>
-              <th scope="col" class="px-4 py-3 text-left font-medium text-ink-gray-6">Customer</th>
-              <th scope="col" class="px-4 py-3 text-left font-medium text-ink-gray-6">Tier</th>
-              <th scope="col" class="px-4 py-3 text-left font-medium text-ink-gray-6">Segment</th>
-              <th scope="col" class="px-4 py-3 text-left font-medium text-ink-gray-6">Risk</th>
-              <th v-for="col in sortableCols" :key="col.key" scope="col" tabindex="0" role="button"
-                class="px-4 py-3 text-right font-medium text-ink-gray-6 cursor-pointer select-none hover:text-ink-gray-8"
-                :aria-sort="rankSort === col.key ? (rankDir === 'asc' ? 'ascending' : 'descending') : 'none'"
-                @click="setRankSort(col.key)" @keydown.enter="setRankSort(col.key)" @keydown.space.prevent="setRankSort(col.key)">
-                <span class="inline-flex items-center gap-1 justify-end">
-                  {{ col.label }}
-                  <ChevronRight v-if="rankSort === col.key" class="w-3 h-3"
-                    :class="rankDir === 'asc' ? '-rotate-90' : 'rotate-90'" aria-hidden="true" />
-                </span>
-              </th>
-              <th scope="col" class="px-4 py-3 text-left font-medium text-ink-gray-6">Quadrant</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="c in scorecardRows.slice(0, 200)" :key="c.customer"
-              class="border-b border-outline-gray-1 last:border-0 cursor-pointer hover:bg-surface-gray-1 transition-colors motion-reduce:transition-none"
-              tabindex="0" role="button"
-              @click="drillCustomerOrders(c)"
-              @keydown.enter="drillCustomerOrders(c)"
-              @keydown.space.prevent="drillCustomerOrders(c)">
-              <td class="px-4 py-2 text-ink-gray-8">{{ c.customer_name }}</td>
-              <td class="px-4 py-2">
-                <Badge v-if="c.clv_tier" theme="gray" variant="subtle" :label="c.clv_tier" size="sm" />
-                <span v-else class="text-ink-gray-4">—</span>
-              </td>
-              <td class="px-4 py-2 text-ink-gray-7">{{ c.rfm_segment || '—' }}</td>
-              <td class="px-4 py-2">
-                <Badge v-if="c.churn_risk" v-bind="severityBadge(churnSeverity(c.churn_risk))" :label="c.churn_risk" size="sm" />
-                <span v-else class="text-ink-gray-4">—</span>
-              </td>
-              <td class="px-4 py-2 text-right tnum font-medium text-ink-gray-9">{{ money(c.revenue) }}</td>
-              <td class="px-4 py-2 text-right tnum font-medium" :class="deltaInk(c.gross_profit)">{{ money(c.gross_profit) }}</td>
-              <td class="px-4 py-2 text-right tnum" :class="deltaInk(c.margin_pct)">{{ formatPercent(c.margin_pct) }}</td>
-              <td class="px-4 py-2 text-right tnum text-ink-gray-7">{{ c.months_active }}/{{ c.total_months }}</td>
-              <td class="px-4 py-2 text-right tnum text-ink-gray-9">{{ c.consistency_score == null ? NO_VALUE : formatPercent(c.consistency_score * 100) }}</td>
-              <td class="px-4 py-2 text-right">
-                <Badge v-if="c.health_score != null" v-bind="severityBadge(healthSeverity(c.health_status))" :label="String(Math.round(c.health_score))" size="sm" />
-                <span v-else class="text-ink-gray-4">—</span>
-              </td>
-              <td class="px-4 py-2">
-                <Badge v-if="c.quadrant" :theme="QUADRANT_THEME[c.quadrant]" variant="subtle" :label="c.quadrant" size="sm" />
-                <span v-else class="text-ink-gray-4">{{ NO_VALUE }}</span>
-              </td>
-            </tr>
-            <tr v-if="!scorecardRows.length">
-              <td colspan="11" class="px-4 py-12 text-center text-ink-gray-6">No customers match these filters.</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <div class="px-4 py-3 text-xs text-center text-ink-gray-6 bg-surface-gray-1">
-        Showing {{ Math.min(scorecardRows.length, 200) }} of {{ scorecardRows.length }} filtered
-        <span v-if="scorecard">({{ scorecard.customers.length }} customers total)</span>
-      </div>
+      <ScrollX label="Customer scorecard">
+        <List class="list-row-px-3 min-w-[78rem] text-sm"
+          :columns="['minmax(11rem,1.5fr)', '6rem', 'minmax(7rem,1fr)', '6rem', ...sortableCols.map(() => '6.5rem'), '8rem']"
+          aria-label="Customer scorecard with revenue, gross profit, margin, months active and consistency. Click a metric header to sort, or a row to drill into that customer's orders.">
+          <ListHeader class="bg-surface-gray-1">
+            <ListHeaderCell>Customer</ListHeaderCell>
+            <ListHeaderCell>Tier</ListHeaderCell>
+            <ListHeaderCell>Segment</ListHeaderCell>
+            <ListHeaderCell>Risk</ListHeaderCell>
+            <ListHeaderCellSort v-for="col in sortableCols" :key="col.key" align="end"
+              :direction="rankSort === col.key ? rankDir : null" @click="setRankSort(col.key)">{{ col.label }}</ListHeaderCellSort>
+            <ListHeaderCell>Quadrant</ListHeaderCell>
+          </ListHeader>
+          <ListRows :items="shown('rank', scorecardRows)" row-key="customer" v-slot="{ item: c }">
+            <ListRow class="cursor-pointer py-2" tabindex="0" @click="drillCustomerOrders(c)" @keydown.enter="drillCustomerOrders(c)">
+              <ListCell class="text-ink-gray-8"><span class="truncate">{{ c.customer_name }}</span></ListCell>
+              <ListCell class="text-ink-gray-7"><span class="truncate">{{ c.clv_tier || NO_VALUE }}</span></ListCell>
+              <ListCell class="text-ink-gray-7"><span class="truncate">{{ c.rfm_segment || NO_VALUE }}</span></ListCell>
+              <ListCell><StatusDot :severity="churnSeverity(c.churn_risk)" :label="c.churn_risk || NO_VALUE" /></ListCell>
+              <ListCell class="gap-2 tnum font-medium text-ink-gray-9">
+                <span class="relative h-3 flex-1 min-w-0"><span class="absolute inset-y-0 left-0 bg-accent" :style="{ width: barPct(c.revenue, rankMaxRevenue) }" /></span>
+                <span class="shrink-0">{{ money(c.revenue) }}</span>
+              </ListCell>
+              <ListCell class="justify-end tnum font-medium" :class="deltaInk(c.gross_profit)">{{ money(c.gross_profit) }}</ListCell>
+              <ListCell class="justify-end tnum" :class="deltaInk(c.margin_pct)">{{ formatPercent(c.margin_pct) }}</ListCell>
+              <ListCell class="justify-end tnum text-ink-gray-7">{{ c.months_active }}/{{ c.total_months }}</ListCell>
+              <ListCell class="justify-end tnum text-ink-gray-9">{{ c.consistency_score == null ? NO_VALUE : formatPercent(c.consistency_score * 100) }}</ListCell>
+              <ListCell class="justify-end tnum">
+                <StatusDot v-if="c.health_score != null" :severity="healthSeverity(c.health_status)" :label="String(Math.round(c.health_score))" />
+                <span v-else class="text-ink-gray-7">{{ NO_VALUE }}</span>
+              </ListCell>
+              <ListCell class="text-ink-gray-7">{{ c.quadrant || NO_VALUE }}</ListCell>
+            </ListRow>
+          </ListRows>
+        </List>
+        <div v-if="!scorecardRows.length" class="px-4 py-12 text-center text-ink-gray-6">No customers match these filters.</div>
+      </ScrollX>
+      <ShowAllToggle :total="scorecardRows.length" :expanded="!!expanded.rank" @toggle="expanded.rank = !expanded.rank" />
+      <p class="px-4 py-3 text-center text-xs text-ink-gray-6 bg-surface-gray-1">
+        {{ fmtInt(expanded.rank ? scorecardRows.length : Math.min(scorecardRows.length, 10)) }} of {{ fmtInt(scorecardRows.length) }} customers
+        <span v-if="scorecard && scorecard.customers.length !== scorecardRows.length">match the filters ({{ fmtInt(scorecard.customers.length) }} in total)</span>
+      </p>
     </div>
-    <TabActions class="mt-6" :actions="tabBriefs['cust-rankings']?.actions" />
   </div>
+  <p v-if="sourceNote" class="text-xs text-ink-gray-7">{{ sourceNote }}</p>
 </template>

@@ -11,13 +11,14 @@ defineOptions({ name: 'LeadWinProbability' })
  * the tab: the request should not go out for a tab nobody opened.
  */
 import { computed } from 'vue'
-import { Badge } from 'frappe-ui'
+import { List, ListCell, ListHeader, ListHeaderCell, ListRow, ListRows } from 'frappe-ui/list'
 import { useIntelligenceDashboard } from '../composables/useIntelligenceDashboard'
 import SectionHeader from './SectionHeader.vue'
-import TabBrief, { type Brief } from './TabBrief.vue'
+import InsightBanner from './InsightBanner.vue'
+import type { Brief } from './TabBrief.vue'
 import TabActions from './TabActions.vue'
 import StatStrip, { type StatItem } from './StatStrip.vue'
-import { formatCount } from '../utils/format'
+import { fmtDays, fmtInt, fmtPct } from '../utils/format'
 
 interface ScoredLead {
   lead: string
@@ -47,103 +48,100 @@ const topLeads = computed<ScoredLead[]>(
   () => (leads.data.value?.top_open_leads ?? []) as ScoredLead[],
 )
 const bySource = computed<SourceRate[]>(() => (leads.data.value?.by_source ?? []) as SourceRate[])
+/** Same floor as the Marketing channel table: a rate on fewer closed leads than this is shown grey. */
+const MIN_CLOSED_LEADS = 50
+const lowSample = (closed: number) => closed < MIN_CLOSED_LEADS
 const strip = computed<StatItem[]>(() => [
-  { label: 'Closed Leads Learned From', value: training.value.closed_total ?? null, sublabel: training.value.months_back ? `created in last ${training.value.months_back} months` : undefined },
+  { label: 'Closed leads learned from', value: training.value.closed_total ?? null, sublabel: training.value.months_back ? `created in last ${training.value.months_back} months` : undefined },
   { label: 'Won', value: training.value.won ?? null },
   { label: 'Lost', value: training.value.lost ?? null },
-  { label: 'Open Leads Scored', value: training.value.open_scored ?? null, sublabel: 'highest-ranked only' },
-  { label: 'Overall Win Rate', percent: (leads.data.value?.conversion_rate as number | undefined) ?? null },
+  { label: 'Open leads scored', value: training.value.open_scored ?? null, sublabel: 'highest-ranked only' },
+  { label: 'Overall win rate', percent: (leads.data.value?.conversion_rate as number | undefined) ?? null },
 ])
 const asOf = computed(() => leads.data.value?.generated_at as string | undefined)
 const state = computed(() => leads.data.value?.status as string | undefined)
 
-const BAND_THEME: Record<ScoredLead['band'], 'green' | 'orange' | 'gray'> = {
-  High: 'green',
-  Medium: 'orange',
-  Low: 'gray',
-}
 </script>
 
 <template>
   <section>
-    <p v-if="leads.error.value" class="text-sm text-ink-red-4">{{ leads.error.value }}</p>
-    <p v-else-if="state && state !== 'success'" class="text-sm text-ink-gray-6">
+    <p v-if="leads.error.value" class="text-sm text-neg">{{ leads.error.value }}</p>
+    <p v-else-if="state && state !== 'success'" class="text-sm text-ink-gray-7">
       {{ (leads.data.value?.message as string) || 'Not trained yet.' }}
     </p>
 
     <template v-else-if="leads.hasData.value">
       <div class="space-y-5">
-        <TabBrief :brief="brief" :as-of="asOf" />
+        <InsightBanner :brief="brief" :as-of="asOf" />
         <StatStrip :items="strip" />
-        <TabActions class="mt-6" :actions="brief?.actions" />
+        <TabActions :actions="brief?.actions" />
       </div>
 
       <div class="grid grid-cols-1 xl:grid-cols-2 gap-6 mt-4">
         <div class="bg-surface-white border border-outline-gray-1 rounded-lg overflow-hidden">
-          <SectionHeader class="px-4 pt-4 pb-3" title="Highest-probability open leads" variant="caption" :level="3" />
-          <table class="w-full text-sm">
-            <thead class="border-y border-outline-gray-1 text-ink-gray-6">
-              <tr>
-                <th class="text-left font-medium px-4 py-2">Lead</th>
-                <th class="text-left font-medium px-4 py-2">Source</th>
-                <th class="text-right font-medium px-4 py-2">Win</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="lead in topLeads.slice(0, 12)"
-                :key="lead.lead"
-                class="border-b border-outline-gray-1 last:border-0"
-              >
-                <td class="px-4 py-2">
-                  <p class="text-ink-gray-9">{{ lead.lead_name }}</p>
-                  <p class="text-xs text-ink-gray-5">
-                    {{ lead.territory }} · {{ lead.age_days }}d old
-                  </p>
-                </td>
-                <td class="px-4 py-2 text-ink-gray-7">{{ lead.source || 'No source' }}</td>
-                <td class="px-4 py-2 text-right">
-                  <Badge :theme="BAND_THEME[lead.band]" variant="subtle">
-                    {{ lead.win_probability }}%
-                  </Badge>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+          <SectionHeader class="px-4 pt-4 pb-3" title="Highest-probability open leads, FC" variant="caption" :level="2" />
+          <List class="list-row-px-4 text-sm" :columns="['minmax(0,1fr)', 'minmax(0,8rem)', 'minmax(7rem,1fr)']">
+            <ListHeader class="[&>*]:text-ink-gray-7">
+              <ListHeaderCell>Lead</ListHeaderCell>
+              <ListHeaderCell>Source</ListHeaderCell>
+              <ListHeaderCell>Win probability, FC</ListHeaderCell>
+            </ListHeader>
+            <ListRows :items="topLeads.slice(0, 12)" row-key="lead">
+              <template #default="{ item: lead }">
+                <ListRow>
+                  <ListCell class="py-2">
+                    <div class="min-w-0">
+                      <p class="truncate text-ink-gray-9">{{ lead.lead_name }}</p>
+                      <p class="truncate text-xs text-ink-gray-7">
+                        {{ lead.territory }} · {{ fmtDays(lead.age_days) }} old
+                      </p>
+                    </div>
+                  </ListCell>
+                  <ListCell class="py-2 text-ink-gray-7">
+                    <span class="truncate">{{ lead.source || 'No source' }}</span>
+                  </ListCell>
+                  <ListCell class="tnum gap-2 py-2 font-medium text-ink-gray-9">
+                    <span class="relative h-3 min-w-0 flex-1 bg-surface-gray-1"><span class="absolute inset-y-0 left-0 bg-accent" :style="{ width: `${Math.max(0, Math.min(100, lead.win_probability))}%` }" /></span>
+                    <span class="w-10 shrink-0 text-right">{{ fmtPct(lead.win_probability, 0) }}</span>
+                  </ListCell>
+                </ListRow>
+              </template>
+            </ListRows>
+          </List>
         </div>
 
         <div class="bg-surface-white border border-outline-gray-1 rounded-lg overflow-hidden">
-          <SectionHeader class="px-4 pt-4 pb-3" title="Historical win rate by source" variant="caption" :level="3" />
-          <table class="w-full text-sm">
-            <thead class="border-y border-outline-gray-1 text-ink-gray-6">
-              <tr>
-                <th class="text-left font-medium px-4 py-2">Source</th>
-                <th class="text-right font-medium px-4 py-2">Closed</th>
-                <th class="text-right font-medium px-4 py-2">Won</th>
-                <th class="text-right font-medium px-4 py-2">Rate</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="row in bySource"
-                :key="row.source"
-                class="border-b border-outline-gray-1 last:border-0"
-              >
-                <td class="px-4 py-2 text-ink-gray-9">{{ row.source || 'No source' }}</td>
-                <td class="px-4 py-2 text-right text-ink-gray-7 tabular-nums">
-                  {{ formatCount(row.closed) }}
-                </td>
-                <td class="px-4 py-2 text-right text-ink-gray-7 tabular-nums">
-                  {{ formatCount(row.won) }}
-                </td>
-                <td class="px-4 py-2 text-right font-medium text-ink-gray-9 tabular-nums">
-                  {{ row.win_rate }}%
-                </td>
-              </tr>
-            </tbody>
-          </table>
+          <SectionHeader class="px-4 pt-4 pb-3" title="Historical win rate by source, AC, % of closed leads" variant="caption" :level="2" />
+          <List class="list-row-px-4 text-sm" :columns="['minmax(0,1fr)', '4rem', '4rem', 'minmax(8rem,1.4fr)']">
+            <ListHeader class="[&>*]:text-ink-gray-7">
+              <ListHeaderCell>Source</ListHeaderCell>
+              <ListHeaderCell class="justify-end">Closed (n)</ListHeaderCell>
+              <ListHeaderCell class="justify-end">Won</ListHeaderCell>
+              <ListHeaderCell>Win rate</ListHeaderCell>
+            </ListHeader>
+            <ListRows :items="bySource" row-key="source">
+              <template #default="{ item: row }">
+                <ListRow>
+                  <ListCell class="py-2 text-ink-gray-9">
+                    <span class="truncate">{{ row.source || 'No source' }}</span>
+                  </ListCell>
+                  <ListCell class="tnum justify-end py-2 text-ink-gray-7">
+                    {{ fmtInt(row.closed) }}
+                  </ListCell>
+                  <ListCell class="tnum justify-end py-2 text-ink-gray-7">
+                    {{ fmtInt(row.won) }}
+                  </ListCell>
+                  <ListCell class="tnum gap-2 py-2 font-medium" :class="lowSample(row.closed) ? 'text-ink-gray-5' : 'text-ink-gray-9'" :title="lowSample(row.closed) ? `n = ${row.closed}, below ${MIN_CLOSED_LEADS} closed leads: indicative` : undefined">
+                    <span class="relative h-3 min-w-0 flex-1 bg-surface-gray-1"><span class="absolute inset-y-0 left-0" :class="lowSample(row.closed) ? 'bg-surface-gray-3' : 'bg-accent'" :style="{ width: `${Math.max(0, Math.min(100, row.win_rate))}%` }" /></span>
+                    <span class="w-12 shrink-0 text-right">{{ fmtPct(row.win_rate, 1) }}</span>
+                  </ListCell>
+                </ListRow>
+              </template>
+            </ListRows>
+          </List>
         </div>
       </div>
+      <p class="mt-4 text-xs text-ink-gray-7">Source: ERPNext Lead (status and source). Win probability (FC) is a model score for open leads; win rate (AC) is won over closed leads. Rates on fewer than {{ MIN_CLOSED_LEADS }} closed leads (n) are grey and indicative.</p>
     </template>
   </section>
 </template>

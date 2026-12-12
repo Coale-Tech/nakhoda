@@ -25,6 +25,12 @@ def _departments(p: dict):
     return un, solo, sum(1 for d in dm if d != UNASSIGNED)
 
 
+def _small(p: dict) -> str:
+    """` (n = 12, indicative)` below the headcount floor: a rate on so small a base is not a trend."""
+    hc = p.get("headcount_metrics") or {}
+    return f" (n = {hc.get('total_employees')}, indicative)" if hc.get("small_sample") else ""
+
+
 def _attrition(p: dict):
     am, risk = p.get("attrition_metrics") or {}, p.get("attrition_risk") or {}
     eng = p.get("engagement_indicators") or {}
@@ -32,7 +38,8 @@ def _attrition(p: dict):
     if rate is None or exits is None:
         return None
     invol, vol = am.get("involuntary_exits"), am.get("voluntary_exits")
-    text = f"Attrition is {_pct(rate)} TTM: {plural(exits, 'exit')}"
+    period_label = am.get("period_label") or p.get("period") or "selected period"
+    text = f"Attrition is {_pct(rate)}{_small(p)} {period_label}: {plural(exits, 'exit')}"
     if invol is not None and vol is not None and invol + vol:
         text += f", {invol} involuntary and {vol} voluntary"
     elif exits:
@@ -40,7 +47,7 @@ def _attrition(p: dict):
     text += "."
     details, actions = [], []
     if risk.get("predicted_attrition_rate") is not None:
-        details.append(detail("Predicted attrition", f"{_pct(risk['predicted_attrition_rate'])}, risk score {risk.get('risk_score')}/100."))
+        details.append(detail("Attrition rate, FC", f"FC {_pct(risk['predicted_attrition_rate'])} against AC {_pct(rate)}; risk score {risk.get('risk_score')} of 100, a heuristic, not a fitted model."))
     if risk.get("risk_factors"):
         details.append(detail("Risk factors", "; ".join(risk["risk_factors"]) + "."))
     if eng.get("engagement_score") is not None:
@@ -51,7 +58,7 @@ def _attrition(p: dict):
         details.append(detail("Engagement", line + "."))
     att = p.get("attendance_metrics") or {}
     if att.get("attendance_rate_pct") is not None:
-        details.append(detail("Attendance", f"{att['attendance_rate_pct']:g}% attendance, {plural(att.get('late_arrivals') or 0, 'late arrival')} ({att.get('late_arrival_rate_pct')}%)."))
+        details.append(detail("Attendance", f"{att['attendance_rate_pct']:g}% attendance{_small(p)}, {plural(att.get('late_arrivals') or 0, 'late arrival')} ({att.get('late_arrival_rate_pct')}%)."))
     if exits and invol == exits:
         actions.append(action("Review the reasons for involuntary exits", f"All {plural(exits, 'exit')} in the period were involuntary."))
     return brief(_sev(risk.get("risk_level") or am.get("attrition_risk_level")), text, details, actions)
@@ -106,7 +113,11 @@ def _payroll(p: dict):
         details.append(detail("Cost per employee", f"{money(pm['cost_per_employee'], cur)}; deduction rate {pm.get('deduction_rate_pct')}%."))
     comp = p.get("compensation_analysis") or {}
     if comp.get("pay_equity_status") not in (None, "no_data"):
-        details.append(detail("Pay spread", f"Median salary {money(comp.get('median_salary'), cur)}; highest paying department {comp.get('highest_paying_dept')}, lowest {comp.get('lowest_paying_dept')}."))
+        details.append(detail("Pay spread", f"Median salary {money(comp.get('median_salary'), cur)}; highest paying department {_dept(comp.get('highest_paying_dept') or '-')}, lowest {_dept(comp.get('lowest_paying_dept') or '-')}."))
+    py = p.get("payroll_metrics_prior") or {}
+    if py and py.get("payroll_efficiency") != "no_data" and py.get("total_payroll_cost"):
+        change = (pm.get("total_payroll_cost") or 0) / py["total_payroll_cost"] * 100 - 100
+        details.append(detail("Against PY", f"PY {money(py['total_payroll_cost'], cur)} for the same dates a year earlier; AC is {change:+.1f}%."))
     return brief("low", text, details)
 
 
@@ -119,16 +130,17 @@ def _planning(p: dict):
     rate, exits, total = am.get("attrition_rate_pct"), am.get("total_exits"), hc.get("total_employees")
     proj = hf.get("projected_exits_next_quarter")
     if rate is not None and exits is not None and total:
-        text = f"Attrition is {_pct(rate)} on {plural(total, 'employee')}: {exits} exits a year."
+        period_label = am.get("period_label") or p.get("period") or "selected period"
+        text = f"Attrition is {_pct(rate)}{_small(p)} on {plural(total, 'employee')}: {exits} exits in {period_label}."
         if risk.get("predicted_attrition_rate") is not None:
-            text += f" The model predicts {_pct(risk['predicted_attrition_rate'])}."
-        text += f" Hiring need next quarter is {need}."
+            text += f" FC attrition rate is {_pct(risk['predicted_attrition_rate'])}."
+        text += f" FC hiring need next quarter is {need}."
     else:
-        text = f"Hiring need next quarter is {need} against {plural(proj or 0, 'projected exit')}."
+        text = f"FC hiring need next quarter is {need} against {plural(proj or 0, 'projected exit')}."
 
     details, actions = [], []
     if proj is not None and exits is not None:
-        details.append(detail("Next quarter", f"The model projects {plural(proj, 'exit')}; the last twelve months averaged {exits / 4:g} a quarter."))
+        details.append(detail("Next quarter", f"FC {plural(proj, 'exit')}; AC {plural(exits, 'exit')} in the selected period."))
     if hf.get("growth_based_hiring") is not None:
         details.append(detail("Hiring need", f"{hf.get('growth_based_hiring')} for growth, {need} in total; urgency {hf.get('hiring_urgency')}."))
     nodata = (p.get("payroll_metrics") or {}).get("payroll_efficiency") == "no_data"
@@ -144,6 +156,31 @@ def _planning(p: dict):
     return brief(_sev(risk.get("risk_level")), text, details, actions)
 
 
+_PERIOD_WORDS = {"TTM": "the last 12 months", "YTD": "the year to date", "QTD": "the quarter to date", "MTD": "the month to date"}
+
+
+def _overview(p: dict):
+    """Headcount direction, plus the small-sample caveat every rate on the page needs.
+
+    The figures (opening, closing, hires, exits) live in the KPI strip and the chart, not here.
+    """
+    hc = p.get("headcount_metrics") or {}
+    opening, closing = hc.get("opening_headcount"), hc.get("closing_headcount")
+    if opening is None or closing is None or not (opening or closing):
+        return None
+    words = _PERIOD_WORDS.get(p.get("period"), "the selected period")
+    net = closing - opening
+    text = f"Headcount {'fell' if net < 0 else 'grew' if net > 0 else 'held steady'} over {words}."
+    details = []
+    if hc.get("small_sample"):
+        details.append(detail(
+            "Small sample",
+            f"{plural(hc.get('total_employees') or closing, 'employee')}, so one person moves attrition by "
+            f"{200 / (opening + closing):.1f} points. Treat rates as indicative.",
+        ))
+    return brief("medium" if net < 0 else "low", text, details)
+
+
 def briefs(p: dict) -> dict:
-    out = {"attrition": _attrition(p), "department": _department(p), "payroll": _payroll(p), "planning": _planning(p)}
+    out = {"overview": _overview(p), "attrition": _attrition(p), "department": _department(p), "payroll": _payroll(p), "planning": _planning(p)}
     return {k: v for k, v in out.items() if v}

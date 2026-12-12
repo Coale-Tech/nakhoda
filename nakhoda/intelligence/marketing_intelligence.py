@@ -813,7 +813,7 @@ class MarketingIntelligence:
                     else "needs_improvement"
                 ),
                 "top_leads": sorted(
-                    quality_scores, key=lambda x: x["score"], reverse=True
+                    quality_scores, key=lambda x: (-x["score"], x["lead"])
                 )[:10],
             }
         except Exception as e:
@@ -984,7 +984,7 @@ class MarketingIntelligence:
                     leads=lead.count(),
                     qualified_leads=qualified_flag.sum(),
                 )
-                .order_by(ibis.desc("leads"))
+                .order_by([ibis.desc("leads"), "source_label"])
                 .execute()
             )
 
@@ -1027,17 +1027,14 @@ class MarketingIntelligence:
             sorted_channels = dict(
                 sorted(
                     channel_performance.items(),
-                    key=lambda x: (x[1]["conversion_rate"], x[1]["leads"]),
-                    reverse=True,
+                    key=lambda x: (-x[1]["conversion_rate"], -x[1]["leads"], x[0]),
                 )
             )
 
             total_channels = len(sorted_channels)
             return {
                 "channel_performance": sorted_channels,
-                "top_performing_channel": (
-                    next(iter(sorted_channels), None) if sorted_channels else "None"
-                ),
+                "top_performing_channel": next(iter(sorted_channels), None),
                 "total_channels": total_channels,
                 "channel_diversity": (
                     "high"
@@ -1252,7 +1249,7 @@ class MarketingIntelligence:
                     }
                 )
 
-            scored_leads.sort(key=lambda x: x["score"], reverse=True)
+            scored_leads.sort(key=lambda x: (-x["score"], x["lead"]))
             grade_distribution = {"Hot": 0, "Warm": 0, "Cold": 0, "Ice": 0}
             for lead_row in scored_leads:
                 grade_distribution[lead_row["grade"]] += 1

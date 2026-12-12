@@ -27,7 +27,7 @@ describe('TabBrief', () => {
     const w = mount(TabBrief, {
       props: { brief: { severity: 'none', headline: 'x' }, asOf: '2026-10-14' },
     })
-    expect(w.text()).toContain('As of 14 Oct 2026')
+    expect(w.text()).toContain('As of 2026-10-14')
   })
 
   it('renders server detail lines verbatim under the headline', () => {
@@ -43,7 +43,7 @@ describe('TabBrief', () => {
     const w = mount(TabBrief, {
       props: { brief: { severity: 'none', headline: 'x' }, asOf: '2026-10-25T07:37:20.270939' },
     })
-    expect(w.text()).toContain('25 Oct 2026, 07:37')
+    expect(w.text()).toContain('2026-10-25 07:37')
     expect(w.text()).not.toContain('T07:37')
   })
 })

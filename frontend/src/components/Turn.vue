@@ -9,6 +9,7 @@ import Metric from "./Metric.vue";
 import PermissionNotice from "./PermissionNotice.vue";
 import Receipt from "./Receipt.vue";
 import Trace from "./Trace.vue";
+import { prefersHorizontal } from "../intelligence/utils/chartConfig";
 
 /**
  * One question + answer. `turn` is either a live result from
@@ -43,7 +44,10 @@ defineProps({
 			<p v-if="turn.answer.text" class="text-p-base mt-3 whitespace-pre-wrap text-ink-gray-8">{{ turn.answer.text }}</p>
 
 			<template v-if="turn.answer.chart">
-				<Chart :series="turn.answer.chart.series" />
+				<Chart
+					:series="turn.answer.chart.series"
+					:horizontal="prefersHorizontal(turn.answer.chart.series.map((s) => s.label))"
+				/>
 				<p class="text-p-xs mt-1.5 text-ink-gray-6">{{ turn.answer.chart.unit }}</p>
 			</template>
 

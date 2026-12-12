@@ -40,7 +40,7 @@
  */
 
 /** frappe-ui Badge themes available in 0.1.142. */
-export type BadgeTheme = 'gray' | 'blue' | 'green' | 'orange' | 'red'
+export type BadgeTheme = 'gray' | 'blue' | 'green' | 'amber' | 'red'
 /** frappe-ui Badge variants available in 0.1.142. */
 export type BadgeVariant = 'solid' | 'subtle' | 'outline'
 
@@ -86,7 +86,7 @@ export function severityBadge(severity: Severity | string | null | undefined): B
       return { theme: 'red', variant: 'subtle', label: 'High', class: 'text-neg bg-surface-red-1' }
     case 'medium':
       return {
-        theme: 'orange',
+        theme: 'amber',
         variant: 'subtle',
         label: 'Medium',
         class: 'text-warn bg-surface-amber-1',
@@ -361,10 +361,9 @@ export function deltaInk(
 /**
  * Ink class for a trend sparkline.
  *
- * Like `deltaInk` but routes the "good" direction through the app's primary
- * accent so the tiny graph feels part of the dashboard's identity, while the
- * "bad" direction still uses the status red. Neutral / flat lines recede with
- * the muted fill so they do not compete for attention.
+ * One colour code with `deltaInk` (IBCS UN 5.1): desirable is the status green,
+ * undesirable the status red, so a card never shows a green delta over a petrol
+ * line. Only a flat or unknown trend differs, in the muted fill, so it recedes.
  */
 export function sparklineInk(
   value: number | null | undefined,
@@ -375,7 +374,7 @@ export function sparklineInk(
   }
   const { higherIsBetter = true } = opts
   const good = higherIsBetter ? value > 0 : value < 0
-  return good ? 'text-accent' : 'text-neg'
+  return good ? 'text-pos' : 'text-neg'
 }
 
 /** Direction glyph so a delta is readable without colour. */

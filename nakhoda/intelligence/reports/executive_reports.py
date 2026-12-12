@@ -21,6 +21,28 @@ from nakhoda.intelligence.permissions import permitted_company
 logger = logging.getLogger(__name__)
 
 
+_METRIC_PERIOD = {"daily": "month to date", "weekly": "quarter to date", "monthly": "year to date"}
+
+
+def key_metrics_meta(report_type: str, currency: str) -> Dict[str, Dict[str, str]]:
+    """Label and format of each `key_metrics` entry, so pages do not guess units or periods.
+
+    Revenue and cash flow cover the report's executive window (daily MTD, weekly QTD, monthly YTD);
+    the other figures are current values.
+    """
+    kind = next((k for k in _METRIC_PERIOD if str(report_type).lower().startswith(k)), "daily")
+    window = _METRIC_PERIOD[kind]
+    return {
+        "business_health_score": {"label": "Business health score (0-100)", "format": "score"},
+        "revenue": {"label": f"Revenue, {window}, {currency}", "format": "money"},
+        "cash_flow": {"label": f"Net cash flow, {window}, {currency}", "format": "money"},
+        "oee_score": {"label": "Overall equipment effectiveness, %", "format": "percent"},
+        "lead_count": {"label": "Leads", "format": "count"},
+        "employee_count": {"label": "Employees", "format": "count"},
+        "critical_alerts": {"label": "Critical alerts", "format": "count"},
+    }
+
+
 class ExecutiveReports:
     """
     Executive Reports system for automated generation and delivery
@@ -57,6 +79,12 @@ class ExecutiveReports:
         from nakhoda.intelligence.hr_intelligence import _period_start_date
         return f"custom:{_period_start_date('YTD')}:{self.today}"
     
+    def _window(self, period: str) -> str:
+        """ISO start..end of an MTD/QTD/YTD figure window; the data is cumulative to today, not the last 7 days."""
+        from nakhoda.intelligence.hr_intelligence import _period_start_date
+
+        return f"{_period_start_date(period)}..{self.today}"
+
     def generate_daily_executive_report(self) -> Dict[str, Any]:
         """Generate daily executive summary report"""
         try:
@@ -68,11 +96,13 @@ class ExecutiveReports:
                 "report_type": "Daily Executive Summary",
                 "generated_at": now_datetime(),
                 "report_date": self.today,
-                "period_covered": "Yesterday & Today",
+                "period_covered": f"Month to date, {self._window('MTD')}",
                 
                 "executive_summary": self._generate_daily_executive_summary(report_data),
                 
-                "key_metrics": self._extract_daily_key_metrics(report_data),
+                "key_metrics": (key_metrics := self._extract_daily_key_metrics(report_data)),
+                "key_metrics_target": self._key_metrics_target(key_metrics, report_data, "MTD"),
+                "key_metrics_py": self._key_metrics_py(key_metrics, report_data, "MTD"),
                 
                 "alerts": self._identify_daily_alerts(report_data),
                 
@@ -114,9 +144,13 @@ class ExecutiveReports:
                 "report_type": "Weekly Executive Summary",
                 "generated_at": now_datetime(),
                 "report_date": week_end,
-                "period_covered": f"{week_start.strftime('%B %d')} - {week_end.strftime('%B %d, %Y')}",
+                "period_covered": f"Quarter to date, {self._window('QTD')}",
                 
                 "executive_summary": self._generate_weekly_executive_summary(report_data),
+
+                "key_metrics": (key_metrics := self._extract_daily_key_metrics(report_data)),
+                "key_metrics_target": self._key_metrics_target(key_metrics, report_data, "QTD"),
+                "key_metrics_py": self._key_metrics_py(key_metrics, report_data, "QTD"),
                 
                 "weekly_performance": self._analyze_weekly_performance(report_data),
                 
@@ -162,7 +196,7 @@ class ExecutiveReports:
                 "report_type": "Monthly Executive Summary",
                 "generated_at": now_datetime(),
                 "report_date": month_end,
-                "period_covered": f"{month_start.strftime('%B %Y')}",
+                "period_covered": f"Year to date, {self._window('YTD')}",
                 
                 "executive_summary": self._generate_monthly_executive_summary(report_data),
                 
@@ -181,6 +215,10 @@ class ExecutiveReports:
                 "forward_outlook": self._generate_forward_outlook(report_data),
                 
                 "board_summary": self._generate_board_summary(report_data),
+
+                "key_metrics": (key_metrics := self._extract_daily_key_metrics(report_data)),
+                "key_metrics_target": self._key_metrics_target(key_metrics, report_data, "YTD"),
+                "key_metrics_py": self._key_metrics_py(key_metrics, report_data, "YTD"),
                 
                 "detailed_data": report_data
             }
@@ -329,22 +367,19 @@ class ExecutiveReports:
             
             exec_data = report_data.get("executive", {})
             business_health = exec_data.get("business_health_score", {})
-            if business_health:
-                score = business_health.get("overall_score", 0)
+            if business_health and business_health.get("overall_score") is not None:
+                score = business_health["overall_score"]
                 summary_points.append(f"Business health score: {score}/100")
             
-            sales_data = report_data.get("sales", {})
-            sales_metrics = sales_data.get("summary", {}) or sales_data.get("revenue_metrics", {})
-            if sales_metrics:
-                revenue = sales_metrics.get("total_revenue", 0)
-                summary_points.append(f"MTD revenue: {self.currency} {revenue:,.0f}")
-            
-            fin_data = report_data.get("financial", {})
-            if fin_data:
-                cash_flow = fin_data.get("cash_flow", {})
-                if cash_flow:
-                    net_flow = -(cash_flow.get("net_burn_rate") or 0)
-                    summary_points.append(f"Net cash flow: {self.currency} {net_flow:,.0f}")
+            sales_data = report_data.get("sales") or {}
+            sales_metrics = sales_data.get("summary") or sales_data.get("revenue_metrics") or {}
+            revenue = sales_metrics.get("total_revenue")
+            if revenue is not None:
+                summary_points.append(f"Revenue, month to date: {self.currency} {revenue:,.0f}")
+
+            burn = ((report_data.get("financial") or {}).get("cash_flow") or {}).get("net_burn_rate")
+            if burn is not None:
+                summary_points.append(f"Net cash flow: {self.currency} {-burn:,.0f}")
             
             mfg_data = report_data.get("manufacturing", {})
             oee_data = mfg_data.get("oee_analysis", {})
@@ -370,22 +405,18 @@ class ExecutiveReports:
 
             exec_data = report_data.get("executive", {})
             business_health = exec_data.get("business_health_score", {})
-            if business_health:
-                score = business_health.get("overall_score", 0)
+            if business_health and business_health.get("overall_score") is not None:
+                score = business_health["overall_score"]
                 summary_points.append(f"Business health score: {score}/100")
 
-            sales_data = report_data.get("sales", {})
-            sales_summary = sales_data.get("summary", {})
-            if sales_summary:
-                revenue = sales_summary.get("total_revenue", 0)
-                summary_points.append(f"Period revenue: {self.currency} {revenue:,.0f}")
+            sales_summary = (report_data.get("sales") or {}).get("summary") or {}
+            revenue = sales_summary.get("total_revenue")
+            if revenue is not None:
+                summary_points.append(f"Revenue, quarter to date: {self.currency} {revenue:,.0f}")
 
-            fin_data = report_data.get("financial", {})
-            if fin_data:
-                cash_flow = fin_data.get("cash_flow", {})
-                if cash_flow:
-                    net_flow = -(cash_flow.get("net_burn_rate") or 0)
-                    summary_points.append(f"Net cash flow: {self.currency} {net_flow:,.0f}")
+            burn = ((report_data.get("financial") or {}).get("cash_flow") or {}).get("net_burn_rate")
+            if burn is not None:
+                summary_points.append(f"Net cash flow: {self.currency} {-burn:,.0f}")
 
             mfg_data = report_data.get("manufacturing", {})
             oee_data = mfg_data.get("oee_analysis", {})
@@ -411,22 +442,18 @@ class ExecutiveReports:
 
             exec_data = report_data.get("executive", {})
             business_health = exec_data.get("business_health_score", {})
-            if business_health:
-                score = business_health.get("overall_score", 0)
+            if business_health and business_health.get("overall_score") is not None:
+                score = business_health["overall_score"]
                 summary_points.append(f"Business health score: {score}/100")
 
-            sales_data = report_data.get("sales", {})
-            sales_summary = sales_data.get("summary", {})
-            if sales_summary:
-                revenue = sales_summary.get("total_revenue", 0)
-                summary_points.append(f"YTD revenue: {self.currency} {revenue:,.0f}")
+            sales_summary = (report_data.get("sales") or {}).get("summary") or {}
+            revenue = sales_summary.get("total_revenue")
+            if revenue is not None:
+                summary_points.append(f"Revenue, year to date: {self.currency} {revenue:,.0f}")
 
-            fin_data = report_data.get("financial", {})
-            if fin_data:
-                cash_flow = fin_data.get("cash_flow", {})
-                if cash_flow:
-                    net_flow = -(cash_flow.get("net_burn_rate") or 0)
-                    summary_points.append(f"Net cash flow: {self.currency} {net_flow:,.0f}")
+            burn = ((report_data.get("financial") or {}).get("cash_flow") or {}).get("net_burn_rate")
+            if burn is not None:
+                summary_points.append(f"Net cash flow: {self.currency} {-burn:,.0f}")
 
             mfg_data = report_data.get("manufacturing", {})
             oee_data = mfg_data.get("oee_analysis", {})
@@ -446,66 +473,104 @@ class ExecutiveReports:
             return "Monthly executive summary providing comprehensive business performance analysis and strategic recommendations."
     
     def _extract_daily_key_metrics(self, report_data: Dict[str, Any]) -> Dict[str, Any]:
-        """Extract key daily metrics across all departments"""
+        """Key metrics across departments. A figure the sources did not return stays None (printed as missing), never 0."""
         try:
-            key_metrics = {
-                "business_health_score": 0,
-                "revenue": 0,
-                "cash_flow": 0,
+            key_metrics: Dict[str, Any] = {
+                "business_health_score": None,
+                "revenue": None,
+                "cash_flow": None,
                 "oee_score": None,
-                "lead_count": 0,
-                "employee_count": 0,
-                "critical_alerts": 0
+                "lead_count": None,
+                "employee_count": None,
+                "critical_alerts": None,
             }
-            
-            exec_data = report_data.get("executive", {})
-            if exec_data:
-                health_score = exec_data.get("business_health_score", {})
-                key_metrics["business_health_score"] = health_score.get("overall_score", 0)
-            
-            sales_data = report_data.get("sales", {})
-            if sales_data:
-                sales_metrics = sales_data.get("summary", {})
-                key_metrics["revenue"] = sales_metrics.get("total_revenue", 0)
-            
-            fin_data = report_data.get("financial", {})
-            if fin_data:
-                cash_flow = fin_data.get("cash_flow", {})
-                key_metrics["cash_flow"] = -(cash_flow.get("net_burn_rate") or 0)
-            
-            mfg_data = report_data.get("manufacturing", {})
-            if mfg_data:
-                oee_data = mfg_data.get("oee_analysis", {})
-                key_metrics["oee_score"] = oee_data.get("oee_score_pct")
-            
-            mkt_data = report_data.get("marketing", {})
-            if mkt_data:
-                lead_metrics = mkt_data.get("lead_metrics", {})
-                key_metrics["lead_count"] = lead_metrics.get("total_leads", 0)
-            
-            hr_data = report_data.get("hr", {})
-            if hr_data:
-                headcount = hr_data.get("headcount_metrics", {})
-                key_metrics["employee_count"] = headcount.get("total_employees", 0)
-            
-            if key_metrics["oee_score"] is None:
-                del key_metrics["oee_score"]
+
+            exec_data = report_data.get("executive") or {}
+            key_metrics["business_health_score"] = (exec_data.get("business_health_score") or {}).get("overall_score")
+            if "alerts" in exec_data:
+                key_metrics["critical_alerts"] = sum(
+                    1 for a in exec_data.get("alerts") or [] if a.get("severity") == "critical"
+                )
+
+            sales_metrics = (report_data.get("sales") or {}).get("summary") or {}
+            key_metrics["revenue"] = sales_metrics.get("total_revenue")
+
+            burn = ((report_data.get("financial") or {}).get("cash_flow") or {}).get("net_burn_rate")
+            if burn is not None:
+                key_metrics["cash_flow"] = -burn
+
+            oee_data = (report_data.get("manufacturing") or {}).get("oee_analysis") or {}
+            key_metrics["oee_score"] = oee_data.get("oee_score_pct")
+
+            lead_metrics = (report_data.get("marketing") or {}).get("lead_metrics") or {}
+            key_metrics["lead_count"] = lead_metrics.get("total_leads")
+
+            headcount = (report_data.get("hr") or {}).get("headcount_metrics") or {}
+            key_metrics["employee_count"] = headcount.get("total_employees")
+
             return key_metrics
-            
+
         except Exception as e:
             logger.error(f"Error extracting daily key metrics: {e}")
             return {}
     
+    def _key_metrics_target(self, key_metrics: Dict[str, Any], report_data: Dict[str, Any], period: str) -> Dict[str, Any]:
+        """Per key metric, the target the app already holds; None where it holds none.
+
+        Health score: the dashboard's green threshold. OEE: the Executive KPI target. Revenue: the
+        submitted Income Budgets over the report window."""
+        from nakhoda.intelligence.executive_intelligence import HEALTH_SCORE_TARGET, revenue_plan_for_window
+        from nakhoda.intelligence.hr_intelligence import _period_start_date
+
+        targets: Dict[str, Any] = dict.fromkeys(key_metrics)
+        exec_data = report_data.get("executive") or {}
+        if key_metrics.get("business_health_score") is not None:
+            targets["business_health_score"] = HEALTH_SCORE_TARGET
+        oee = ((exec_data.get("kpis") or {}).get("manufacturing") or {}).get("oee") or {}
+        if key_metrics.get("oee_score") is not None:
+            targets["oee_score"] = oee.get("target")
+        try:
+            targets["revenue"] = revenue_plan_for_window(_period_start_date(period), date.today())
+        except Exception as e:
+            logger.warning(f"Could not load revenue plan: {e}")
+        return targets
+
+    def _key_metrics_py(self, key_metrics: Dict[str, Any], report_data: Dict[str, Any], period: str) -> Dict[str, Any]:
+        """Per key metric, the same figure over the same days one year earlier; None when it cannot be recomputed.
+
+        Revenue and leads are recounted on the shifted window, employees come from the HR payload's own
+        prior-year headcount point. Health score, cash flow, OEE and alerts are point-in-time and have no history."""
+        from frappe.utils import add_days, add_years
+        from nakhoda.intelligence.executive_intelligence import revenue_for_window
+        from nakhoda.intelligence.hr_intelligence import _period_start_date
+        from nakhoda.intelligence.ibis_source import company_filter, t
+
+        prior: Dict[str, Any] = dict.fromkeys(key_metrics)
+        start, end = add_years(_period_start_date(period), -1), add_years(date.today(), -1)
+        try:
+            prior["revenue"] = revenue_for_window(start, end)
+        except Exception as e:
+            logger.warning(f"Could not load prior-year revenue: {e}")
+        try:
+            lead = company_filter(t("Lead"), permitted_company({}) or default_company())
+            lead = lead.filter(lead["creation"] >= str(start), lead["creation"] < str(add_days(end, 1)))
+            prior["lead_count"] = int(lead.aggregate(n=lead.count()).execute()["n"][0]) or None
+        except Exception as e:
+            logger.warning(f"Could not load prior-year leads: {e}")
+        points = ((report_data.get("hr") or {}).get("headcount_metrics") or {}).get("headcount_trend_prior") or []
+        prior["employee_count"] = (points[-1].get("headcount") or None) if points else None
+        return prior
+
     def _identify_daily_alerts(self, report_data: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Identify alerts and exceptions that need attention"""
         try:
             alerts = []
             
             exec_data = report_data.get("executive", {})
-            health_score = exec_data.get("business_health_score", {})
+            health_score = exec_data.get("business_health_score") or {}
             if health_score:
-                overall_score = health_score.get("overall_score", 0)
-                if overall_score < 70:
+                overall_score = health_score.get("overall_score")
+                if overall_score is not None and overall_score < 70:
                     alerts.append({
                         "priority": "high",
                         "type": "Business Health",
@@ -585,10 +650,10 @@ class ExecutiveReports:
             highlights = []
             
             exec_data = report_data.get("executive", {})
-            health_score = exec_data.get("business_health_score", {})
+            health_score = exec_data.get("business_health_score") or {}
             if health_score:
-                score = health_score.get("overall_score", 0)
-                if score >= 80:
+                score = health_score.get("overall_score")
+                if score is not None and score >= 80:
                     highlights.append(f"Strong business health score: {score}/100")
             
             sales_data = report_data.get("sales", {})
@@ -814,8 +879,8 @@ class ExecutiveReports:
         """Review progress against weekly goals. Goal tracking is not configured in this system, so report real metrics honestly."""
         try:
             exec_data = report_data.get("executive", {})
-            health = exec_data.get("business_health_score", {})
-            score = health.get("overall_score", 0)
+            health = exec_data.get("business_health_score") or {}
+            score = health.get("overall_score")
 
             sales = report_data.get("sales", {})
             sales_summary = sales.get("summary", {}) or sales.get("revenue_metrics", {})
@@ -841,7 +906,9 @@ class ExecutiveReports:
             logger.error(f"Error reviewing weekly goals: {e}")
             return {"goals_on_track": None, "goals_behind": None, "goals_exceeded": None, "overall_progress": "Not configured", "note": "Goal tracking not available"}
 
-    def _health_category(self, score: float) -> str:
+    def _health_category(self, score: Optional[float]) -> str:
+        if score is None:
+            return "no_data"
         if score >= 75:
             return "strong"
         if score >= 50:
@@ -852,8 +919,8 @@ class ExecutiveReports:
         """Assess monthly business health from real report data."""
         try:
             exec_data = report_data.get("executive", {})
-            health = exec_data.get("business_health_score", {})
-            score = health.get("overall_score", 0) or 0
+            health = exec_data.get("business_health_score") or {}
+            score = health.get("overall_score")
 
             fin = report_data.get("financial", {})
             fin_overview = fin.get("overview", {})
@@ -962,8 +1029,8 @@ class ExecutiveReports:
         """Review strategic initiatives progress. Initiative tracking is not configured; report honestly."""
         try:
             exec_data = report_data.get("executive", {})
-            health = exec_data.get("business_health_score", {})
-            score = health.get("overall_score", 0) or 0
+            health = exec_data.get("business_health_score") or {}
+            score = health.get("overall_score")
 
             sales = report_data.get("sales", {})
             sales_summary = sales.get("summary", {}) or sales.get("revenue_metrics", {})
@@ -1127,8 +1194,8 @@ class ExecutiveReports:
         """Generate board-ready summary from real achievements and challenges."""
         try:
             exec_data = report_data.get("executive", {})
-            health = exec_data.get("business_health_score", {})
-            score = health.get("overall_score", 0) or 0
+            health = exec_data.get("business_health_score") or {}
+            score = health.get("overall_score")
 
             fin = report_data.get("financial", {})
             fin_overview = fin.get("overview", {})
@@ -1150,7 +1217,7 @@ class ExecutiveReports:
             challenges = []
             recommendations = []
 
-            if score >= 75:
+            if score is not None and score >= 75:
                 achievements.append(f"Strong business health score: {score}/100")
             if ytd_profit > 0:
                 achievements.append(f"YTD profit: {self.currency} {ytd_profit:,.0f}")
@@ -1163,7 +1230,7 @@ class ExecutiveReports:
             if net_burn >= 0:
                 achievements.append("Positive net cash flow")
 
-            if score and score < 50:
+            if score is not None and score < 50:
                 challenges.append(f"Business health score low: {score}/100")
             if net_burn < 0:
                 challenges.append(f"Negative cash flow: {self.currency} {net_burn:,.0f}")
@@ -1185,7 +1252,7 @@ class ExecutiveReports:
                 recommendations.append("Continue monitoring key performance indicators")
                 recommendations.append("Review quarterly targets against actuals")
 
-            executive_summary = f"Business health {score}/100"
+            executive_summary = f"Business health {score}/100" if score is not None else frappe._("Business health not available")
             if revenue:
                 executive_summary += f" | Revenue: {self.currency} {revenue:,.0f}"
             if ytd_profit:
@@ -1270,7 +1337,9 @@ class ExecutiveReports:
                 <h2>Key Metrics</h2>
                 {% for metric, value in key_metrics.items() %}
                     <div class="metric">
-                        <strong>{{ metric.replace('_', ' ').title() }}:</strong> {{ value }}
+                        <strong>{{ metric.replace('_', ' ').title() }}:</strong> {{ value if value is not none else '-' }}
+                        {% if (key_metrics_target or {}).get(metric) is not none %}<br>Target: {{ key_metrics_target[metric] }}{% endif %}
+                        {% if (key_metrics_py or {}).get(metric) is not none %}<br>Prior year: {{ key_metrics_py[metric] }}{% endif %}
                     </div>
                 {% endfor %}
             </div>

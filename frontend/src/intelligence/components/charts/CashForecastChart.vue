@@ -1,7 +1,7 @@
 <template>
   <div class="w-full h-full">
     <div v-if="hasData" class="space-y-2">
-      <!-- frappe-ui AxisChart: three area series, one per scenario -->
+      <!-- Base is the FC line; optimistic and pessimistic are grey dotted lines on the same money scale. -->
       <IntelligenceChart class="h-48 sm:h-56 lg:h-64" :config="axisConfig" :value-format="formatCurrency" hide-legend />
 
       <!-- Accessible text equivalent for screen readers (canvas is invisible to AT) -->
@@ -24,38 +24,6 @@
           </tr>
         </tbody>
       </table>
-
-      <!-- Legend: swatch + text label per series -->
-      <div class="flex justify-center gap-6 text-xs mt-3" aria-hidden="true">
-        <div class="flex items-center gap-1.5">
-          <div class="w-4 h-0.5 bg-surface-green-3 rounded"></div>
-          <span class="text-ink-gray-6">Optimistic</span>
-        </div>
-        <div class="flex items-center gap-1.5">
-          <div class="w-4 h-0.5 bg-surface-blue-3 rounded"></div>
-          <span class="text-ink-gray-6">Base</span>
-        </div>
-        <div class="flex items-center gap-1.5">
-          <div class="w-4 h-0.5 bg-surface-amber-3 rounded"></div>
-          <span class="text-ink-gray-6">Pessimistic</span>
-        </div>
-      </div>
-
-      <!-- Summary stats -->
-      <div class="grid grid-cols-3 gap-4 mt-4 pt-4 border-t border-outline-gray-1">
-        <div class="text-center">
-          <p class="text-xs text-ink-gray-6">Day 90 Optimistic</p>
-          <p class="text-sm font-bold text-ink-gray-9">{{ formatCompact(lastOptimistic) }}</p>
-        </div>
-        <div class="text-center">
-          <p class="text-xs text-ink-gray-6">Day 90 Base</p>
-          <p class="text-sm font-bold text-ink-gray-9">{{ formatCompact(lastBase) }}</p>
-        </div>
-        <div class="text-center">
-          <p class="text-xs text-ink-gray-6">Day 90 Pessimistic</p>
-          <p class="text-sm font-bold text-ink-gray-9">{{ formatCompact(lastPessimistic) }}</p>
-        </div>
-      </div>
     </div>
 
     <div v-else class="flex items-center justify-center h-full text-ink-gray-6">
@@ -110,13 +78,9 @@ const displayData = computed(() => {
   }))
 })
 
-const lastOptimistic = computed(() => props.optimistic?.at(-1)?.balance ?? props.base?.at(-1)?.balance ?? 0)
-const lastBase = computed(() => props.base?.at(-1)?.balance ?? 0)
-const lastPessimistic = computed(() => props.pessimistic?.at(-1)?.balance ?? props.base?.at(-1)?.balance ?? 0)
-
 /**
- * AxisChart config. Three area series so the fill bands are visible; `showDataPoints: false`
- * because ~13 weekly points on an area chart are too dense for dots to add signal.
+ * AxisChart config. One money axis; the base case uses the shared FC notation (dotted dark line),
+ * the other two scenarios are neutral grey lines (scenario is never told apart by hue).
  * themeColor is called inside computed so any [data-theme] switch picks up the new resolved
  * values on next render (ECharts paints canvas and cannot resolve CSS custom properties).
  */
@@ -129,32 +93,13 @@ const axisConfig = computed(() => ({
   })),
   title: '',
   xAxis: { key: 'week', type: 'category' as const },
-  yAxis: { title: '' },
+  yAxis: { title: currency.value },
   series: [
-    {
-      name: 'Optimistic',
-      type: 'area' as const,
-      color: themeColor('--app-pos-fill'),
-      showDataPoints: false,
-      fillOpacity: 0.15,
-    },
-    {
-      name: 'Base',
-      type: 'area' as const,
-      color: themeColor('--app-accent'),
-      showDataPoints: false,
-      fillOpacity: 0.15,
-    },
-    {
-      name: 'Pessimistic',
-      type: 'area' as const,
-      color: themeColor('--app-warn-fill'),
-      showDataPoints: false,
-      fillOpacity: 0.15,
-    },
+    { name: 'Optimistic', type: 'line' as const, color: themeColor('--ink-gray-5'), showDataPoints: false, lineType: 'dotted' as const },
+    { name: 'Base', type: 'line' as const, scenario: 'FC' as const, showDataPoints: false },
+    { name: 'Pessimistic', type: 'line' as const, color: themeColor('--ink-gray-5'), showDataPoints: false, lineType: 'dotted' as const },
   ],
 }))
 
-const formatCurrency = (value: number | null | undefined) => formatMoney(value, currency.value)
-const formatCompact = (value: number) => formatMoney(value, currency.value, { compact: true })
+const formatCurrency = (value: number | null | undefined) => formatMoney(value, currency.value, { compact: true })
 </script>

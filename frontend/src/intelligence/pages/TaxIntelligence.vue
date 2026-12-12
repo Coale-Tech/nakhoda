@@ -1,30 +1,41 @@
 <script setup lang="ts">
 import IntelligenceChart from '../components/IntelligenceChart.vue'
 defineOptions({ name: 'TaxIntelligence' })
-import { Breadcrumbs, Button, Badge, Tabs } from 'frappe-ui'
-import {
-  RefreshCcw, AlertTriangle, CheckCircle,
-} from 'lucide-vue-next'
+import { Button, Tabs } from 'frappe-ui'
+import { List, ListCell, ListHeader, ListHeaderCell, ListRow, ListRows } from 'frappe-ui/list'
+import { ChevronDown } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { useQueryIndex, useQueryParam } from '../composables/useQueryParam'
 import { useIntelligenceDashboard } from '../composables/useIntelligenceDashboard'
-import { severityBadge, severityFill, scoreSeverity, deltaInk, prioritySeverity, readinessLabel, type Severity } from '../utils/status'
-import { asNumber, formatCount, formatDate, formatMoney, formatPercent as sharedPercent, NO_VALUE } from '../utils/format'
+import { scoreSeverity, prioritySeverity, type Severity } from '../utils/status'
+import { asNumber, fmtDays, fmtInt, fmtPct, fmtSigned, formatCount, formatDate, formatMoney, formatMonth, formatPercent as sharedPercent, NO_VALUE } from '../utils/format'
 import IntelligenceDateFilter from '../components/IntelligenceDateFilter.vue'
-import KpiCard from '../components/KpiCard.vue'
 import IntelligenceDashboardShell from '../components/IntelligenceDashboardShell.vue'
 import SectionHeader from '../components/SectionHeader.vue'
-import TabBrief, { type Brief } from '../components/TabBrief.vue'
-import TabActions from '../components/TabActions.vue'
+import type { Brief } from '../components/TabBrief.vue'
+import InsightBanner from '../components/InsightBanner.vue'
+import RefreshButton from '../components/RefreshButton.vue'
+import AttentionList, { type AttentionItem } from '../components/AttentionList.vue'
+import StatusDot from '../components/StatusDot.vue'
+import { dashboardTitle } from '../helpers/dashboards'
 import StatStrip, { type StatItem } from '../components/StatStrip.vue'
-import SkeletonBlock from '../components/SkeletonBlock.vue'
+import OverviewTemplate from '../components/OverviewTemplate.vue'
+import OverviewEmptyState from '../components/OverviewEmptyState.vue'
+import type { AxisChartConfig, ChartAnnotation } from '../utils/chartConfig'
 import { useDrillDown } from '../composables/useDrillDown'
 import IntelligenceDrillDown from '../components/IntelligenceDrillDown.vue'
-import { chartPalette, themeColor } from '../utils/chartTheme'
+import { scenarioInks, themeColor } from '../utils/chartTheme'
 import LaneTrack from '../components/LaneTrack.vue'
 import WaterfallRows from '../components/WaterfallRows.vue'
-import FlowSteps from '../components/FlowSteps.vue'
 import DateCalendar from '../components/DateCalendar.vue'
+import {
+  einvoiceStatus as rateEinvoice,
+  EINVOICE_COVERAGE_TARGET,
+  NOT_MEASURED,
+  returnStatus,
+  variancePct,
+} from '../components/taxRiskStatus'
 
 /**
  * One open action on the tax control board (`JKM Action`, surfaced by
@@ -40,6 +51,8 @@ interface QueueRow {
   title: string
   action_key: string
   area: string
+  area_label?: string
+  severity?: string
   priority: string
   status: string
   plan_state?: string
@@ -78,16 +91,28 @@ interface MatrixRow {
   exposure: number | null
 }
 
-/** One week of the 13-week statutory outflow horizon. */
-interface OutlookWeek {
+/** One matrix cell of `compliance_matrix_by_unit`; a null value is an area with no data source. */
+interface MatrixUnitRow {
+  area: string
+  measure: string
+  measure_label: string
+  value: number | string | null
+  note: string
+}
+
+/** Matrix cells of one unit (percent, count, currency or text), so a column never mixes units. */
+interface MatrixUnitGroup {
+  unit: 'percent' | 'count' | 'currency' | 'text'
   label: string
-  week_start: string
-  week_end: string
-  gst: number
-  tds: number
-  legal: number
-  total: number
-  events?: { due_date: string; stream: string; label: string; amount: number }[]
+  rows: MatrixUnitRow[]
+}
+
+/** A row of a money bridge, in the shape `WaterfallRows` takes. */
+interface BridgeRow {
+  label: string
+  amount: number | null
+  direction?: 'positive' | 'negative' | 'neutral'
+  kind?: 'step' | 'total'
 }
 
 /** Rows from nakhoda.api.intelligence.tax.tax_intelligence gst_summary.
@@ -98,6 +123,9 @@ interface GstSummaryRow {
   sgst?: number
   igst?: number
   total_revenue?: number
+  /** Same month one year earlier; null when the ledger holds no sales or purchases for it. */
+  py_net_gst?: number | null
+  py_revenue?: number | null
 }
 
 /** Rows from tds_summary.payable_by_section. Only fields this view reads. */
@@ -109,7 +137,12 @@ interface TdsSectionRow {
 /** Rows from tax_forecast.forecast. Only fields this view reads. */
 interface TaxForecastRow {
   month_offset: number
+  /** Calendar month (YYYY-MM) the point lands on. */
+  month?: string
   projected_net_gst: number
+  /** 95% prediction interval; null when the fit has too few months for a residual. */
+  lower?: number | null
+  upper?: number | null
 }
 
 /** Top-level shape of the tax_intelligence API response. */
@@ -136,6 +169,10 @@ interface TaxIntelligenceData {
     note?: string
     r_squared?: number | null
     months_used?: number
+    residual_se?: number | null
+    interval_level?: number
+    /** Closed-month net GST, the prior-year window included. */
+    history?: { month: string; net_gst: number }[]
     [k: string]: unknown
   }
   advance_tax_schedule?: Record<string, any>[]
@@ -149,12 +186,15 @@ interface TaxIntelligenceData {
   customs_summary?: Record<string, unknown>
   /** A bare list of area rows, not an envelope. */
   compliance_matrix?: MatrixRow[]
+  /** The same cells regrouped by unit, one table each. */
+  compliance_matrix_by_unit?: MatrixUnitGroup[]
   compliance_pulse?: Record<string, unknown>
   input_tax?: Record<string, unknown>[]
   [k: string]: unknown
 }
 
 
+const route = useRoute()
 const drillDown = useDrillDown()
 const TAX_ENDPOINT = 'nakhoda.api.intelligence.tax.get_tax_detail'
 
@@ -198,14 +238,14 @@ const {
  * chat-linked tab index does not silently land somewhere else.
  */
 const tabs = [
-  { label: 'Overview' },
-  { label: 'GST' },
-  { label: 'Compliance' },
-  { label: 'TDS & TCS' },
-  { label: 'Income Tax' },
-  { label: 'Notices & Legal' },
-  { label: 'Customs' },
-  { label: 'Action Queue' },
+  { label: 'Overview', value: 0 },
+  { label: 'GST', value: 1 },
+  { label: 'Compliance', value: 2 },
+  { label: 'TDS & TCS', value: 3 },
+  { label: 'Income Tax', value: 4 },
+  { label: 'Notices & Legal', value: 5 },
+  { label: 'Customs', value: 6 },
+  { label: 'Action Queue', value: 7 },
 ]
 
 const TAB_IDS = [
@@ -224,7 +264,7 @@ const gstTable = computed(() => {
     const igst = Number(d.igst ?? 0)
     const total = cgst + sgst + igst
     const revenue = Number(d.total_revenue ?? 0)
-    return { month, cgst, sgst, igst, total, rate: revenue > 0 ? `${((total / revenue) * 100).toFixed(1)}%` : NO_VALUE, revenue }
+    return { month, cgst, sgst, igst, total, rate: revenue > 0 ? (total / revenue) * 100 : null, revenue }
   }
   const rows = gstSummary.value.map((d) => row(d.month, d))
   const sum = (k: 'cgst' | 'sgst' | 'igst' | 'revenue') => rows.reduce((s, r) => s + r[k], 0)
@@ -259,24 +299,6 @@ const counterpartyRisk = computed((): Record<string, any> => (data.value?.counte
 const actionQueue = computed((): Record<string, any> => (data.value?.action_queue ?? {}) as Record<string, any>)
 const queueRows = computed((): QueueRow[] => (actionQueue.value.rows ?? []) as QueueRow[])
 const queueSummary = computed((): Record<string, any> => (actionQueue.value.summary ?? {}) as Record<string, any>)
-/**
- * Queue breakdown rows, typed once here instead of cast inline in the
- * template. `v-for="x in (expr as { key: string; count: number }[])"` does not
- * parse: the compiler splits the v-for expression on its own before
- * TypeScript sees it, so each of the three inline casts reported five
- * TS1005 syntax errors -- 15 of them, the file's entire `vue-tsc` output.
- */
-interface QueueBreakdownRow {
-  key: string
-  count: number
-  exposure: number
-}
-const queueByOwnerRole = computed<QueueBreakdownRow[]>(
-  () => (queueSummary.value.by_owner_role ?? []) as QueueBreakdownRow[],
-)
-const queueByPriority = computed<QueueBreakdownRow[]>(
-  () => (queueSummary.value.by_priority ?? []) as QueueBreakdownRow[],
-)
 const legalRegister = computed((): Record<string, any> => (data.value?.legal_register ?? {}) as Record<string, any>)
 const legalRows = computed((): Record<string, any>[] => (legalRegister.value.rows ?? []) as Record<string, any>[])
 const legalSummary = computed((): Record<string, any> => (legalRegister.value.summary ?? {}) as Record<string, any>)
@@ -291,19 +313,13 @@ const panExceptions = computed((): Record<string, any> => (data.value?.pan_excep
 const panSummary = computed((): Record<string, any> => (panExceptions.value.summary ?? {}) as Record<string, any>)
 const customsSummary = computed((): Record<string, any> => (data.value?.customs_summary ?? {}) as Record<string, any>)
 const complianceMatrix = computed((): MatrixRow[] => (data.value?.compliance_matrix ?? []) as MatrixRow[])
+/** The matrix regrouped by unit; `id` keys a row because an area repeats within a unit. */
+const complianceMatrixGroups = computed(() =>
+  (data.value?.compliance_matrix_by_unit ?? []).map((g) => ({ ...g, rows: g.rows.map((r) => ({ ...r, id: `${r.area}-${r.measure}` })) })),
+)
 const compliancePulse = computed((): Record<string, any> => (data.value?.compliance_pulse ?? {}) as Record<string, any>)
 
-/**
- * Control-layer drill-downs. Each reads its own DocType rather than
- * re-deriving the section, so the panel and the tile cannot disagree.
- */
-function openQueueDrillDown(area?: string) {
-  drillDown.open(
-    TAX_ENDPOINT,
-    area ? `Open tax actions, ${area}` : 'Open tax actions',
-    { metric: 'action_queue', area: area || undefined, period: dateFilter.value },
-  )
-}
+/** Drill-downs read their own DocType, so the panel and the row it came from cannot disagree. */
 
 function openLegalDrillDown() {
   drillDown.open(TAX_ENDPOINT, 'Notice, demand and legal cases', {
@@ -343,42 +359,17 @@ function openHsnDrillDown(hsn: { hsn_code?: string }) {
 // spellings from before the denominator became due-date aware, and still
 // arrive here from payloads written by `cached_run` before that change.
 function filingSeverity(status: string | undefined | null): Severity {
-  const s = String(status ?? '')
-  if (s === 'Filed' || s === 'Compliant' || s === 'Not Due') return 'none'
-  if (s === 'Overdue') return 'high'
-  if (s === 'Pending' || s === 'Due') return 'medium'
-  return 'high'
+  return returnStatus(status).severity
 }
 
 /** Nothing is owed to the portal right now: filed, or not yet due. */
 function filingClear(status: string | undefined | null): boolean {
-  const s = String(status ?? '')
-  return s === 'Filed' || s === 'Compliant' || s === 'Not Due'
-}
-
-function rateSeverity(rate: number | undefined | null): Severity {
-  return scoreSeverity(rate, { good: 18, warn: 25, higherIsBetter: false })
+  const { label } = returnStatus(status)
+  return label === 'Filed' || label === 'Not due'
 }
 
 function complianceSeverity(score: number | undefined | null): Severity {
   return scoreSeverity(score, { good: 80, warn: 60, higherIsBetter: true })
-}
-
-/**
- * A readiness figure wearing the severity colour, but not the severity word.
- * The word is shared vocabulary -- see `readinessLabel` for why the risk
- * words invert on a `higherIsBetter` score.
- *
- * Keep the risk words on genuinely risk-shaped figures (exposure at stake,
- * pending covers) and on the alert list, where "High" means high severity.
- */
-function readinessBadge(score: number | undefined | null) {
-  const severity = complianceSeverity(score)
-  return { ...severityBadge(severity), label: readinessLabel(severity) }
-}
-
-function hsnRateSeverity(rate: number | undefined | null): Severity {
-  return scoreSeverity(rate, { good: 18, warn: 25, higherIsBetter: false })
 }
 
 
@@ -422,10 +413,7 @@ function formatReturnPeriod(period: string | null | undefined): string {
     return s
   }
   if (month < 1 || month > 12) return s
-  return new Date(year, month - 1, 1).toLocaleDateString('en-KE', {
-    month: 'short',
-    year: 'numeric',
-  })
+  return formatMonth(`${year}-${String(month).padStart(2, '0')}`)
 }
 
 /**
@@ -488,149 +476,135 @@ function matrixCellText(row: MatrixRow, key: string): string {
   }
 }
 
-/** Output GST to net GST, then the ITC at risk, one coloured bar each (the mock's GST Cash Bridge). */
-const gstBridgeConfig = computed(() => {
-  const steps = [
-    { key: 'Output GST', row: gstWaterfall.value[0], color: themeColor('--app-accent-strong') },
-    { key: 'Less ITC', row: gstWaterfall.value[1], color: themeColor('--app-pos-fill') },
-    { key: 'Net GST', row: gstWaterfall.value[2], color: themeColor('--app-accent-strong') },
-    { key: 'ITC at risk', row: gstWaterfall.value[3], color: themeColor('--app-neg-fill') },
-  ]
-  if (steps.every((s) => s.row.amount == null)) return null
-  return {
-    data: steps.map((s) => Object.fromEntries([['step', s.key], ...steps.map((o) => [o.key, o === s ? Number(s.row.amount ?? 0) : 0])])),
-    title: '',
-    xAxis: { key: 'step', type: 'category' as const },
-    yAxis: { title: 'Amount (INR)' },
-    stacked: true,
-    series: steps.map((s) => ({ name: s.key, type: 'bar' as const, color: s.color })),
+/** A by-unit matrix cell: "Not measured" for a null, the group's unit for a number, a string as sent. */
+function matrixUnitText(group: MatrixUnitGroup, row: MatrixUnitRow): string {
+  if (row.value === null) return 'Not measured'
+  if (typeof row.value !== 'number') return String(row.value)
+  switch (group.unit) {
+    case 'percent':
+      return formatPercent(row.value)
+    case 'currency':
+      return formatCurrency(row.value)
+    default:
+      return formatNumber(row.value)
   }
+}
+
+/**
+ * The GST cash bridge: output tax, the input credit that reduces it, net
+ * payable, and the credit at risk drawn inside the credit step. Running total
+ * on every row, so the bridge can be read without a calculator.
+ */
+const gstBridgeRows = computed<BridgeRow[] | null>(() => {
+  const [output, itc, net] = gstWaterfall.value
+  if (output.amount == null && net.amount == null) return null
+  const rows: BridgeRow[] = [{ label: 'Output GST', kind: 'total', amount: output.amount ?? 0 }]
+  // Neutral and signed: a credit is welcome but lowers what is payable, which positive/negative cannot say.
+  if (itc.amount != null) rows.push({ label: 'Less input credit', kind: 'step', direction: 'neutral', amount: -itc.amount })
+  return rows
 })
 
-const tdsBarConfig = computed(() => {
+/** TDS by section as ranked horizontal bars: the six largest, the rest pooled as "Other sections". */
+const tdsBarConfig = computed<AxisChartConfig | null>(() => {
   // Cast once: payable_by_section is an untyped API payload array.
-  const sections: TdsSectionRow[] = ((tdsSummary.value.payable_by_section ?? []) as unknown as TdsSectionRow[]).slice(0, 5)
-  // A bar chart's whole job is comparison. One head means one bar restating
-  // the `TDS Payable` KPI directly above it at chart size, so there is
-  // nothing to compare and the panel is decoration.
-  if (sections.length < 2) return null
+  const all = ((tdsSummary.value.payable_by_section ?? []) as unknown as (TdsSectionRow & { section_code?: string; description?: string })[])
+    .filter((s) => (s.amount ?? 0) > 0)
+    .sort((a, b) => b.amount - a.amount)
+  // One head would restate the TDS Payable figure at chart size.
+  if (all.length < 2) return null
+  const TOP = 6
+  const rows = all.slice(0, TOP).map((s) => ({
+    section: s.section_code ? `${s.section_code} ${s.description ?? ''}`.trim() : (s.description || s.section),
+    TDS: s.amount,
+  }))
+  if (all.length > TOP) rows.push({ section: 'Other sections', TDS: all.slice(TOP).reduce((t, s) => t + s.amount, 0) })
   return {
-    data: sections.map((s: TdsSectionRow) => ({ section: s.section, TDS: s.amount })),
+    data: rows,
     title: '',
-    xAxis: { key: 'section', type: 'category' as const },
-    yAxis: { title: 'TDS (INR)' },
-    series: [
-      { name: 'TDS', type: 'bar' as const, color: themeColor('--app-accent') },
-    ],
+    xAxis: { key: 'section', type: 'category' },
+    yAxis: { title: `TDS deducted, ${baseCurrency.value ?? ''}`.trim() },
+    swapXY: true,
+    series: [{ name: 'TDS', type: 'bar', scenario: 'AC', showDataLabels: true }],
   }
 })
 
-const effectiveRateTrendConfig = computed(() => {
+/** Effective GST rate = output GST / revenue before GST. A month with no revenue has no rate (gap, not zero). */
+const effectiveRateTrendConfig = computed<AxisChartConfig | null>(() => {
   if (!gstSummary.value.length) return null
   return {
     data: gstSummary.value.map((d: GstSummaryRow) => {
       const totalTax = (d.cgst ?? 0) + (d.sgst ?? 0) + (d.igst ?? 0)
       return {
-        month: d.month,
-        'Rate %': (d.total_revenue ?? 0) > 0
-          ? +(totalTax / d.total_revenue! * 100).toFixed(2)
-          : 0,
+        month: formatMonth(d.month),
+        'Effective GST rate': (d.total_revenue ?? 0) > 0 ? Math.round((totalTax / d.total_revenue!) * 10000) / 100 : null,
       }
     }),
     title: '',
-    xAxis: { key: 'month', type: 'category' as const },
-    yAxis: { title: 'Rate %' },
-    series: [
-      { name: 'Rate %', type: 'area' as const, color: themeColor('--app-accent'), fillOpacity: 0.2 },
-    ],
+    xAxis: { key: 'month', type: 'category' },
+    yAxis: { title: 'Effective GST rate, %', yMin: 0 },
+    series: [{ name: 'Effective GST rate', type: 'line', scenario: 'AC', annotate: ['latest'] }],
   }
 })
 
-const taxForecastConfig = computed(() => {
-  // Cast once: forecast is an untyped API payload array.
-  const forecast: TaxForecastRow[] = (taxForecast.value.forecast ?? []) as unknown as TaxForecastRow[]
-  if (!forecast.length) return null
-  return {
-    data: forecast.map((f: TaxForecastRow) => ({
-      period: `Month +${f.month_offset}`,
-      'Net GST': f.projected_net_gst,
-    })),
-    title: '',
-    xAxis: { key: 'period', type: 'category' as const },
-    yAxis: { title: 'Predicted Net GST (INR)' },
-    series: [
-      { name: 'Net GST', type: 'line' as const, color: themeColor('--app-accent-strong') },
-    ],
-  }
-})
+/** Calendar month a forecast point lands on: the server's `month`, else counted on from the last closed month. */
+function forecastMonth(f: TaxForecastRow): string {
+  if (f.month) return f.month
+  const last = monthlyGst.value[monthlyGst.value.length - 1]
+  if (!last) return `+${f.month_offset}`
+  const [y, mo] = last.month.split('-').map(Number)
+  const d = new Date(y, mo - 1 + f.month_offset, 1)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+}
 
 /**
- * What the forecast line is worth, in words. Two things a dashed line through
- * three future points does not say on its own:
+ * What the forecast line is worth, as numbered notes on the chart. Three things a
+ * dotted line through three future points does not say on its own:
  *
  * - How well the fit describes the months it was built from. `r_squared` is
  *   the share of month-to-month variance the straight line accounts for; at
  *   0.4 the line is a shrug, and the reader should be told so rather than
  *   left to assume a trend exists.
+ * - How wide the 95% prediction interval is, from the fit's own residual error.
  * - What a projection below zero means. Net GST is output tax less input
  *   credit, so a negative figure is credit carried forward, not a refund
  *   cheque. Left unexplained it reads as money coming back.
  */
-const taxForecastCaveat = computed((): string | null => {
-  const parts: string[] = []
+const taxForecastNotes = computed((): ChartAnnotation[] => {
+  const forecast = (taxForecast.value.forecast ?? []) as unknown as TaxForecastRow[]
+  const lastClosed = monthlyGst.value[monthlyGst.value.length - 1]
+  if (!forecast.length || !lastClosed) return []
+  const notes: ChartAnnotation[] = []
   const r2 = taxForecast.value.r_squared
   if (Number.isFinite(r2)) {
-    parts.push(
-      `The line accounts for ${sharedPercent((r2 as number) * 100, 0)} of the month-to-month variation.`,
-    )
+    notes.push({
+      x: formatMonth(forecastMonth(forecast[0])),
+      series: 'Forecast',
+      text: `The line accounts for ${sharedPercent((r2 as number) * 100, 0)} of the month-to-month variation in the closed months.`,
+    })
   }
-  const forecast = (taxForecast.value.forecast ?? []) as unknown as TaxForecastRow[]
-  if (forecast.some((f) => f.projected_net_gst < 0)) {
-    parts.push(
-      'A projection below zero is an expected net credit position (input credit above output tax), carried forward, not a refund.',
-    )
+  const se = asNumber(taxForecast.value.residual_se)
+  if (se != null && forecast.every((f) => f.lower != null && f.upper != null)) {
+    notes.push({
+      x: formatMonth(forecastMonth(forecast[forecast.length - 1])),
+      series: 'Forecast',
+      text: `The shaded band is the 95% prediction interval, from a typical miss of ${formatMoney(se, baseCurrency.value)} a month.`,
+    })
   }
-  return parts.length ? parts.join(' ') : null
+  const below = forecast.find((f) => f.projected_net_gst < 0)
+  if (below) {
+    notes.push({
+      x: formatMonth(forecastMonth(below)),
+      series: 'Forecast',
+      text: 'A projection below zero is an expected net credit position (input credit above output tax), carried forward, not a refund.',
+    })
+  }
+  return notes
 })
 
-const ytdRevenue = computed(() =>
-  gstSummary.value.reduce((s: number, d: GstSummaryRow) => s + (d.total_revenue || 0), 0)
-)
 const ytdOutputGst = computed(() =>
   gstSummary.value.reduce((s: number, d: GstSummaryRow) => s + (d.cgst || 0) + (d.sgst || 0) + (d.igst || 0), 0)
 )
 
-/**
- * 13-week statutory outflow. Stacked by stream rather than shown as one
- * total, because the three streams are paid on different dates to different
- * authorities and are funded from different approvals: a ₹0.3M week that is
- * all GST and a ₹0.3M week that is all a legal demand are not the same
- * problem, and the total alone hides which.
- */
-const cashOutlookConfig = computed(() => {
-  const weeks = (cashOutlook.value.weeks ?? []) as OutlookWeek[]
-  if (!weeks.length) return null
-  const palette = chartPalette(3)
-  return {
-    data: weeks.map((w) => ({
-      week: w.label,
-      GST: w.gst ?? 0,
-      'TDS / TCS': w.tds ?? 0,
-      Legal: w.legal ?? 0,
-    })),
-    title: '',
-    xAxis: { key: 'week', type: 'category' as const },
-    yAxis: { title: `Outflow (${baseCurrency.value ?? ''})` },
-    stacked: true,
-    series: [
-      { name: 'GST', type: 'bar' as const, color: palette[0] },
-      { name: 'TDS / TCS', type: 'bar' as const, color: palette[1] },
-      { name: 'Legal', type: 'bar' as const, color: palette[2] },
-    ],
-  }
-})
-
-const outlookWeeks = computed((): OutlookWeek[] => (cashOutlook.value.weeks ?? []) as OutlookWeek[])
 const outlookOverdue = computed((): Record<string, any> => (cashOutlook.value.overdue ?? {}) as Record<string, any>)
 
 /**
@@ -650,15 +624,10 @@ const pulseBreakdown = computed(() => {
   const onTrack = asNumber(p.on_track) ?? 0
   const unassigned = asNumber(p.unassigned) ?? 0
   return [
-    { label: 'On track', value: formatNumber(onTrack), severity: 'low' as Severity, pct: pct(onTrack) },
-    { label: 'Due within 7 days', value: formatNumber(dueSoon), severity: 'medium' as Severity, pct: pct(dueSoon) },
-    { label: 'Overdue', value: formatNumber(overdue), severity: 'critical' as Severity, pct: pct(overdue) },
-    {
-      label: 'No owner assigned',
-      value: formatNumber(unassigned),
-      severity: (unassigned > 0 ? 'high' : 'none') as Severity,
-      pct: pct(unassigned),
-    },
+    { label: 'On track', value: formatNumber(onTrack), severity: (onTrack > 0 ? 'low' : 'none') as Severity, pct: pct(onTrack) },
+    { label: 'Due within 7 days', value: formatNumber(dueSoon), severity: (dueSoon > 0 ? 'medium' : 'none') as Severity, pct: pct(dueSoon) },
+    { label: 'Overdue', value: formatNumber(overdue), severity: (overdue > 0 ? 'critical' : 'none') as Severity, pct: pct(overdue) },
+    { label: 'No owner assigned', value: formatNumber(unassigned), severity: (unassigned > 0 ? 'high' : 'none') as Severity, pct: pct(unassigned) },
   ]
 })
 
@@ -827,59 +796,164 @@ const legalCalendar = computed(() =>
     .sort((a, b) => a.date.localeCompare(b.date)),
 )
 
-const tdsControlFlow = [
-  {
-    label: '1. Source bill',
-    title: 'Supplier or service expense',
-    detail: 'Tax section, rate, PAN and supplier master checked before the bill is booked.',
-  },
-  {
-    label: '2. Liability',
-    title: 'Deducted and payable',
-    detail: 'Payment schedule and challan reference planned against the deduction.',
-  },
-  {
-    label: '3. Return and proof',
-    title: 'Filed and reconciled',
-    detail: 'Challan, return, certificate and exception closure linked to the deduction.',
-  },
-]
-
-const importControlFlow = [
-  {
-    label: '1. Shipment',
-    title: 'PO, supplier, item',
-    detail: 'Commercial invoice, shipment reference and expected landed cost.',
-  },
-  {
-    label: '2. Customs',
-    title: 'Bill of Entry and duty',
-    detail: 'Duty, surcharge, import IGST and proof of payment.',
-  },
-  {
-    label: '3. ERPNext',
-    title: 'Landed cost and ITC',
-    detail: 'Purchase invoice, cost allocation and credit reconciliation.',
-  },
-]
-
-/** Amount due in W1 of the 13-week outlook (may be 0). */
-const w1Amount = computed((): number => {
-  const weeks = (cashOutlook.value.weeks ?? []) as OutlookWeek[]
-  return weeks[0]?.total ?? 0
+/**
+ * The Overview verdict. The control board has no server-written brief, so the
+ * sentence is built from the queue summary the page already holds. It states
+ * the count only: the money at stake sits on each action below it.
+ */
+const overviewBrief = computed<Brief | null>(() => {
+  if (!hasData.value || overviewEmpty.value) return null
+  const open = asNumber(queueSummary.value.open) ?? 0
+  const overdue = asNumber(queueSummary.value.overdue) ?? 0
+  const actions = open === 1 ? 'action' : 'actions'
+  return {
+    severity: overdue > 0 ? 'high' : open > 0 ? 'medium' : 'none',
+    headline: open === 0
+      ? 'No open tax exception on the control board'
+      : overdue > 0
+        ? `${fmtInt(overdue)} of ${fmtInt(open)} open tax ${actions} ${overdue === 1 ? 'is' : 'are'} overdue`
+        : `${fmtInt(open)} open tax ${actions}, none overdue`,
+  }
 })
 
-/** Short label for the W1 event (e.g. "GSTR-3B 2026-09 · 20 Oct"). */
-const w1SublabelText = computed((): string | null => {
-  const weeks = (cashOutlook.value.weeks ?? []) as OutlookWeek[]
-  const events = (weeks[0]?.events ?? []) as { due_date: string; stream: string; label: string; amount: number }[]
-  if (!events.length) return null
-  const e = events[0]
-  const d = e.due_date ? new Date(e.due_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : ''
-  return [e.label, d].filter(Boolean).join(' · ')
+/** Nothing to report on: no GST month, no open action, no legal matter, no filing period. */
+const overviewEmpty = computed(
+  () =>
+    !gstSummary.value.length &&
+    !queueRows.value.length &&
+    !legalRows.value.length &&
+    !((cashOutlook.value.gst_periods ?? []) as unknown[]).length,
+)
+
+/** The Action Queue tab, keeping the selected range. */
+const queueTabLink = computed(() => {
+  const q = new URLSearchParams({ tab: 'actions' })
+  if (dateFilter.value !== 'fy') q.set('range', dateFilter.value)
+  return `${route.path}?${q.toString()}`
 })
 
-/** "FY 2026-27 · Apr–Sep 2026 closed" context label for the header. */
+/**
+ * Detector text carries its own lakh-grouped rupee figures. Re-render them in
+ * the page's one money format.
+ * shortcut: matches the rupee sign only, extend if detectors ever name another currency.
+ */
+const tidyMoney = (text: string | null | undefined): string =>
+  String(text ?? '').replace(/₹\s*([\d,]+(?:\.\d+)?)/g, (_, n: string) => formatCurrency(Number(n.replace(/,/g, ''))))
+
+/** Agent hand-off lines ("Sourced from the ... agent", "mark the action plan item ...") are for the bot, not the reader. */
+const AGENT_LINE = /intelligence agent|action plan item|findings panel/i
+const readerText = (text: string | null | undefined): string =>
+  tidyMoney(text).split('\n').filter((l) => !AGENT_LINE.test(l)).join('\n').trim()
+
+/** Show-all state per list; lists longer than the cap show the first rows and a toggle. */
+const LIST_CAP = 5
+const expanded = ref<Record<string, boolean>>({})
+const capped = <T,>(rows: T[], key: string): T[] => (expanded.value[key] ? rows : rows.slice(0, LIST_CAP))
+const toggleExpanded = (key: string) => { expanded.value = { ...expanded.value, [key]: !expanded.value[key] } }
+
+/** The IRN window the in-period figures cover, from the payload. */
+const irnWindow = computed((): string | null => {
+  const w = einvoiceStatus.value.window
+  return w?.start && w?.end ? `${formatDate(w.start)} to ${formatDate(w.end)}` : null
+})
+
+/**
+ * The live IRN backlog is the one figure the Overview shows (all time). The
+ * GST tab's coverage counts the fiscal-year window only; this sentence is how
+ * the two are told apart there.
+ */
+const irnBasisNote = computed((): string | null => {
+  const ei = einvoiceStatus.value
+  const backlog = asNumber(ei.backlog?.pending) ?? 0
+  if (backlog <= 0) return null
+  return `Coverage counts invoices in ${irnWindow.value ?? 'this period'} only. ${formatNumber(backlog)} sales invoices still have no IRN across all time (${formatCurrency(asNumber(ei.backlog?.pending_value) ?? 0)}); see Needs attention on the Overview.`
+})
+
+/** The Compliance tab, keeping the selected range. */
+const complianceTabLink = computed(() => queueTabLink.value.replace('tab=actions', 'tab=compliance'))
+
+/** Where an open action is worked: a drill-down for the ones that are a list of documents, the queue for the rest. */
+const QUEUE_DRILL: Record<string, { label: string; metric: string; title: string }> = {
+  'tax.missing_irn': { label: 'View invoices', metric: 'irn_missing', title: 'Sales invoices missing an IRN' },
+  'tax.ewaybill_pending': { label: 'View invoices', metric: 'ewaybill_pending', title: 'Sales invoices pending an e-Waybill' },
+  'tax.recon_unactioned': { label: 'View rows', metric: 'reconciliation_unactioned', title: '2A/2B rows awaiting action' },
+}
+
+/**
+ * The Overview's exceptions: one line and one action per open action. The ITC
+ * at risk action is left out because the strip carries that figure, and the
+ * verdict already states how many are overdue.
+ */
+const overviewExceptions = computed<AttentionItem[]>(() =>
+  queueRows.value
+    .filter((r) => r.area !== 'tax.gstin_at_risk')
+    .map((r) => {
+      const late = r.overdue && r.due_in_days != null ? `, ${fmtDays(Math.abs(r.due_in_days))} late` : ''
+      // The detector stores the count from its last run; the payload's live
+      // all-time backlog replaces it so the Overview carries one IRN figure.
+      const bl = r.area === 'tax.missing_irn' ? einvoiceStatus.value.backlog : null
+      const live = bl && (asNumber(bl.pending) ?? 0) > 0
+      const oldest = live && bl.oldest_posting_date ? `, oldest posted ${formatDate(bl.oldest_posting_date)}` : ''
+      const consequence = [
+        live ? `${formatCurrency(asNumber(bl.pending_value) ?? 0)} not e-invoiced, all time${oldest}` : `${formatCurrency(asNumber(r.exposure))} at stake`,
+        r.due_date ? `due ${formatDate(r.due_date)}${late}` : null,
+      ].filter(Boolean).join(', ')
+      const drill = QUEUE_DRILL[r.area]
+      const link = drill
+        ? { label: drill.label, onClick: () => drillDown.open(TAX_ENDPOINT, drill.title, { metric: drill.metric, period: dateFilter.value }) }
+        : r.area === 'tax.pan_missing'
+          ? { label: 'View suppliers', onClick: openPanDrillDown }
+          : { label: 'Open in queue', to: queueTabLink.value }
+      return {
+        severity: r.overdue ? 'critical' : prioritySeverity(r.priority),
+        text: live ? `${formatNumber(asNumber(bl.pending) ?? 0)} sales invoices have no IRN` : tidyMoney(r.title),
+        consequence,
+        link,
+      }
+    }),
+)
+
+/** Compliance exceptions that need a person, in one list instead of four cards. */
+const complianceAlerts = computed<AttentionItem[]>(() => {
+  const items: AttentionItem[] = []
+  for (const [name, f] of [['GSTR-1', filingCompliance.value.gstr1], ['GSTR-3B', filingCompliance.value.gstr3b]] as const) {
+    if (f && !filingClear(f.status)) {
+      items.push({
+        severity: 'high',
+        text: `${name}: ${formatNumber(f.overdue ?? 0)} of ${formatNumber(f.due ?? 0)} periods due through ${formatReturnPeriod(f.due_through)} not filed.`,
+      })
+    }
+  }
+  const coverage = asNumber(einvoiceStatus.value.coverage_pct)
+  if (coverage != null && rateEinvoice(coverage, einvoiceTarget.value).severity !== 'none') {
+    items.push({
+      severity: 'medium',
+      text: `e-Invoice coverage is ${formatPercent(coverage)}, below the ${formatPercent(einvoiceTarget.value)} target.`,
+      consequence: 'Enable e-Invoicing for B2B invoices above the threshold.',
+    })
+  }
+  const mismatches = reconciliationScore.value.mismatch_count || 0
+  if (mismatches > 0) {
+    items.push({ severity: 'high', text: `${formatNumber(mismatches)} invoices have GST mismatches with GSTR-2A/2B.` })
+  }
+  const balance = itcHealth.value.balance || 0
+  if (balance > 0 && (itcHealth.value.utilization_pct || 0) < 70) {
+    items.push({
+      severity: 'medium',
+      text: `${formatCurrency(balance)} of input credit is accrued but not set off.`,
+      consequence: 'Review blocked or ineligible credits.',
+    })
+  }
+  return items
+})
+
+/** Compliance health as a whole number: a one-decimal score over 100 is false precision. */
+const complianceScore = computed(() => {
+  const score = data.value?.compliance_score
+  return score == null ? null : Math.round(score)
+})
+
+/** "FY 2026-27 · Apr to Sep closed" context label for the header. */
 const fyContextLabel = computed((): string => {
   const fy = (data.value as Record<string, any>)?.fiscal_year as Record<string, any> | undefined
   const fyName = fy?.start_date && fy?.end_date
@@ -891,15 +965,20 @@ const fyContextLabel = computed((): string => {
   const fmt = (m: string) => { const [, mo] = m.split('-'); return ABBR[Number(mo) - 1] ?? '' }
   const first = months[0].month
   const last = months[months.length - 1].month
-  const range = first === last ? fmt(first) : `${fmt(first)}–${fmt(last)}`
+  const range = first === last ? fmt(first) : `${fmt(first)} to ${fmt(last)}`
   return [fyName, `${range} closed`].filter(Boolean).join(' · ')
 })
 
 /** Month abbreviations (zero-indexed). */
 const _MONTH_ABBR = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+/** Local year-month of today: a GSTR-3B for this month or later is not yet due. */
+const RUNNING_MONTH = (() => {
+  const n = new Date()
+  return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}`
+})()
 
 /** GSTR-3B 12-month dot calendar derived from gst_periods + FY start. */
-const gstr3bDots = computed((): { key: string; label: string; status: 'filed' | 'overdue' | 'pending' | 'unknown' }[] => {
+const gstr3bDots = computed((): { key: string; label: string; status: 'filed' | 'overdue' | 'pending' | 'notdue' | 'unknown' }[] => {
   const periodMap: Record<string, 'filed' | 'overdue' | 'pending' | 'unknown'> = {}
   for (const p of (cashOutlook.value.gst_periods ?? []) as Record<string, any>[]) {
     const period = String(p.period ?? '')
@@ -916,19 +995,20 @@ const gstr3bDots = computed((): { key: string; label: string; status: 'filed' | 
     let m = fyM + i; let y = fyY
     if (m > 12) { m -= 12; y++ }
     const key = `${y}-${String(m).padStart(2, '0')}`
-    return { key, label: _MONTH_ABBR[m - 1] ?? '', status: periodMap[key] ?? 'unknown' }
+    return { key, label: _MONTH_ABBR[m - 1] ?? '', status: periodMap[key] ?? (key >= RUNNING_MONTH ? 'notdue' : 'unknown') }
   })
 })
 
 /**
- * CSS background class for a GSTR-3B dot. Returns a static string per
- * status so Tailwind's scanner sees every class as a literal.
+ * CSS class for a GSTR-3B dot. Filed is dark grey, overdue the one status hue,
+ * pending mid grey, not due an empty outline. Static strings so Tailwind sees them.
  */
 function dotStatusClass(status: string): string {
-  if (status === 'filed') return 'bg-surface-green-2'
-  if (status === 'overdue') return 'bg-surface-red-2'
-  if (status === 'pending') return 'bg-surface-amber-2'
-  return 'bg-surface-gray-2'
+  if (status === 'filed') return 'bg-surface-gray-7'
+  if (status === 'overdue') return 'bg-neg-fill'
+  if (status === 'pending') return 'bg-surface-gray-4'
+  if (status === 'notdue') return 'border border-outline-gray-3 bg-transparent'
+  return 'border border-dashed border-outline-gray-2 bg-transparent'
 }
 
 interface FilingStatusRow { label: string; value: string; status: string; severity: Severity }
@@ -943,13 +1023,13 @@ const overviewFilingRows = computed<FilingStatusRow[]>(() => {
     {
       label: 'GSTR-1',
       value: `${g1.filed_due ?? '-'}/${g1.due ?? '-'}`,
-      status: (g1.overdue ?? 0) > 0 ? `${g1.overdue} OVERDUE` : (g1.status ?? '-'),
+      status: (g1.overdue ?? 0) > 0 ? `${g1.overdue} overdue` : returnStatus(g1.status).label,
       severity: filingSeverity(g1.status),
     },
     {
       label: 'GSTR-3B',
       value: `${g3.filed_due ?? '-'}/${g3.due ?? '-'}`,
-      status: (g3.overdue ?? 0) > 0 ? `${g3.overdue} OVERDUE` : (g3.status ?? '-'),
+      status: (g3.overdue ?? 0) > 0 ? `${g3.overdue} overdue` : returnStatus(g3.status).label,
       severity: filingSeverity(g3.status),
     },
   ]
@@ -958,19 +1038,13 @@ const overviewFilingRows = computed<FilingStatusRow[]>(() => {
   }
   rows.push(
     {
-      label: 'e-Invoice',
-      value: `${einvoiceStatus.value.filed ?? '-'}/${einvoiceStatus.value.total ?? '-'}`,
-      status: (einvoiceStatus.value.coverage_pct ?? 0) >= 100 ? '100%' : `${Math.round(einvoiceStatus.value.coverage_pct ?? 0)}%`,
-      severity: filingSeverity((einvoiceStatus.value.coverage_pct ?? 0) >= 100 ? 'Compliant' : 'Pending'),
-    },
-    {
       label: 'e-Waybill',
       value: `${formatNumber(ewaybillStatus.value.active)} active`,
-      status: (ewaybillStatus.value.pending ?? 0) > 0 ? `${ewaybillStatus.value.pending} Pending` : 'Active',
+      status: (ewaybillStatus.value.pending ?? 0) > 0 ? `${ewaybillStatus.value.pending} pending` : 'Active',
       severity: (ewaybillStatus.value.pending ?? 0) > 0 ? 'medium' : 'none',
     },
     {
-      label: 'TDS Challan',
+      label: 'TDS challan',
       value: formatCurrency(tdsChallans.value.total),
       status: tdsChallans.value.total > 0 ? 'Payable' : 'Settled',
       severity: 'none',
@@ -997,40 +1071,17 @@ const reconTable = computed(() => {
   ]
 })
 
-/** Reconciliation breakdown for col 3 score panel. */
-const reconRows = computed(() => [
-  { label: 'Matched', count: reconciliationScore.value.matched_count as number | undefined },
-  { label: 'Suggested', count: reconciliationScore.value.suggested_count as number | undefined },
-  { label: 'Unmatched', count: reconciliationScore.value.unmatched_count as number | undefined },
-  { label: 'Unactioned', count: reconciliationScore.value.unactioned_count as number | undefined },
-])
-
-/** Counterparty risk rows for col 3. */
-const counterpartyRows = computed(() => [
-  { label: 'Active in registry', value: formatNumber(counterpartyRisk.value.active), ink: '' },
-  { label: 'Cancelled', value: formatNumber(counterpartyRisk.value.cancelled), ink: (counterpartyRisk.value.cancelled ?? 0) > 0 ? 'text-ink-red-4' : '' },
-  { label: 'Suspended', value: formatNumber(counterpartyRisk.value.suspended), ink: '' },
-  { label: 'Blocked', value: formatNumber(counterpartyRisk.value.blocked), ink: (counterpartyRisk.value.blocked ?? 0) > 0 ? 'text-ink-red-4' : '' },
-])
-
-/** ITC utilisation rows for col 2. */
+/** ITC utilisation rows. The amount at risk is the ITC at risk tile, so it is not repeated here. */
 const itcRows = computed(() => [
-  { label: 'Accrued', amount: asNumber(itcHealth.value.accrued), ink: '' },
-  { label: 'Utilised', amount: asNumber(itcHealth.value.utilised), ink: '' },
-  { label: 'Balance', amount: asNumber(itcHealth.value.balance), ink: '' },
-  { label: 'At risk (unfiled supplier)', amount: asNumber(itcHealth.value.at_risk_supplier_unfiled), ink: (asNumber(itcHealth.value.at_risk_supplier_unfiled) ?? 0) > 0 ? 'text-ink-red-4' : '' },
+  { label: 'Accrued', amount: asNumber(itcHealth.value.accrued) },
+  { label: 'Utilised', amount: asNumber(itcHealth.value.utilised) },
+  { label: 'Balance', amount: asNumber(itcHealth.value.balance) },
+  { label: 'Of which at risk (supplier has not filed)', amount: asNumber(itcHealth.value.at_risk_supplier_unfiled) },
 ])
-
-/** % of accrued ITC that is at risk (unfiled supplier). */
-const itcAtRiskPct = computed((): number => {
-  const accrued = asNumber(itcHealth.value.accrued) ?? 0
-  const atRisk = asNumber(itcHealth.value.at_risk_supplier_unfiled) ?? 0
-  return accrued > 0 ? Math.round((atRisk / accrued) * 100 * 10) / 10 : 0
-})
 
 const tabBriefs = computed(() => data.value?.tab_briefs ?? {})
-const withCount = (n: unknown, text: string) => (typeof n === 'number' ? `${n.toLocaleString('en-US')} ${text}` : undefined)
-const monthLabel = (m: string) => new Date(`${m}-01T00:00:00`).toLocaleDateString('en-US', { month: 'short', year: 'numeric' })
+const withCount = (n: unknown, text: string) => (typeof n === 'number' ? `${fmtInt(n)} ${text}` : undefined)
+const monthLabel = formatMonth
 /** Months the Output GST table covers, straight from the payload rows. */
 const gstPeriod = computed(() => {
   const r = gstSummary.value
@@ -1042,7 +1093,7 @@ const gstRevenueTrend = computed(() => {
   const r = gstTable.value.rows
   if (r.length < 2 || !(r[0].revenue > 0)) return null
   const [first, last] = [r[0], r[r.length - 1]]
-  return `${monthLabel(last.month)} revenue ${formatCurrency(last.revenue)} against ${monthLabel(first.month)} ${formatCurrency(first.revenue)} (${formatPercent(((last.revenue - first.revenue) / first.revenue) * 100)}).`
+  return `${monthLabel(last.month)} revenue ${formatCurrency(last.revenue)} against ${monthLabel(first.month)} ${formatCurrency(first.revenue)} (${fmtSigned(variancePct(last.revenue, first.revenue), { unit: '%' })}).`
 })
 
 /** GSTR-1, GSTR-3B, e-Invoice IRN and e-Waybill as one progress list; every figure is a payload field or a ratio of two. */
@@ -1055,7 +1106,7 @@ const gstFilingRows = computed(() => {
     return {
       key,
       title: `${name} (periods due through ${r.due_through ? monthLabel(String(r.due_through)) : NO_VALUE})`,
-      chip: overdue > 0 ? `${overdue} overdue${owed.length ? ` · ${formatCurrency(owedTotal)}` : ''}` : String(r.status || 'No Data'),
+      chip: overdue > 0 ? `${overdue} overdue${owed.length ? ` · ${formatCurrency(owedTotal)}` : ''}` : returnStatus(r.status).label,
       severity: filingSeverity(r.status),
       pct: due > 0 ? (filed / due) * 100 : null,
       note: (due > 0 ? `${filed} of ${due} filed.` : 'No periods due in this window.')
@@ -1076,8 +1127,8 @@ const gstFilingRows = computed(() => {
     {
       key: 'einvoice',
       title: `e-Invoice IRN (${formatNumber(ei.total)} eligible invoices)`,
-      chip: (ei.coverage_pct ?? 0) >= 100 ? 'Covered' : 'Gap',
-      severity: ((ei.coverage_pct ?? 0) >= 100 ? 'none' : 'medium') as Severity,
+      chip: rateEinvoice(ei.coverage_pct, einvoiceTarget.value).label,
+      severity: rateEinvoice(ei.coverage_pct, einvoiceTarget.value).severity,
       pct: asNumber(ei.coverage_pct),
       note: `${formatNumber(ei.exempt)} exempt invoices excluded. ${formatNumber(ei.pending)} pending, ${formatNumber(ei.failed)} failed.`,
     },
@@ -1092,36 +1143,14 @@ const gstFilingRows = computed(() => {
   ]
 })
 
-/** Footnote under the cash bridge: the ITC balance and what is left once the at-risk credit is set aside. */
-const gstBridgeNote = computed(() => {
-  const bal = asNumber(itcHealth.value.balance)
-  if (bal == null) return null
-  const risk = asNumber(itcHealth.value.at_risk_supplier_unfiled) ?? 0
-  return `ITC balance ${formatCurrency(bal)} after utilisation (${formatPercent(itcHealth.value.utilization_pct)} used). Balance less ITC at risk: ${formatCurrency(bal - risk)}.`
-})
 const SCORE_TONE: Record<string, StatItem['tone']> = { none: 'pos', low: 'pos', medium: 'warn', high: 'neg', critical: 'neg' }
 const scoreTone = (score: number | null | undefined): StatItem['tone'] =>
   score == null ? undefined : SCORE_TONE[complianceSeverity(score)]
 const gstStrip = computed<StatItem[]>(() => [
-  { label: 'Net GST', amount: data.value?.net_gst ?? null, sublabel: gstPeriod.value ? `Net payable, ${gstPeriod.value}` : undefined },
-  { label: 'ITC At Risk', amount: itcHealth.value.at_risk_supplier_unfiled ?? null, sublabel: withCount(itcHealth.value.at_risk_invoice_count, 'invoices'), tone: (asNumber(itcHealth.value.at_risk_supplier_unfiled) ?? 0) > 0 ? 'neg' : undefined },
-  { label: 'e-Invoice Coverage', percent: einvoiceStatus.value.coverage_pct ?? null, sublabel: `${einvoiceStatus.value.filed ?? '-'} of ${einvoiceStatus.value.total ?? '-'} with IRN`, tone: scoreTone(einvoiceStatus.value.coverage_pct) },
-  { label: 'Recon Match Rate', percent: reconciliationScore.value.match_rate_pct ?? null, sublabel: withCount(reconciliationScore.value.unactioned_count, 'rows unactioned'), tone: scoreTone(reconciliationScore.value.match_rate_pct) },
-])
-const complianceStrip = computed<StatItem[]>(() => {
-  const score = data.value?.compliance_score
-  return [
-    { label: 'Compliance Score', value: score == null ? null : Math.round(score * 10) / 10, unit: '/100' },
-    { label: 'Open Actions', value: compliancePulse.value.open_items ?? null },
-    { label: 'Overdue Actions', value: compliancePulse.value.overdue ?? null },
-    { label: 'Total Exposure', amount: compliancePulse.value.exposure ?? null, sublabel: 'all open action items' },
-  ]
-})
-const tdsStrip = computed<StatItem[]>(() => [
-  { label: 'TDS Deducted', sublabel: 'on supplier bills', amount: tdsSummary.value.total_payable ?? null },
-  { label: 'RCM Gap', amount: rcmSummary.value.gap ?? null, sublabel: 'books vs portal' },
-  { label: 'TDS Receivable', amount: tdsSummary.value.receivable ?? null },
-  { label: 'PAN Exceptions', value: panSummary.value.suppliers_missing_pan ?? null },
+  { label: 'Net GST', amount: data.value?.net_gst ?? null, sublabel: gstPeriod.value ? `Net payable, ${gstPeriod.value}, closed and running months` : undefined },
+  { label: 'Input credit used', percent: asNumber(itcHealth.value.utilization_pct) ?? null, sublabel: 'Of credit accrued' },
+  { label: 'FY e-Invoice coverage', percent: einvoiceStatus.value.coverage_pct ?? null, sublabel: `${einvoiceStatus.value.filed ?? '-'} of ${einvoiceStatus.value.total ?? '-'} with IRN, ${irnWindow.value ?? 'this period'}`, target: `${einvoiceTarget.value}%`, tone: einvoiceTone(einvoiceStatus.value.coverage_pct) },
+  { label: 'Reconciliation match rate', percent: reconciliationScore.value.match_rate_pct ?? null, sublabel: withCount(reconciliationScore.value.unactioned_count, 'rows unactioned'), tone: scoreTone(reconciliationScore.value.match_rate_pct) },
 ])
 const nextInstalment = computed(() => {
   const today = new Date()
@@ -1133,1699 +1162,1292 @@ const nextInstalment = computed(() => {
   return null
 })
 const planningStrip = computed<StatItem[]>(() => {
-  const r2 = taxForecast.value.r_squared
+  const n = nextInstalment.value
+  const f0 = ((taxForecast.value.forecast ?? []) as TaxForecastRow[])[0]
   return [
-    { label: 'Next Instalment', value: nextInstalment.value?.s.due_date ?? null, sublabel: nextInstalment.value ? `${nextInstalment.value.s.label}, cumulative ${nextInstalment.value.s.cumulative_pct}%` : undefined },
-    { label: 'Days Remaining', value: nextInstalment.value?.days ?? null },
-    { label: 'GST Forecast R²', value: typeof r2 === 'number' ? Math.round(r2 * 100) / 100 : null, sublabel: 'trend fit' },
+    { label: 'Next instalment', value: n ? formatDate(n.s.due_date) : null, sublabel: n?.s.label },
+    { label: 'Time remaining', value: n ? fmtDays(n.days) : null },
+    { label: 'Cumulative due by then', percent: n ? asNumber(n.s.cumulative_pct) ?? null : null },
+    { label: 'Forecast net GST, next month', amount: f0 ? f0.projected_net_gst : null },
   ]
 })
-const actionsStrip = computed<StatItem[]>(() => [
-  { label: 'Open Actions', value: queueSummary.value.open ?? null },
-  { label: 'Total Exposure', amount: queueSummary.value.exposure ?? null, sublabel: 'from open items' },
-  { label: 'Overdue', value: queueSummary.value.overdue ?? null },
-  { label: 'Unassigned', value: queueSummary.value.unassigned ?? null, sublabel: 'no owner set' },
-])
+
+const tdsStrip = computed<StatItem[]>(() => {
+  const s = tdsSummary.value
+  return [
+    { label: 'TDS we owe on supplier bills', amount: asNumber(s.total_payable) ?? null },
+    { label: 'Deducted by customers', amount: asNumber(s.receivable) ?? null, sublabel: 'Recoverable with the deductor certificate' },
+    { label: 'Net position', amount: asNumber(s.net_position) ?? null },
+    { label: 'Challans on the calendar', amount: tdsChallans.value.rows.length ? tdsChallans.value.total : null, sublabel: withCount(tdsChallans.value.rows.length, 'periods') },
+  ]
+})
+
+const customsStrip = computed<StatItem[]>(() => {
+  const c = customsSummary.value
+  const unlinked = asNumber(c.unreconciled) ?? 0
+  return [
+    { label: 'Customs duty paid', amount: asNumber(c.documents) ? asNumber(c.customs_duty) ?? null : null },
+    { label: 'Bills of Entry', value: asNumber(c.documents) ?? null },
+    { label: 'Not linked to a purchase invoice', value: unlinked, tone: unlinked > 0 ? 'warn' : undefined },
+    { label: 'RCM, books against suppliers', amount: asNumber(rcmSummary.value.gap) ?? null, sublabel: 'Their filing, not our liability' },
+  ]
+})
+
+const actionsStrip = computed<StatItem[]>(() => {
+  const s = queueSummary.value
+  const overdue = asNumber(s.overdue) ?? 0
+  const unassigned = asNumber(s.unassigned) ?? 0
+  return [
+    { label: 'Open actions', value: asNumber(s.open) ?? null },
+    { label: 'At stake', amount: asNumber(s.exposure) ?? null },
+    { label: 'Overdue', value: overdue, sublabel: overdue > 0 ? `${formatCurrency(asNumber(s.overdue_exposure))} at stake` : undefined },
+    { label: 'Not yet assigned', value: unassigned },
+  ]
+})
+
+/** Per-tab exceptions that need a person, stated in words; the strip above gives the figures. */
+const tabAttention = computed<Record<string, AttentionItem[]>>(() => {
+  const overdueChallans = tdsChallans.value.rows.filter((r) => r.overdue)
+  const legalOverdue = asNumber(legalSummary.value.overdue) ?? 0
+  const unlinked = asNumber(customsSummary.value.unreconciled) ?? 0
+  const noPan = asNumber(panSummary.value.suppliers_missing_pan) ?? 0
+  return {
+    tds: overdueChallans.length
+      ? [{
+        severity: 'critical',
+        text: `${fmtInt(overdueChallans.length)} TDS ${overdueChallans.length === 1 ? 'challan is' : 'challans are'} overdue`,
+        consequence: `${formatCurrency(overdueChallans.reduce((s, r) => s + (asNumber(r.amount) ?? 0), 0))} deducted and not yet paid in. Interest accrues monthly.`,
+      }]
+      : [],
+    legal: legalOverdue > 0
+      ? [{ severity: 'critical', text: `${fmtInt(legalOverdue)} ${legalOverdue === 1 ? 'matter is' : 'matters are'} past the statutory reply date`, consequence: 'Reply or seek an extension before the authority decides ex parte.' }]
+      : [],
+    customs: unlinked > 0
+      ? [{ severity: 'medium', text: `${fmtInt(unlinked)} Bills of Entry are not linked to a purchase invoice`, consequence: 'Import IGST credit cannot be reconciled until each is linked.' }]
+      : [],
+    actions: noPan > 0
+      ? [{
+        severity: 'high',
+        text: `${fmtInt(noPan)} suppliers we deduct TDS from have no PAN on file`,
+        consequence: `${formatCurrency(asNumber(panSummary.value.exposure))} already deducted at the ordinary rate. Collect the PAN before the next challan.`,
+        link: { label: 'View suppliers', onClick: openPanDrillDown },
+      }]
+      : [],
+  }
+})
+
+/** The next five statutory dates still ahead, from the compliance calendar. */
+const upcomingDue = computed(() =>
+  complianceCalendar.value.filter((r) => r.status !== 'Filed' && r.status !== 'Overdue').slice(0, 5),
+)
+
+/** Percentages with an optional precision; a missing rate is a dash. */
+const rateText = (v: number | null | undefined, decimals = 1) => fmtPct(v, decimals)
+
+/** Closed months only, as the forecast does: the running month holds a part-month of invoices and would read as a collapse. */
+const monthlyGst = computed(() => {
+  const now = new Date()
+  const running = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+  const inputByMonth = new Map(
+    ((data.value?.input_tax ?? []) as { month: string; cgst?: number; sgst?: number; igst?: number }[]).map((r) => [
+      r.month,
+      (r.cgst ?? 0) + (r.sgst ?? 0) + (r.igst ?? 0),
+    ]),
+  )
+  return gstSummary.value
+    .filter((d) => d.month < running)
+    .map((d) => {
+      const output = (d.cgst ?? 0) + (d.sgst ?? 0) + (d.igst ?? 0)
+      const input = inputByMonth.get(d.month) ?? 0
+      return { month: d.month, output, input, net: output - input, pyNet: d.py_net_gst ?? null }
+    })
+})
+
+/** Signed change against a prior figure; null when there is nothing to divide by. */
+const pctChange = variancePct
+
+/**
+ * The Overview's figures. Money still owed and credit at risk are judged
+ * against zero, the compliance score against the 80 this page already calls
+ * good, and net GST against the same month last year when the ledger reaches
+ * back that far (the month before otherwise, and labelled so). The verdict
+ * states the action count, so none of these repeat it.
+ */
+const overviewStrip = computed<StatItem[]>(() => {
+  const od = outlookOverdue.value
+  const overdue = asNumber(od.total)
+  const atRisk = asNumber(itcHealth.value.at_risk_supplier_unfiled)
+  const [prev, last] = monthlyGst.value.slice(-2)
+  const month = last && prev ? formatMonth(last.month) : ''
+  const vsPrev = prev ? `vs ${formatMonth(prev.month)}` : undefined
+  const pyNet = last?.pyNet ?? null
+  return [
+    {
+      label: 'Overdue tax',
+      amount: overdue ?? null,
+      target: 0,
+      sublabel: (overdue ?? 0) > 0
+        ? `GST ${formatCurrency(asNumber(od.gst))}, TDS ${formatCurrency(asNumber(od.tds))}, interest accruing`
+        : undefined,
+      tone: (overdue ?? 0) > 0 ? 'neg' : undefined,
+    },
+    {
+      label: 'ITC at risk',
+      amount: atRisk ?? null,
+      target: 0,
+      sublabel: withCount(itcHealth.value.at_risk_invoice_count, 'invoices, supplier has not filed'),
+      tone: (atRisk ?? 0) > 0 ? 'neg' : undefined,
+    },
+    {
+      label: `Net GST, ${month} (closed month)`,
+      amount: last?.net ?? null,
+      delta: last && pyNet != null ? pctChange(last.net, pyNet) : last && prev ? pctChange(last.net, prev.net) : null,
+      deltaBasis: pyNet != null ? 'PY' : undefined,
+      deltaLabel: last && pyNet != null ? `vs ${formatMonth(priorYearMonth(last.month))}` : vsPrev,
+      higherIsBetter: false,
+    },
+    {
+      label: `Input credit, ${month} (closed month)`,
+      amount: last?.input ?? null,
+      delta: last && prev ? pctChange(last.input, prev.input) : null,
+      deltaLabel: vsPrev,
+      neutral: true,
+    },
+    { label: 'Compliance health', value: complianceScore.value, unit: '/100', target: '80/100', tone: scoreTone(complianceScore.value) },
+  ]
+})
+
+/** Figures the template will actually show; it sizes the loading skeleton. */
+const overviewKpiCount = computed(() => overviewStrip.value.filter((k) => Number.isFinite(k.delta) || k.target != null).length)
+
+const priorYearMonth = (m: string) => `${Number(m.slice(0, 4)) - 1}${m.slice(4)}`
+
+/**
+ * Net GST by month (actual, solid) against the same month a year earlier (PY), with the next
+ * three months continuing as forecast (dotted) inside its 95% prediction interval.
+ *
+ * The interval is two stacked areas: an invisible one up to the lower limit and a shaded one
+ * as wide as the interval. It fans out from the last actual month, where the uncertainty is zero.
+ */
+function netGstChart(actual: { month: string; net: number; pyNet?: number | null }[]): AxisChartConfig | null {
+  if (actual.length < 2) return null
+  const forecast = (taxForecast.value.forecast ?? []) as unknown as TaxForecastRow[]
+  const pyByMonth = new Map(((taxForecast.value.history ?? []) as { month: string; net_gst: number }[]).map((h) => [h.month, h.net_gst]))
+  const hasPy = actual.some((m) => m.pyNet != null)
+  const band = forecast.length > 0 && forecast.every((f) => f.lower != null && f.upper != null)
+  const rows: Record<string, unknown>[] = actual.map((m) => ({
+    month: formatMonth(m.month),
+    'Net GST': m.net,
+    ...(hasPy ? { 'Prior year': m.pyNet ?? null } : {}),
+    Forecast: null,
+    'Lower limit': null,
+    '95% range': null,
+  }))
+  if (forecast.length) {
+    const last = actual[actual.length - 1]
+    Object.assign(rows[rows.length - 1], { Forecast: last.net, ...(band ? { 'Lower limit': last.net, '95% range': 0 } : {}) })
+    for (const f of forecast) {
+      const m = forecastMonth(f)
+      rows.push({
+        month: formatMonth(m),
+        'Net GST': null,
+        ...(hasPy ? { 'Prior year': pyByMonth.get(priorYearMonth(m)) ?? null } : {}),
+        Forecast: f.projected_net_gst,
+        'Lower limit': band ? f.lower : null,
+        '95% range': band ? (f.upper ?? 0) - (f.lower ?? 0) : null,
+      })
+    }
+  }
+  // No scenario on the band: the forecast look hatches an area, which would stripe the interval.
+  const ink = scenarioInks()
+  const edge = { symbol: 'none', lineStyle: { width: 1, type: 'dotted', color: ink.lightLine } }
+  return {
+    data: rows,
+    title: '',
+    xAxis: { key: 'month', type: 'category' },
+    yAxis: { title: `Net GST, ${baseCurrency.value ?? ''}`.trim() },
+    annotations: taxForecastNotes.value,
+    series: [
+      { name: 'Net GST', type: 'line', scenario: 'AC', annotate: ['peak', 'low', 'latest'] },
+      ...(hasPy ? [{ name: 'Prior year', type: 'line' as const, scenario: 'PY' as const }] : []),
+      ...(forecast.length ? [{ name: 'Forecast', type: 'line' as const, scenario: 'FC' as const }] : []),
+      ...(band
+        ? [
+            { name: 'Lower limit', type: 'area' as const, color: ink.dark, fillOpacity: 0, showDataPoints: false, echartOptions: { stack: 'band', stackStrategy: 'all', areaStyle: { opacity: 0 }, ...edge } },
+            { name: '95% range', type: 'area' as const, color: ink.dark, fillOpacity: 0.1, showDataPoints: false, echartOptions: { stack: 'band', stackStrategy: 'all', areaStyle: { color: ink.dark, opacity: 0.1 }, ...edge } },
+          ]
+        : []),
+    ],
+  }
+}
+
+const overviewChartConfig = computed(() => netGstChart(monthlyGst.value))
+
+/** The planning tab's chart: the longer closed-month history the fit was built on, when the payload carries it. */
+const forecastChartConfig = computed(() => {
+  const history = (taxForecast.value.history ?? []) as { month: string; net_gst: number }[]
+  if (history.length < 2) return overviewChartConfig.value
+  const pyByMonth = new Map(history.map((h) => [h.month, h.net_gst]))
+  return netGstChart(history.map((h) => ({ month: h.month, net: h.net_gst, pyNet: pyByMonth.get(priorYearMonth(h.month)) ?? null })))
+})
+
+const overviewChartHint = computed(
+  () => 'Closed months against the same month a year earlier. The dotted line and band are the forecast for the next three. The running month is left out.',
+)
+
+const legalStrip = computed<StatItem[]>(() => {
+  const s = legalSummary.value
+  const overdue = asNumber(s.overdue) ?? 0
+  return [
+    { label: 'Open matters', value: asNumber(s.open) ?? null },
+    { label: 'Demand under review', amount: asNumber(s.exposure) ?? null },
+    { label: 'Provision held', amount: asNumber(s.provision) ?? null },
+    { label: 'Paid under protest', amount: asNumber(s.paid_under_protest) ?? null },
+    {
+      label: 'Replies due soon',
+      value: asNumber(s.due_soon) ?? null,
+      sublabel: `${formatNumber(s.overdue)} past the statutory date`,
+      tone: overdue > 0 ? 'neg' : undefined,
+    },
+  ]
+})
+
+const counterpartyFacts = computed(() => {
+  const c = counterpartyRisk.value
+  const row = (label: string, v: unknown, flag: boolean) => ({ label, value: formatNumber(asNumber(v) ?? 0), alert: flag && (asNumber(v) ?? 0) > 0 })
+  return [row('Active', c.active, false), row('Cancelled', c.cancelled, true), row('Suspended', c.suspended, true), row('Blocked', c.blocked, true)]
+})
+
+interface ExposureRow { label: string; figure: string; detail?: string; basis?: string; metric?: string; alert?: boolean }
+
+/**
+ * Amounts at stake. The IRN figure is given twice on purpose, each with the
+ * label the payload supplies: the in-window count can be clean while older
+ * invoices are still without one.
+ */
+const exposureRows = computed<ExposureRow[]>(() => {
+  const ei = einvoiceStatus.value
+  const ew = ewaybillStatus.value
+  const win = ei.window?.start && ei.window?.end ? `${formatDate(ei.window.start)} to ${formatDate(ei.window.end)}` : null
+  const pending = asNumber(ei.pending) ?? 0
+  const rows: ExposureRow[] = [
+    {
+      label: win ? `e-Invoices missing an IRN, ${win}` : 'e-Invoices missing an IRN',
+      figure: `${formatNumber(pending)} of ${formatNumber(ei.total)}`,
+      detail: `${formatCurrency(asNumber(ei.pending_value) ?? 0)}, Sec 122(1)`,
+      metric: 'irn_missing',
+      alert: pending > 0,
+    },
+  ]
+  const bl = ei.backlog
+  if (bl) {
+    const oldest = bl.oldest_posting_date ? `oldest posted ${formatDate(bl.oldest_posting_date)}` : null
+    rows.push({
+      label: 'IRN backlog (all time)',
+      basis: bl.basis,
+      figure: formatNumber(asNumber(bl.pending) ?? 0),
+      detail: [formatCurrency(asNumber(bl.pending_value) ?? 0), oldest].filter(Boolean).join(', '),
+      alert: (asNumber(bl.pending) ?? 0) > 0,
+    })
+  }
+  const ewPending = asNumber(ew.pending) ?? 0
+  rows.push({
+    label: `e-Waybills pending, invoices above ${formatCurrency(asNumber(einvoiceInfo.value.eway_bill_threshold_inr) ?? 50000)}`,
+    figure: formatNumber(ewPending),
+    metric: 'ewaybill_pending',
+    alert: ewPending > 0,
+  })
+  const atRisk = asNumber(itcHealth.value.at_risk_supplier_unfiled) ?? 0
+  rows.push({
+    label: 'ITC at risk, supplier has not filed',
+    figure: formatCurrency(atRisk),
+    detail: `${formatNumber(itcHealth.value.at_risk_invoice_count)} invoices, Sec 16(2)(aa)`,
+    metric: 'itc_at_risk',
+    alert: atRisk > 0,
+  })
+  rows.push({
+    label: '2A/2B rows awaiting action',
+    figure: formatNumber(asNumber(reconciliationScore.value.unactioned_count) ?? 0),
+    detail: reconciliationScore.value.data_through ? `Reconciled only to ${formatDate(reconciliationScore.value.data_through)}` : 'No 2A/2B data imported',
+    metric: 'reconciliation_unactioned',
+    alert: (asNumber(reconciliationScore.value.unactioned_count) ?? 0) > 0,
+  })
+  return rows
+})
+
+/** Every tab but Overview shows the server's brief in a banner; Overview carries its verdict in the hero. */
+const currentBrief = computed<Brief | null>(() => {
+  const brief = (tabBriefs.value as Record<string, Brief>)[activeTab.value] ?? null
+  // The GST strip states the same figures the brief's detail lines list.
+  return brief && activeTab.value === 'gst' ? { ...brief, details: undefined } : brief
+})
+
+const MATRIX_COLUMNS = ['reconciliation', 'filing', 'evidence', 'escalation'] as const
+
+const DOT_LABELS: Record<string, string> = { filed: 'Filed', overdue: 'Overdue', pending: 'Not filed yet', notdue: 'Not due', unknown: NOT_MEASURED }
+
+/** The e-invoice coverage target: the server's, else the 95% the Risk page also uses. */
+const einvoiceTarget = computed(() => asNumber(einvoiceInfo.value.coverage_target_pct) ?? EINVOICE_COVERAGE_TARGET)
+const einvoiceTone = (pct: number | null | undefined): StatItem['tone'] => {
+  const r = rateEinvoice(pct, einvoiceTarget.value)
+  return r.label === NOT_MEASURED ? undefined : r.severity === 'none' ? 'pos' : 'warn'
+}
+
+/** Where each tab's figures come from, and what they measure, for the IBCS page descriptor and source line. */
+const TAB_SOURCES: Record<string, string[]> = {
+  overview: ['ERPNext Sales Invoice', 'Purchase Invoice', 'GST Return Log', 'Tax action queue'],
+  gst: ['ERPNext Sales Invoice', 'Purchase Invoice', 'GST Return Log', 'GSTR-2A/2B reconciliation'],
+  compliance: ['GST Return Log', 'e-Invoice and e-Waybill records', 'GSTR-2A/2B reconciliation'],
+  tds: ['ERPNext TDS entries', 'TDS challan register'],
+  planning: ['ERPNext Sales Invoice', 'Purchase Invoice', 'Advance tax schedule (Income Tax Act, Sec 207)'],
+  legal: ['JKM Tax Legal Case register'],
+  customs: ['Bill of Entry', 'Purchase Invoice', 'GSTR-2A/2B reconciliation'],
+  actions: ['Tax action queue'],
+}
+const shellMeasure = computed(() => {
+  const cur = baseCurrency.value ?? ''
+  const by: Record<string, string> = {
+    overview: `Tax position in ${cur}`,
+    gst: `Output GST, input credit and net GST in ${cur}`,
+    compliance: 'Compliance coverage in % of eligible items',
+    tds: `TDS deducted in ${cur}`,
+    planning: `Effective GST rate in % and net GST in ${cur}`,
+    legal: `Exposure in ${cur}`,
+    customs: `Customs duty and reverse charge in ${cur}`,
+    actions: `Exposure at stake in ${cur}`,
+  }
+  return (by[activeTab.value] ?? '').trim()
+})
+const shellPeriod = computed(() => {
+  const p = fyContextLabel.value || gstPeriod.value || ''
+  if (!p) return undefined
+  return ['overview', 'planning'].includes(activeTab.value) ? `${p}, AC and FC` : `${p}, AC`
+})
+const RETRIEVED_ON = formatDate(new Date().toISOString().slice(0, 10))
+const sourceLine = computed(() => `Source: ${(TAB_SOURCES[activeTab.value] ?? []).join('; ')}. Retrieved ${RETRIEVED_ON}.`)
+
+const shellUnit = computed(() => `Company ledger, ${dateRangeOptions.find((o) => o.value === dateFilter.value)?.label ?? dateFilter.value}`)
+
+/** Definitions printed under each tab, so a composite figure is never shown without its rule. */
+const COMPLIANCE_RULE = 'Compliance health is a weighted score: e-invoice coverage 25, e-Waybill 15, filing 35, reconciliation 25.'
+const EFFECTIVE_RATE_RULE = 'Effective rate is output GST divided by revenue before GST.'
+const TAB_NOTES: Record<string, string> = {
+  overview: `${COMPLIANCE_RULE} Net GST is output GST less input credit, closed months only.`,
+  gst: `${EFFECTIVE_RATE_RULE} The latest month is to date.`,
+  compliance: COMPLIANCE_RULE,
+  planning: `${EFFECTIVE_RATE_RULE} The forecast is a straight-line trend on closed months, not a plan.`,
+  tds: 'Share is a section\'s TDS divided by total TDS deducted.',
+}
+
+/** CGST and SGST (intra-state) against IGST (inter-state), closed months, stacked. */
+const gstTaxMixConfig = computed<AxisChartConfig | null>(() => {
+  const rows = gstSummary.value.filter((d: GstSummaryRow) => d.month < RUNNING_MONTH)
+  if (rows.length < 2) return null
+  return {
+    data: rows.map((d: GstSummaryRow) => ({ month: formatMonth(d.month), 'CGST and SGST': (d.cgst ?? 0) + (d.sgst ?? 0), IGST: d.igst ?? 0 })),
+    title: '',
+    xAxis: { key: 'month', type: 'category' },
+    yAxis: { title: `Output GST, ${baseCurrency.value ?? ''}`.trim() },
+    stacked: true,
+    series: [
+      { name: 'CGST and SGST', type: 'bar', color: themeColor('--app-accent') },
+      { name: 'IGST', type: 'bar', color: themeColor('--app-muted-fill') },
+    ],
+  }
+})
+
+/** Closed months that have a revenue figure for the same month a year earlier. */
+const gstRevenueRows = computed(() =>
+  gstSummary.value.filter((d: GstSummaryRow) => d.month < RUNNING_MONTH && d.total_revenue != null && d.py_revenue != null),
+)
+
+/** Revenue before GST: this year in front of the same month last year (IBCS overlapped columns). */
+const gstRevenuePyConfig = computed<AxisChartConfig | null>(() => {
+  const rows = gstRevenueRows.value
+  if (rows.length < 2) return null
+  return {
+    data: rows.map((d: GstSummaryRow) => ({ month: formatMonth(d.month), 'Prior year': d.py_revenue, Revenue: d.total_revenue })),
+    title: '',
+    xAxis: { key: 'month', type: 'category' },
+    yAxis: { title: `Revenue before GST, ${baseCurrency.value ?? ''}`.trim() },
+    series: [
+      { name: 'Prior year', type: 'bar', scenario: 'PY' },
+      { name: 'Revenue', type: 'bar', scenario: 'AC', overlay: true },
+    ],
+  }
+})
+
+/** The signed gap to the same month last year, one bar a month: green above it, red below. */
+const gstRevenueVarianceConfig = computed<AxisChartConfig | null>(() => {
+  const rows = gstRevenueRows.value
+  if (rows.length < 2) return null
+  return {
+    data: rows.map((d: GstSummaryRow) => ({ month: formatMonth(d.month), 'Change on prior year': (d.total_revenue ?? 0) - (d.py_revenue ?? 0) })),
+    title: '',
+    xAxis: { key: 'month', type: 'category' },
+    yAxis: {},
+    series: [{ name: 'Change on prior year', type: 'bar', variance: 'up-good' }],
+  }
+})
+
+/** Reverse charge as a bridge: liability, the credit claimed against it, net cash, then the supplier-reported figure to compare. */
+const rcmBridgeRows = computed<BridgeRow[]>(() => {
+  const books = (rcmSummary.value.books ?? {}) as Record<string, unknown>
+  const liability = asNumber(books.liability)
+  const credit = asNumber(books.credit)
+  const rows: BridgeRow[] = []
+  if (liability != null) rows.push({ label: `Self-assessed liability, ${formatNumber(asNumber(books.invoices))} invoices`, kind: 'total', amount: liability })
+  if (credit != null) rows.push({ label: 'Less matching input credit claimed', kind: 'step', direction: 'neutral', amount: -credit })
+  return rows
+})
+/** The supplier-reported figure the books are compared with; it is a second total, not a step. */
+const rcmReportedRows = computed<BridgeRow[]>(() => {
+  const portal = (rcmSummary.value.portal ?? {}) as Record<string, unknown>
+  const reported = portal.available ? asNumber(portal.tax) : undefined
+  return reported != null ? [{ label: 'Reported as RCM by suppliers (GSTR-2A/2B)', kind: 'total', amount: reported }] : []
+})
+/** Both RCM panels measure against the larger of the two so lengths compare across them. */
+const rcmScaleMax = computed(() =>
+  Math.max(0, ...rcmBridgeRows.value.concat(rcmReportedRows.value).map((r) => Math.abs(r.amount ?? 0))),
+)
 </script>
 
 <template>
-  <div class="ink-fix flex flex-col h-full bg-surface-gray-1">
-    <div class="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between px-6 py-4 bg-surface-white border-b border-outline-gray-1">
-      <div>
-        <Breadcrumbs :items="[{ label: 'Tax Intelligence' }]" />
-        <h1 class="text-2xl font-bold text-ink-gray-9 mt-1">Tax Intelligence</h1>
-        <p class="text-sm text-ink-gray-6">
-          {{ fyContextLabel || 'India GST, TDS, ITC analytics, compliance monitoring, and tax planning' }}
-        </p>
-      </div>
-      <div class="flex flex-wrap items-center gap-3">
-        <Badge
-          v-if="hasData && (asNumber(queueSummary.overdue) ?? 0) > 0"
-          v-bind="severityBadge('critical')"
-          :label="`${formatNumber(queueSummary.overdue)} OVERDUE ACTION${(asNumber(queueSummary.overdue) ?? 0) !== 1 ? 'S' : ''}`"
-        />
-        <IntelligenceDateFilter v-model="dateFilter" :options="dateRangeOptions" />
+  <IntelligenceDashboardShell
+    :title="dashboardTitle(route.name)"
+    :subtitle="fyContextLabel || 'GST, TDS, input credit, compliance and tax planning'"
+    :unit="shellUnit"
+    :measure="shellMeasure"
+    :period="shellPeriod"
+    :updated-at="data?.generated_at || ''"
+    subject="tax data"
+    permission-hint="Ask an administrator for tax dashboard access."
+    :loading="loading"
+    :refreshing="refreshing"
+    :error="error"
+    :is-permission-error="isPermissionError"
+    :warming="warming"
+    :not-implemented="notImplemented"
+    :not-implemented-message="notImplementedMessage"
+    :has-data="hasData"
+    :kpi-count="activeTab === 'overview' ? overviewKpiCount : 4"
+    @retry="retry"
+  >
+    <template #actions>
+      <IntelligenceDateFilter v-model="dateFilter" :options="dateRangeOptions" />
+      <RefreshButton :loading="refreshing" @click="reload" />
+    </template>
 
-        <Button
-          :loading="refreshing"
-          variant="solid"
-          theme="gray"
-          @click="reload"
+    <div class="space-y-6 p-4 md:p-6">
+      <div class="min-w-0 overflow-x-auto"><Tabs v-model="activeTabIndex" :tabs="tabs" /></div>
+
+      <InsightBanner v-if="activeTab !== 'overview'" :brief="currentBrief" />
+
+      <!-- Overview: what is owed, what is late, what a person must do first. -->
+      <template v-if="activeTab === 'overview'">
+        <OverviewTemplate
+          :brief="overviewBrief"
+          :as-of="data?.generated_at"
+          :kpis="overviewStrip"
+          :currency="baseCurrency"
+          chart-title="Net GST by month"
+          :chart-hint="overviewChartHint"
+          :exceptions="overviewExceptions"
+          :empty="overviewEmpty"
+          :sources="TAB_SOURCES.overview"
+          :footnote="TAB_NOTES.overview"
+          :retrieved="data?.generated_at"
         >
-          <template #prefix><RefreshCcw class="w-4 h-4" /></template>
-          {{ refreshing ? 'Refreshing...' : 'Refresh Analysis' }}
-        </Button>
-      </div>
-    </div>
+          <template #empty>
+            <OverviewEmptyState
+              title="No tax activity in this range"
+              text="There are no GST invoices, filing records or open tax actions to show. Choose a longer range, or check that returns are being logged."
+              :steps="['Net GST by month', 'Filing status', 'Next due dates']"
+            />
+          </template>
 
-    <IntelligenceDashboardShell
-      :loading="loading"
-      :refreshing="refreshing"
-      :error="error"
-      :is-permission-error="isPermissionError"
-      :warming="warming"
-      :not-implemented="notImplemented"
-      :not-implemented-message="notImplementedMessage"
-      :has-data="hasData"
-      subject="tax data"
-      permission-hint="Ask an administrator for tax dashboard access."
-      @retry="retry"
-    >
-      <!-- Kept: this surface's first screen is a six-up tile grid with a status
-           line, not the default KPI strip. -->
-      <template #skeleton>
-        <div class="flex items-center justify-center flex-1 gap-4 py-16">
-          <div class="flex flex-col items-center gap-4">
-            <div class="grid grid-cols-3 gap-3 w-96">
-              <SkeletonBlock v-for="n in 6" :key="n" class="h-24 rounded-xl" />
-            </div>
-            <p class="text-sm text-ink-gray-6">Loading tax intelligence...</p>
-          </div>
-        </div>
-      </template>
+          <template v-if="overviewChartConfig" #chart>
+            <IntelligenceChart :config="overviewChartConfig" :value-format="(v) => formatMoney(v, baseCurrency, { compact: true })" class="h-64 lg:h-72" />
+          </template>
 
-      <div class="p-6">
-
-      <div class="grid grid-cols-2 md:grid-cols-3 wide:grid-cols-6 gap-3 mb-5">
-        <KpiCard
-          label="Compliance Health"
-          :value="data?.compliance_score" unit="/100"
-          :severity="complianceSeverity(data?.compliance_score)"
-          sublabel="e-Invoice, e-Waybill, filing, recon"
-        />
-        <KpiCard
-          label="Net GST (YTD)"
-          :amount="asNumber(data?.net_gst)"
-          :currency="baseCurrency"
-          sublabel="Output tax less input tax credit"
-        />
-        <KpiCard
-          label="ITC at Risk"
-          :amount="asNumber(itcHealth.at_risk_supplier_unfiled)"
-          :currency="baseCurrency"
-          :severity="(asNumber(itcHealth.at_risk_supplier_unfiled) ?? 0) > 0 ? 'high' : 'none'"
-          :sublabel="`Supplier unfiled · ${formatNumber(itcHealth.at_risk_invoice_count)} inv.`"
-        />
-        <KpiCard
-          label="Cash Due W1"
-          :amount="w1Amount"
-          :currency="baseCurrency"
-          :sublabel="w1SublabelText ?? 'No statutory payments this week'"
-        />
-        <KpiCard
-          label="Overdue Tax"
-          :amount="asNumber(outlookOverdue.total)"
-          :currency="baseCurrency"
-          :severity="(asNumber(outlookOverdue.total) ?? 0) > 0 ? 'critical' : 'none'"
-          sublabel="Interest accruing"
-        />
-        <KpiCard
-          label="Open Actions"
-          :value="asNumber(queueSummary.open)"
-          :severity="(asNumber(queueSummary.overdue) ?? 0) > 0 ? 'critical' : (asNumber(queueSummary.open) ?? 0) > 0 ? 'medium' : 'none'"
-          :sublabel="`${formatNumber(queueSummary.overdue)} overdue · ${formatCurrency(asNumber(queueSummary.exposure))} at stake`"
-        />
-      </div>
-
-      <div class="bg-surface-white rounded-lg border border-outline-gray-1 mb-6">
-        <Tabs v-model="activeTabIndex" :tabs="tabs" />
-
-        <div class="p-6">
-
-          <div v-if="activeTab === 'overview'" class="space-y-4">
-
-            <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
-
-              <div class="bg-surface-gray-2 rounded-lg border border-outline-gray-1 p-4 space-y-4">
-                <SectionHeader variant="caption" title="Filing Status" :level="3" />
-                <table class="w-full text-sm">
-                  <caption class="sr-only">Current filing status by return type</caption>
-                  <tbody class="divide-y divide-outline-gray-1">
-                    <tr v-for="row in overviewFilingRows" :key="row.label">
-                      <th scope="row" class="py-2 pr-3 text-left text-xs font-medium text-ink-gray-7 w-24">
-                        {{ row.label }}
-                      </th>
-                      <td class="py-2 pr-3 tnum text-xs text-ink-gray-8">{{ row.value }}</td>
-                      <td class="py-2 text-right">
-                        <Badge v-bind="severityBadge(row.severity)" :label="row.status" size="sm" />
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
+          <template #panels>
+            <section class="flex min-w-0 flex-col gap-3">
+              <SectionHeader title="Filing status" variant="caption" :level="3" />
+              <div class="flex-1 space-y-4 rounded-lg border border-outline-gray-1 bg-card p-4">
+                <ul class="divide-y divide-outline-gray-1" aria-label="Current filing status by return type">
+                  <li v-for="row in overviewFilingRows" :key="row.label" class="flex min-w-0 items-baseline gap-3 py-2 first:pt-0 last:pb-0">
+                    <span class="w-24 shrink-0 text-sm font-medium text-ink-gray-8">{{ row.label }}</span>
+                    <span class="tnum min-w-0 flex-1 text-sm text-ink-gray-8">{{ row.value }}</span>
+                    <StatusDot :severity="row.severity" :label="row.status" class="shrink-0 text-sm" />
+                  </li>
+                </ul>
 
                 <div v-if="gstr3bDots.length">
-                  <p class="text-xs font-medium text-ink-gray-6 mb-2">GSTR-3B (12 months)</p>
-                  <div class="flex flex-wrap gap-1.5" role="list" aria-label="GSTR-3B filing status by month">
-                    <div
-                      v-for="dot in gstr3bDots"
-                      :key="dot.key"
-                      class="flex flex-col items-center gap-0.5"
-                      role="listitem"
-                    >
-                      <div
-                        class="w-7 h-4 rounded-sm"
-                        :class="dotStatusClass(dot.status)"
-                        :aria-label="`${dot.label}: ${dot.status}`"
-                      />
-                      <span class="text-xs leading-none text-ink-gray-5" aria-hidden="true">{{ dot.label }}</span>
-                    </div>
-                  </div>
-                  <div class="mt-2 flex items-center gap-3 text-xs text-ink-gray-5" aria-hidden="true">
-                    <span class="flex items-center gap-1">
-                      <span class="inline-block w-3 h-2 rounded-sm bg-surface-green-2" />
-                      Filed
-                    </span>
-                    <span class="flex items-center gap-1">
-                      <span class="inline-block w-3 h-2 rounded-sm bg-surface-red-2" />
-                      Overdue
-                    </span>
-                    <span class="flex items-center gap-1">
-                      <span class="inline-block w-3 h-2 rounded-sm bg-surface-gray-2 border border-outline-gray-1" />
-                      Unknown
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              <div class="bg-surface-gray-2 rounded-lg border border-outline-gray-1 p-4 space-y-4">
-                <SectionHeader
-                  variant="caption"
-                  title="13-Week Tax Cash Outlook"
-                  hint="Statutory due dates · no projection"
-                  :level="3"
-                />
-
-                <!-- Micro-bars: proportional height from peak_amount -->
-                <div>
-                  <div class="flex items-end gap-px h-14" aria-hidden="true">
-                    <div
-                      v-for="week in outlookWeeks"
-                      :key="week.label"
-                      class="flex-1 flex flex-col items-center justify-end"
-                    >
-                      <div
-                        class="w-full rounded-t-sm motion-reduce:transition-none"
-                        :class="week.total > 0 ? 'bg-surface-gray-5' : 'bg-surface-gray-3'"
-                        :style="{
-                          height: week.total > 0 && (cashOutlook.peak_amount as number) > 0
-                            ? `${Math.max((week.total / (cashOutlook.peak_amount as number)) * 100, 10)}%`
-                            : '2px',
-                        }"
-                      />
-                    </div>
-                  </div>
-                  <div class="flex mt-0.5" aria-hidden="true">
-                    <div v-for="(week, idx) in outlookWeeks" :key="week.label + '-ax'" class="flex-1 text-center">
-                      <span v-if="[0, 3, 6, 9, 12].includes(idx)" class="text-xs text-ink-gray-5">{{ week.label }}</span>
-                    </div>
-                  </div>
-                  <p
-                    v-if="outlookWeeks.filter(w => w.total > 0).length <= 1"
-                    class="mt-1.5 text-xs text-ink-gray-5"
-                  >
-                    No further accrued tax falls due in the remaining
-                    {{ outlookWeeks.length - outlookWeeks.filter(w => w.total > 0).length }} weeks.
-                  </p>
-                </div>
-
-                <div
-                  v-if="(asNumber(outlookOverdue.total) ?? 0) > 0"
-                  class="rounded-lg border border-outline-red-2 bg-surface-red-1 px-3 py-2"
-                >
-                  <div class="flex items-baseline gap-2 flex-wrap">
-                    <Badge v-bind="severityBadge('critical')" label="Already overdue" size="sm" />
-                    <span class="tnum text-sm font-semibold text-ink-gray-9">
-                      {{ formatCurrency(asNumber(outlookOverdue.total)) }}
-                    </span>
-                  </div>
-                  <p class="mt-0.5 text-xs text-ink-gray-6">
-                    GST {{ formatCurrency(asNumber(outlookOverdue.gst)) }} ·
-                    TDS {{ formatCurrency(asNumber(outlookOverdue.tds)) }} ·
-                    interest accruing
-                  </p>
-                </div>
-
-                <div>
-                  <p class="text-xs font-medium text-ink-gray-6 mb-2 uppercase tracking-wide">ITC Utilisation</p>
-                  <dl class="space-y-1.5">
-                    <div v-for="row in itcRows" :key="row.label" class="flex items-baseline justify-between gap-2">
-                      <dt class="text-xs text-ink-gray-6 min-w-0 truncate">{{ row.label }}</dt>
-                      <dd
-                        class="tnum text-xs font-semibold shrink-0"
-                        :class="row.ink || 'text-ink-gray-8'"
-                      >
-                        {{ row.amount !== undefined ? formatCurrency(row.amount) : NO_VALUE }}
-                      </dd>
-                    </div>
-                  </dl>
-                  <div
-                    v-if="(asNumber(itcHealth.accrued) ?? 0) > 0"
-                    class="mt-2 h-2 bg-surface-gray-3 rounded-full overflow-hidden flex"
-                    :aria-label="`ITC utilised ${formatPercent(itcHealth.utilization_pct)}, at risk ${formatPercent(itcAtRiskPct)}`"
-                    role="img"
-                  >
-                    <div
-                      class="h-full bg-surface-green-2 motion-reduce:transition-none"
-                      :style="{ width: `${Math.min(itcHealth.utilization_pct ?? 0, 100)}%` }"
-                    />
-                    <div
-                      class="h-full bg-surface-amber-2 motion-reduce:transition-none"
-                      :style="{ width: `${Math.min(itcAtRiskPct, Math.max(0, 100 - (itcHealth.utilization_pct ?? 0)))}%` }"
-                    />
-                  </div>
-                  <p
-                    v-if="(asNumber(itcHealth.accrued) ?? 0) > 0"
-                    class="mt-1 text-xs text-ink-gray-5"
-                  >
-                    Utilised {{ formatPercent(itcHealth.utilization_pct) }} ·
-                    At risk {{ formatPercent(itcAtRiskPct) }}
-                  </p>
-                </div>
-              </div>
-
-              <div class="bg-surface-gray-2 rounded-lg border border-outline-gray-1 p-4 space-y-4">
-                <div>
-                  <SectionHeader variant="caption" title="Reconciliation Score" :level="3" />
-                  <div class="mt-2 flex items-start gap-4">
-                    <div class="shrink-0">
-                      <p class="text-3xl font-bold tnum text-ink-gray-9 leading-none">
-                        {{ reconciliationScore.match_rate_pct !== undefined ? reconciliationScore.match_rate_pct : NO_VALUE }}%
-                      </p>
-                      <p class="text-xs text-ink-gray-5 mt-1">2A/2B match rate</p>
-                      <Badge
-                        v-bind="readinessBadge(reconciliationScore.match_rate_pct as number | undefined)"
-                        :label="readinessBadge(reconciliationScore.match_rate_pct as number | undefined).label"
-                        size="sm"
-                        class="mt-1"
-                      />
-                    </div>
-                    <dl class="flex-1 space-y-1 min-w-0">
-                      <div v-for="row in reconRows" :key="row.label" class="flex justify-between gap-2 text-xs">
-                        <dt class="text-ink-gray-5 truncate">{{ row.label }}</dt>
-                        <dd class="tnum font-semibold text-ink-gray-8 shrink-0">{{ formatNumber(row.count) }}</dd>
-                      </div>
-                    </dl>
-                  </div>
-                  <div
-                    v-if="(asNumber(reconciliationScore.unmatched_count) ?? 0) > 0"
-                    class="mt-2 rounded-lg bg-surface-amber-2 px-3 py-2"
-                  >
-                    <p class="text-xs font-semibold text-ink-gray-8">
-                      Unmatched value: {{ formatCurrency(asNumber(reconciliationScore.unmatched_amount)) }}
-                    </p>
-                    <p class="text-xs text-ink-gray-6">
-                      {{ formatNumber(reconciliationScore.unmatched_count) }} rows ·
-                      data from {{ formatDate(String(reconciliationScore.data_from ?? '')) }}
-                    </p>
-                  </div>
-                </div>
-
-                <div>
-                  <p class="text-xs font-medium text-ink-gray-6 mb-2 uppercase tracking-wide">Counterparty Risk</p>
-                  <dl class="space-y-1.5">
-                    <div v-for="row in counterpartyRows" :key="row.label" class="flex justify-between gap-2 text-xs">
-                      <dt class="text-ink-gray-6">{{ row.label }}</dt>
-                      <dd class="tnum font-semibold shrink-0" :class="row.ink || 'text-ink-gray-8'">{{ row.value }}</dd>
-                    </div>
-                  </dl>
-                  <p
-                    v-if="(counterpartyRisk.transacted_at_risk_parties ?? 0) > 0"
-                    class="mt-1.5 text-xs text-ink-gray-5"
-                  >
-                    Transacted at-risk:
-                    {{ formatNumber(counterpartyRisk.transacted_at_risk_parties) }} parties ·
-                    {{ formatCurrency(asNumber(counterpartyRisk.transacted_at_risk_value)) }}
-                  </p>
-                </div>
-
-                <div>
-                  <p class="text-xs font-medium text-ink-gray-6 mb-2 uppercase tracking-wide">TDS &amp; TCS Position</p>
-                  <dl class="space-y-1">
-                    <div class="flex justify-between gap-2 text-xs">
-                      <dt class="text-ink-gray-6">Payable</dt>
-                      <dd class="tnum font-semibold text-ink-gray-8">{{ formatCurrency(asNumber(tdsSummary.total_payable)) }}</dd>
-                    </div>
-                    <div class="flex justify-between gap-2 text-xs">
-                      <dt class="text-ink-gray-6">Receivable</dt>
-                      <dd class="tnum font-semibold text-ink-gray-8">{{ formatCurrency(asNumber(tdsSummary.receivable)) }}</dd>
-                    </div>
-                    <div class="flex justify-between gap-2 text-xs border-t border-outline-gray-1 pt-1">
-                      <dt class="text-ink-gray-6">Net (payable)</dt>
-                      <dd
-                        class="tnum font-semibold shrink-0"
-                        :class="(asNumber(tdsSummary.net_position) ?? 0) < 0 ? 'text-ink-red-4' : 'text-ink-gray-8'"
-                      >
-                        {{ formatCurrency(Math.abs(asNumber(tdsSummary.net_position) ?? 0)) }}
-                      </dd>
-                    </div>
-                  </dl>
-                </div>
-              </div>
-            </div>
-
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-4">
-              <div class="flex flex-wrap items-center gap-3 justify-between">
-                <div class="flex items-center gap-2">
-                  <SectionHeader
-                    variant="caption"
-                    title="Priority action queue"
-                    hint="Owner, due date and money at stake"
-                    :level="3"
-                  />
-                  <Badge
-                    v-if="(asNumber(queueSummary.overdue) ?? 0) > 0"
-                    v-bind="severityBadge('critical')"
-                    :label="`${formatNumber(queueSummary.overdue)} overdue`"
-                    size="sm"
-                  />
-                </div>
-                <Button
-                  v-if="queueRows.length"
-                  variant="subtle"
-                  size="sm"
-                  @click="openQueueDrillDown()"
-                >
-                  View all {{ formatNumber(queueSummary.open) }}
-                </Button>
-              </div>
-
-              <div v-if="queueRows.length" class="mt-3 overflow-x-auto">
-                <table class="w-full text-sm">
-                  <caption class="sr-only">Open tax control actions, highest exposure first</caption>
-                  <thead class="bg-surface-gray-1 text-left text-xs uppercase tracking-wide text-ink-gray-6">
-                    <tr>
-                      <th scope="col" class="px-3 py-2 font-medium">Exception</th>
-                      <th scope="col" class="px-3 py-2 font-medium">Area</th>
-                      <th scope="col" class="px-3 py-2 font-medium text-right">At stake</th>
-                      <th scope="col" class="px-3 py-2 font-medium">Owner</th>
-                      <th scope="col" class="px-3 py-2 font-medium">Due</th>
-                      <th scope="col" class="px-3 py-2 font-medium">Plan state</th>
-                      <th scope="col" class="px-3 py-2 font-medium">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody class="divide-y divide-outline-gray-1">
-                    <tr
-                      v-for="row in queueRows"
-                      :key="row.name"
-                      class="align-top"
-                    >
-                      <td class="px-3 py-2.5">
-                        <p class="font-medium text-xs text-ink-gray-8 leading-snug">{{ row.title }}</p>
-                        <p class="mt-0.5 text-xs text-ink-gray-5">{{ row.name }}</p>
-                      </td>
-                      <td class="px-3 py-2.5 text-xs text-ink-gray-6">{{ row.area }}</td>
-                      <td class="px-3 py-2.5 text-right tnum text-xs font-semibold text-ink-gray-8">
-                        {{ formatCurrency(asNumber(row.exposure)) }}
-                      </td>
-                      <td class="px-3 py-2.5 text-xs">
-                        <span class="text-ink-gray-8">{{ row.owner_role || 'Unassigned' }}</span>
-                        <p v-if="!row.assigned_to" class="mt-0.5 text-ink-gray-5">No person assigned</p>
-                      </td>
-                      <td class="px-3 py-2.5 whitespace-nowrap text-xs text-ink-gray-7">
-                        {{ formatDate(row.due_date) }}
-                        <p
-                          v-if="row.due_in_days !== undefined && row.due_in_days !== null"
-                          class="mt-0.5"
-                          :class="row.overdue ? 'text-ink-red-4' : 'text-ink-gray-5'"
-                        >
-                          {{ row.overdue ? `${Math.abs(row.due_in_days)} days late` : `in ${row.due_in_days} days` }}
-                        </p>
-                      </td>
-                      <td class="px-3 py-2.5 text-xs text-ink-gray-6">{{ row.plan_state || '-' }}</td>
-                      <td class="px-3 py-2.5">
-                        <Badge
-                          v-bind="severityBadge(row.overdue ? 'critical' : prioritySeverity(row.priority))"
-                          :label="row.overdue ? 'Escalate' : (row.status || 'Open')"
-                          size="sm"
-                        />
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-
-              <p v-else class="mt-3 text-sm text-ink-gray-6">
-                No open tax exception on the control board. The detectors run
-                weekly against the whole ledger, not a rolling window.
-              </p>
-            </div>
-          </div>
-
-          <div v-if="activeTab === 'gst'" class="space-y-6">
-            <TabBrief :brief="tabBriefs.gst" :as-of="data?.generated_at" />
-            <StatStrip :items="gstStrip" :currency="baseCurrency" />
-            <div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
-              <div class="min-w-0 space-y-6">
-                <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-                  <SectionHeader variant="caption" :title="gstPeriod ? `Output GST: ${gstPeriod}` : 'Output GST'" :level="3" />
-                  <div v-if="gstSummary.length" class="mt-4 overflow-x-auto">
-                    <table class="w-full text-xs whitespace-nowrap [&_td]:!px-1.5 [&_th]:!px-1.5">
-                      <caption class="sr-only">Monthly GST: CGST, SGST, IGST, total and effective rate on revenue</caption>
-                      <thead class="bg-surface-gray-1">
-                        <tr>
-                          <th scope="col" class="px-3 py-2 text-left text-ink-gray-6">Month</th>
-                          <th scope="col" class="px-3 py-2 text-right text-ink-gray-6">CGST</th>
-                          <th scope="col" class="px-3 py-2 text-right text-ink-gray-6">SGST</th>
-                          <th scope="col" class="px-3 py-2 text-right text-ink-gray-6">IGST</th>
-                          <th scope="col" class="px-3 py-2 text-right text-ink-gray-6">Total</th>
-                          <th scope="col" class="px-3 py-2 text-right text-ink-gray-6">Rate</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <tr v-for="d in gstTable.rows" :key="d.month" class="border-b border-outline-gray-1">
-                          <th scope="row" class="px-3 py-2 text-left font-normal text-ink-gray-8">{{ monthLabel(d.month) }}</th>
-                          <td class="tnum px-3 py-2 text-right text-ink-gray-7">{{ formatCurrency(d.cgst) }}</td>
-                          <td class="tnum px-3 py-2 text-right text-ink-gray-7">{{ formatCurrency(d.sgst) }}</td>
-                          <td class="tnum px-3 py-2 text-right text-ink-gray-7">{{ formatCurrency(d.igst) }}</td>
-                          <td class="tnum px-3 py-2 text-right font-medium text-ink-gray-9">{{ formatCurrency(d.total) }}</td>
-                          <td class="tnum px-3 py-2 text-right text-ink-gray-7">{{ d.rate }}</td>
-                        </tr>
-                        <tr class="bg-surface-gray-1 font-medium">
-                          <th scope="row" class="px-3 py-2 text-left text-ink-gray-9">{{ gstTable.ytd.month }}</th>
-                          <td class="tnum px-3 py-2 text-right text-ink-gray-9">{{ formatCurrency(gstTable.ytd.cgst) }}</td>
-                          <td class="tnum px-3 py-2 text-right text-ink-gray-9">{{ formatCurrency(gstTable.ytd.sgst) }}</td>
-                          <td class="tnum px-3 py-2 text-right text-ink-gray-9">{{ formatCurrency(gstTable.ytd.igst) }}</td>
-                          <td class="tnum px-3 py-2 text-right text-ink-gray-9">{{ formatCurrency(gstTable.ytd.total) }}</td>
-                          <td class="tnum px-3 py-2 text-right text-ink-gray-9">{{ gstTable.ytd.rate }}</td>
-                        </tr>
-                      </tbody>
-                    </table>
-                    <p class="mt-3 text-xs text-ink-gray-6">
-                      Effective rate {{ gstTable.ytd.rate }} on revenue of {{ formatCurrency(gstTable.ytd.revenue) }}.{{ gstRevenueTrend ? ` ${gstRevenueTrend}` : '' }}
-                    </p>
-                  </div>
-                  <div v-else class="mt-4 py-6 text-center text-ink-gray-6">No GST data available</div>
-                </div>
-
-                <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-                  <SectionHeader variant="caption" title="GSTR Filing Status" hint="Returns due, e-Invoice IRN and e-Waybill" :level="3" />
-                  <ul class="mt-4 space-y-4">
-                    <li v-for="f in gstFilingRows" :key="f.key">
-                      <div class="flex items-center justify-between gap-3">
-                        <p class="text-sm font-medium text-ink-gray-9">{{ f.title }}</p>
-                        <Badge v-bind="severityBadge(f.severity)" :label="f.chip" size="sm" />
-                      </div>
-                      <div
-                        v-if="f.pct != null"
-                        class="mt-2 flex h-2 overflow-hidden rounded-full bg-surface-red-3"
-                        role="img"
-                        :aria-label="`${f.title}: ${formatPercent(f.pct)}`"
-                      >
-                        <div class="h-2 bg-surface-green-3" :style="{ width: `${Math.min(100, Math.max(0, f.pct))}%` }" />
-                      </div>
-                      <p class="mt-1 flex justify-between gap-3 text-xs text-ink-gray-6">
-                        <span>{{ f.note }}</span>
-                        <span class="tnum shrink-0">{{ formatPercent(f.pct) }}</span>
-                      </p>
+                  <h4 class="mb-2 text-sm font-medium text-ink-gray-8">GSTR-3B by month</h4>
+                  <ul class="flex flex-wrap gap-1.5" aria-label="GSTR-3B filing status by month">
+                    <li v-for="dot in gstr3bDots" :key="dot.key" class="flex flex-col items-center gap-1">
+                      <span class="block h-4 w-7 rounded-sm" :class="dotStatusClass(dot.status)" aria-hidden="true" />
+                      <span class="text-xs leading-none text-ink-gray-7" aria-hidden="true">{{ dot.label }}</span>
+                      <span class="sr-only">{{ dot.label }}: {{ DOT_LABELS[dot.status] }}</span>
+                    </li>
+                  </ul>
+                  <ul class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-gray-7" aria-hidden="true">
+                    <li v-for="(label, status) in DOT_LABELS" :key="status" class="flex items-center gap-1.5">
+                      <span class="inline-block h-2 w-3 rounded-sm" :class="dotStatusClass(status)" />{{ label }}
                     </li>
                   </ul>
                 </div>
               </div>
-
-              <div class="min-w-0 space-y-6">
-                <div v-if="gstBridgeConfig" class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-                  <SectionHeader variant="caption" title="GST Cash Bridge" hint="Output GST less input tax credit, and the credit at risk" :level="3" />
-                  <IntelligenceChart :config="gstBridgeConfig" :value-format="(v) => formatMoney(v, baseCurrency)" class="mt-4 h-52 sm:h-64" />
-                  <p v-if="gstBridgeNote" class="mt-3 text-xs text-ink-gray-6">{{ gstBridgeNote }}</p>
-                </div>
-
-                <div v-if="asNumber(reconciliationScore.total_count)" class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-                  <SectionHeader
-                    variant="caption"
-                    title="2A/2B Reconciliation"
-                    :hint="`Data runs ${reconciliationScore.data_from ? formatDate(String(reconciliationScore.data_from)) + ' to ' : 'to '}${formatDate(String(reconciliationScore.data_through ?? ''))}`"
-                    :level="3"
-                  />
-                  <div class="overflow-x-auto mt-4">
-                    <table class="w-full text-sm">
-                      <thead class="bg-surface-gray-1">
-                        <tr>
-                          <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Status</th>
-                          <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Rows</th>
-                          <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Amount</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <tr v-for="r in reconTable" :key="r.label" class="border-b border-outline-gray-1">
-                          <td class="px-4 py-2 text-ink-gray-8">
-                            <span class="mr-2 inline-block h-2 w-2 rounded-full align-middle" :class="severityFill(r.severity)" aria-hidden="true" />{{ r.label }}
-                          </td>
-                          <td class="tnum px-4 py-2 text-right text-ink-gray-7">{{ formatNumber(r.count) }}</td>
-                          <td class="tnum px-4 py-2 text-right text-ink-gray-8">{{ formatCurrency(r.amount) }}</td>
-                        </tr>
-                        <tr class="border-b border-outline-gray-1 font-medium">
-                          <td class="px-4 py-2 text-ink-gray-8">Total rows</td>
-                          <td class="tnum px-4 py-2 text-right text-ink-gray-8">{{ formatNumber(reconciliationScore.total_count) }}</td>
-                          <td class="px-4 py-2 text-right text-ink-gray-7">{{ NO_VALUE }}</td>
-                        </tr>
-                        <tr class="bg-surface-gray-1 font-medium">
-                          <td class="px-4 py-2 text-ink-red-4">Unactioned</td>
-                          <td class="tnum px-4 py-2 text-right text-ink-red-4">{{ formatNumber(reconciliationScore.unactioned_count) }}</td>
-                          <td class="px-4 py-2 text-right text-ink-gray-7">{{ NO_VALUE }}</td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-
-                <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-                  <!-- Row count comes from the server cap (`HSN_TOP_N`), so the
-                       title counts what rendered rather than restating a
-                       constant the payload could stop honouring. -->
-                  <SectionHeader
-                    variant="caption"
-                    :title="hsnSummary.length ? `HSN Summary (Top ${hsnSummary.length} by Revenue)` : 'HSN Summary'"
-                    :level="3"
-                  />
-                  <div class="overflow-x-auto mt-4">
-                    <table class="w-full text-sm">
-                      <thead class="bg-surface-gray-1">
-                        <tr>
-                          <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">HSN Code</th>
-                          <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Revenue (Pre-GST)</th>
-                          <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Actual GST</th>
-                          <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Eff. Rate</th>
-                          <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Invoices</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <tr
-                          v-for="hsn in hsnSummary"
-                          :key="hsn.hsn_code"
-                          class="border-b border-outline-gray-1 hover:bg-surface-gray-1 cursor-pointer transition-colors motion-reduce:transition-none"
-                          tabindex="0"
-                          @click="openHsnDrillDown(hsn)"
-                          @keydown.enter="openHsnDrillDown(hsn)"
-                        >
-                          <td class="px-4 py-2 font-medium text-ink-gray-8">{{ hsn.hsn_code || NO_VALUE }}</td>
-                          <td class="tnum px-4 py-2 text-right text-ink-gray-7">{{ formatCurrency(hsn.revenue) }}</td>
-                          <td class="tnum px-4 py-2 text-right text-ink-gray-7">{{ formatCurrency(hsn.actual_gst) }}</td>
-                          <td class="px-4 py-2 text-right">
-                            <Badge
-                              v-bind="severityBadge(hsnRateSeverity(hsn.effective_gst_rate))"
-                              :label="formatPercent(hsn.effective_gst_rate)"
-                              size="sm"
-                            />
-                          </td>
-                          <td class="tnum px-4 py-2 text-right text-ink-gray-7">{{ formatNumber(hsn.invoice_count) }}</td>
-                        </tr>
-                        <tr v-if="!hsnSummary.length">
-                          <td colspan="5" class="px-4 py-6 text-center text-ink-gray-6">No HSN data available</td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <TabActions class="mt-6" :actions="tabBriefs.gst?.actions" />
-          </div>
-
-          <div v-if="activeTab === 'compliance'" class="space-y-6">
-            <TabBrief :brief="tabBriefs.compliance" :as-of="data?.generated_at" />
-            <StatStrip :items="complianceStrip" :currency="baseCurrency" />
-
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-4">
-              <SectionHeader
-                variant="caption"
-                title="Compliance coverage matrix"
-                hint="Reconciliation, filing, evidence and escalation per tax area"
-                :level="3"
-              />
-              <div class="mt-3 overflow-x-auto">
-                <table class="w-full text-sm">
-                  <caption class="sr-only">Control status by tax area</caption>
-                  <thead class="bg-surface-gray-1 text-left text-xs uppercase tracking-wide text-ink-gray-6">
-                    <tr>
-                      <th scope="col" class="px-3 py-2 font-medium">Area</th>
-                      <th scope="col" class="px-3 py-2 font-medium">Status</th>
-                      <th scope="col" class="px-3 py-2 font-medium">Reconciliation</th>
-                      <th scope="col" class="px-3 py-2 font-medium">Filing</th>
-                      <th scope="col" class="px-3 py-2 font-medium">Evidence</th>
-                      <th scope="col" class="px-3 py-2 font-medium">Escalates to</th>
-                      <th scope="col" class="px-3 py-2 font-medium text-right">Open</th>
-                    </tr>
-                  </thead>
-                  <tbody class="divide-y divide-outline-gray-1">
-                    <tr v-for="row in complianceMatrix" :key="row.area">
-                      <th scope="row" class="px-3 py-2.5 text-left text-xs font-medium text-ink-gray-8">
-                        {{ row.area }}
-                      </th>
-                      <td class="px-3 py-2.5">
-                        <Badge v-bind="severityBadge(matrixSeverity(row.status))" :label="row.status" size="sm" />
-                      </td>
-                      <td
-                        v-for="cell in ['reconciliation', 'filing', 'evidence', 'escalation']"
-                        :key="cell"
-                        class="px-3 py-2.5 text-xs"
-                      >
-                        <template v-if="matrixCell(row, cell).value === null">
-                          <span class="text-ink-gray-5">—</span>
-                        </template>
-                        <template v-else>
-                          <span class="text-ink-gray-8">{{ matrixCellText(row, cell) }}</span>
-                        </template>
-                        <p class="mt-0.5 text-ink-gray-5">{{ matrixCell(row, cell).note }}</p>
-                      </td>
-                      <td class="px-3 py-2.5 text-right tnum text-xs text-ink-gray-8">
-                        {{ formatNumber(row.open_actions) }}
-                        <p v-if="(asNumber(row.exposure) ?? 0) > 0" class="mt-0.5 text-ink-gray-5">
-                          {{ formatCurrency(asNumber(row.exposure)) }}
-                        </p>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-            <!--
-              Exposure in rupees, above the coverage percentages.
-              A coverage figure tells you a ratio; a CFO needs the amount at
-              stake and the provision that puts it there.
-            -->
-            <section aria-labelledby="exposure-heading">
-              <SectionHeader
-                id="exposure-heading"
-                variant="caption"
-                title="Quantified exposure"
-                hint="Amounts at stake, with the provision each one arises under"
-                :level="3"
-              />
-              <div class="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-                <KpiCard
-                  label="Invoices missing a required IRN"
-                  :value="`${einvoiceStatus.pending ?? 0} of ${einvoiceStatus.total ?? 0}`"
-                  :severity="(einvoiceStatus.pending ?? 0) > 0 ? 'critical' : 'none'"
-                  :sublabel="`${formatCurrency(einvoiceStatus.pending_value ?? 0)} · Sec 122(1)`"
-                  :clickable="true"
-                  @click="drillDown.open(TAX_ENDPOINT, 'Invoices missing a required IRN', { metric: 'irn_missing', period: dateFilter })"
-                />
-                <KpiCard
-                  label="e-Waybills pending"
-                  :value="String(ewaybillStatus.pending ?? 0)"
-                  :severity="(ewaybillStatus.pending ?? 0) > 0 ? 'high' : 'none'"
-                  :sublabel="`Threshold ₹${(einvoiceInfo.eway_bill_threshold_inr ?? 50000).toLocaleString('en-IN')}`"
-                  :clickable="true"
-                  @click="drillDown.open(TAX_ENDPOINT, 'e-Waybills pending', { metric: 'ewaybill_pending', period: dateFilter })"
-                />
-                <KpiCard
-                  label="ITC at risk, supplier has not filed"
-                  :value="formatCurrency(itcHealth.at_risk_supplier_unfiled ?? 0)"
-                  :severity="(itcHealth.at_risk_supplier_unfiled ?? 0) > 0 ? 'high' : 'none'"
-                  sublabel="Sec 16(2)(aa)"
-                  :clickable="true"
-                  @click="drillDown.open(TAX_ENDPOINT, 'ITC at risk, supplier has not filed', { metric: 'itc_at_risk', period: dateFilter })"
-                />
-                <KpiCard
-                  label="2A/2B rows awaiting action"
-                  :value="formatNumber(reconciliationScore.unactioned_count ?? 0)"
-                  :severity="(reconciliationScore.unactioned_count ?? 0) > 0 ? 'medium' : 'none'"
-                  :sublabel="
-                    reconciliationScore.data_through
-                      ? `Reconciled only to ${formatDate(reconciliationScore.data_through)}`
-                      : 'No 2A/2B data imported'
-                  "
-                  :clickable="true"
-                  @click="drillDown.open(TAX_ENDPOINT, '2A/2B rows awaiting action', { metric: 'reconciliation_unactioned', period: dateFilter })"
-                />
-              </div>
-
-              <!--
-                Counterparty registration health. Credit taken against a
-                cancelled or suspended GSTIN is challenged regardless of how
-                clean our own books are.
-              -->
-              <div class="mt-4 rounded-lg border border-outline-gray-1 bg-card p-4">
-                <div class="flex flex-wrap items-baseline justify-between gap-2">
-                  <p class="text-sm font-medium text-ink-gray-8">
-                    Counterparty GSTIN registry
-                  </p>
-                  <p class="text-sm text-ink-gray-6">
-                    {{ formatNumber(counterpartyRisk.registry_total ?? 0) }} tracked
-                  </p>
-                </div>
-                <dl class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  <div>
-                    <dt class="text-sm text-ink-gray-6">Active</dt>
-                    <dd class="tnum text-lg font-semibold text-ink-gray-9">
-                      {{ formatNumber(counterpartyRisk.active ?? 0) }}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt class="text-sm text-ink-gray-6">Cancelled</dt>
-                    <dd class="tnum text-lg font-semibold" :class="deltaInk(-(counterpartyRisk.cancelled ?? 0))">
-                      {{ formatNumber(counterpartyRisk.cancelled ?? 0) }}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt class="text-sm text-ink-gray-6">Suspended</dt>
-                    <dd class="tnum text-lg font-semibold text-ink-gray-9">
-                      {{ formatNumber(counterpartyRisk.suspended ?? 0) }}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt class="text-sm text-ink-gray-6">Blocked, Rule 86A</dt>
-                    <dd class="tnum text-lg font-semibold" :class="deltaInk(-(counterpartyRisk.blocked ?? 0))">
-                      {{ formatNumber(counterpartyRisk.blocked ?? 0) }}
-                    </dd>
-                  </div>
-                </dl>
-                <p class="mt-3 text-sm text-ink-gray-6">
-                  <template v-if="(counterpartyRisk.transacted_at_risk_parties ?? 0) > 0">
-                    {{ formatNumber(counterpartyRisk.transacted_at_risk_parties ?? 0) }} of these were
-                    transacted with this period, worth
-                    {{ formatCurrency(counterpartyRisk.transacted_at_risk_value ?? 0) }}.
-                  </template>
-                  <template v-else>
-                    None of the cancelled, suspended or blocked registrations were
-                    transacted with this period.
-                  </template>
-                </p>
-              </div>
             </section>
 
-            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-4">
-                <div class="flex items-center justify-between mb-1">
-                  <p class="text-sm text-ink-gray-6">e-Invoice Coverage</p>
-                  <Badge
-                    theme="gray"
-                    variant="subtle"
-                    :label="'Mandatory: ₹' + (einvoiceInfo.mandatory_threshold_crore || 5) + ' Cr AATO'"
-                    size="sm"
-                  />
+            <section class="flex min-w-0 flex-col gap-3">
+              <SectionHeader title="Next due dates" hint="Statutory dates not yet filed" variant="caption" :level="3" />
+              <div class="flex-1 space-y-3 rounded-lg border border-outline-gray-1 bg-card p-4">
+                <DateCalendar v-if="upcomingDue.length" :rows="upcomingDue" />
+                <p v-else class="text-sm text-ink-gray-7">No statutory date is pending in this range.</p>
+                <RouterLink :to="complianceTabLink" class="inline-flex min-h-6 items-center text-sm font-medium text-accent-strong underline underline-offset-2">Full calendar in Compliance</RouterLink>
+              </div>
+            </section>
+          </template>
+        </OverviewTemplate>
+      </template>
+
+      <!-- GST: what is owed, the credit that reduces it, and whether the returns support it. -->
+      <template v-else-if="activeTab === 'gst'">
+        <StatStrip :items="gstStrip" :currency="baseCurrency" />
+
+        <p v-if="irnBasisNote" class="max-w-3xl text-sm text-ink-gray-7">{{ irnBasisNote }}</p>
+
+        <section class="min-w-0 space-y-3">
+          <SectionHeader :title="gstPeriod ? `Output GST by month, ${gstPeriod}` : 'Output GST by month'" variant="caption" :level="2" />
+          <div v-if="gstSummary.length" class="space-y-2">
+            <div class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
+              <List
+                :columns="['minmax(5.5rem,1fr)', 'minmax(6rem,1fr)', 'minmax(6rem,1fr)', 'minmax(6rem,1fr)', 'minmax(6.5rem,1fr)', '4.5rem']"
+                class="min-w-[560px] whitespace-nowrap text-sm"
+                aria-label="Monthly GST: CGST, SGST, IGST, total and effective rate on revenue"
+              >
+                <ListHeader>
+                  <ListHeaderCell>Month</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">CGST</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">SGST</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">IGST</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Total</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Rate</ListHeaderCell>
+                </ListHeader>
+                <ListRows :items="gstTable.rows" row-key="month" v-slot="{ item: d, value }">
+                  <ListRow :value="value" class="py-2">
+                    <ListCell class="text-ink-gray-8">{{ monthLabel(d.month) }}<span v-if="d.month >= RUNNING_MONTH" class="text-ink-gray-6">, to date</span></ListCell>
+                    <ListCell class="tnum justify-end text-ink-gray-7">{{ formatCurrency(d.cgst) }}</ListCell>
+                    <ListCell class="tnum justify-end text-ink-gray-7">{{ formatCurrency(d.sgst) }}</ListCell>
+                    <ListCell class="tnum justify-end text-ink-gray-7">{{ formatCurrency(d.igst) }}</ListCell>
+                    <ListCell class="tnum justify-end font-medium text-ink-gray-9">{{ formatCurrency(d.total) }}</ListCell>
+                    <ListCell class="tnum justify-end text-ink-gray-7">{{ rateText(d.rate) }}</ListCell>
+                  </ListRow>
+                </ListRows>
+                <ListRow class="bg-surface-gray-1 py-2 font-medium">
+                  <ListCell class="text-ink-gray-9">{{ gstTable.ytd.month }}</ListCell>
+                  <ListCell class="tnum justify-end text-ink-gray-9">{{ formatCurrency(gstTable.ytd.cgst) }}</ListCell>
+                  <ListCell class="tnum justify-end text-ink-gray-9">{{ formatCurrency(gstTable.ytd.sgst) }}</ListCell>
+                  <ListCell class="tnum justify-end text-ink-gray-9">{{ formatCurrency(gstTable.ytd.igst) }}</ListCell>
+                  <ListCell class="tnum justify-end text-ink-gray-9">{{ formatCurrency(gstTable.ytd.total) }}</ListCell>
+                  <ListCell class="tnum justify-end text-ink-gray-9">{{ rateText(gstTable.ytd.rate) }}</ListCell>
+                </ListRow>
+              </List>
+            </div>
+            <p class="text-sm text-ink-gray-7">
+              Effective rate {{ rateText(gstTable.ytd.rate) }} on revenue of {{ formatCurrency(gstTable.ytd.revenue) }}.{{ gstRevenueTrend ? ` ${gstRevenueTrend}` : '' }}
+            </p>
+            <div v-if="gstTaxMixConfig || (gstRevenuePyConfig && gstRevenueVarianceConfig)" class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+              <div v-if="gstTaxMixConfig" class="min-w-0 space-y-2 rounded-lg border border-outline-gray-1 bg-card p-4">
+                <h3 class="text-sm font-medium text-ink-gray-9">Output GST by month and tax type</h3>
+                <IntelligenceChart :config="gstTaxMixConfig" :value-format="(v) => formatMoney(v, baseCurrency, { compact: true })" class="h-52 sm:h-64 lg:h-[26.5rem]" />
+              </div>
+              <div v-if="gstRevenuePyConfig && gstRevenueVarianceConfig" class="min-w-0 space-y-2 rounded-lg border border-outline-gray-1 bg-card p-4">
+                <h3 class="text-sm font-medium text-ink-gray-9">Revenue before GST against the same month last year</h3>
+                <IntelligenceChart :config="gstRevenuePyConfig" :value-format="(v) => formatMoney(v, baseCurrency, { compact: true })" class="h-52 sm:h-64" />
+                <IntelligenceChart :config="gstRevenueVarianceConfig" :value-format="(v) => formatMoney(v, baseCurrency, { compact: true })" class="h-32 sm:h-40" />
+              </div>
+            </div>
+          </div>
+          <p v-else class="text-sm text-ink-gray-7">No GST data in this period.</p>
+        </section>
+
+        <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <section v-if="gstBridgeRows" class="min-w-0 space-y-3">
+            <SectionHeader title="Output GST to net GST payable" hint="At risk: input credit whose supplier has not filed" variant="caption" :level="2" />
+            <div class="rounded-lg border border-outline-gray-1 bg-card p-4">
+              <WaterfallRows :rows="gstBridgeRows" :currency="baseCurrency" total="Net GST payable" aria-label="Output GST to net GST payable" />
+              <dl class="mt-3 space-y-1.5 border-t border-outline-gray-1 pt-3 text-sm">
+                <div v-for="row in itcRows" :key="row.label" class="flex items-baseline justify-between gap-3">
+                  <dt class="text-ink-gray-7">{{ row.label }}</dt>
+                  <dd class="tnum font-medium text-ink-gray-9">{{ row.amount === undefined ? NO_VALUE : formatCurrency(row.amount) }}</dd>
                 </div>
-                <p class="text-2xl font-bold text-ink-gray-9">
-                  {{ formatPercent(einvoiceStatus.coverage_pct) }}
-                </p>
-                <Badge
-                  v-bind="readinessBadge(einvoiceStatus.coverage_pct)"
-                  :label="readinessBadge(einvoiceStatus.coverage_pct).label"
-                  size="sm"
-                  class="mt-1"
-                />
+              </dl>
+            </div>
+          </section>
+
+          <section class="min-w-0 space-y-3">
+            <SectionHeader title="Returns and e-documents" hint="Share of each obligation completed" variant="caption" :level="2" />
+            <ul class="space-y-4 rounded-lg border border-outline-gray-1 bg-card p-4">
+              <li v-for="f in gstFilingRows" :key="f.key">
+                <div class="flex items-center justify-between gap-3">
+                  <h3 class="min-w-0 text-sm font-medium text-ink-gray-9">{{ f.title }}</h3>
+                  <StatusDot :severity="f.severity" :label="f.chip" class="shrink-0 text-sm" />
+                </div>
                 <div
-                  class="w-full bg-surface-gray-2 rounded-full h-2 mt-3"
+                  v-if="f.pct != null"
+                  class="mt-2 h-2 overflow-hidden rounded-full bg-surface-gray-2"
                   role="img"
-                  :aria-label="'e-Invoice coverage ' + formatPercent(einvoiceStatus.coverage_pct)"
+                  :aria-label="`${f.title}: ${formatPercent(f.pct)}`"
                 >
-                  <div
-                    class="h-2 rounded-full transition-all motion-reduce:transition-none"
-                    :class="severityFill(complianceSeverity(einvoiceStatus.coverage_pct))"
-                    :style="{ width: `${Math.min(einvoiceStatus.coverage_pct || 0, 100)}%` }"
-                  />
+                  <div class="h-2 bg-accent-strong" :style="{ width: `${Math.min(100, Math.max(0, f.pct))}%` }" />
                 </div>
-                <div class="mt-3 grid grid-cols-3 gap-2 text-center text-xs">
-                  <div><p class="text-ink-gray-6">Filed</p><p class="font-bold text-ink-gray-8">{{ formatNumber(einvoiceStatus.filed) }}</p></div>
-                  <div><p class="text-ink-gray-6">Pending</p><p class="font-bold text-ink-gray-7">{{ formatNumber(einvoiceStatus.pending) }}</p></div>
-                  <div><p class="text-ink-gray-6">Failed</p><p class="font-bold text-ink-gray-7">{{ formatNumber(einvoiceStatus.failed) }}</p></div>
-                </div>
-                <p v-if="einvoiceInfo.upload_30day_threshold_crore" class="mt-2 text-xs text-ink-gray-6">
-                  ₹{{ einvoiceInfo.upload_30day_threshold_crore }} Cr: upload within
-                  {{ einvoiceInfo.upload_within_days }} days (from {{ einvoiceInfo.upload_30day_mandatory_from }})
+                <p class="mt-1 flex justify-between gap-3 text-sm text-ink-gray-7">
+                  <span class="min-w-0">{{ f.note }}</span>
+                  <span class="tnum shrink-0">{{ f.pct == null ? NO_VALUE : formatPercent(f.pct) }}</span>
                 </p>
-              </div>
-
-              <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-4">
-                <p class="text-sm text-ink-gray-6">e-Waybill Status</p>
-                <div class="mt-3 grid grid-cols-3 gap-2 text-center">
-                  <div class="p-2 bg-surface-gray-1 rounded-lg">
-                    <p class="text-xs text-ink-gray-6">Total</p>
-                    <p class="text-lg font-bold text-ink-gray-9">{{ formatNumber(ewaybillStatus.total) }}</p>
-                  </div>
-                  <div class="p-2 bg-surface-gray-1 rounded-lg">
-                    <p class="text-xs text-ink-gray-6">Active</p>
-                    <p class="text-lg font-bold text-ink-gray-8">{{ formatNumber(ewaybillStatus.active) }}</p>
-                  </div>
-                  <div class="p-2 bg-surface-gray-1 rounded-lg">
-                    <p class="text-xs text-ink-gray-6">Cancelled</p>
-                    <p class="text-lg font-bold text-ink-gray-8">{{ formatNumber(ewaybillStatus.cancelled) }}</p>
-                  </div>
-                </div>
-              </div>
-
-              <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-4">
-                <p class="text-sm text-ink-gray-6">Purchase Reconciliation Score</p>
-                <p class="text-2xl font-bold text-ink-gray-9">
-                  {{ reconciliationScore.match_rate_pct ?? 0 }}/100
-                </p>
-                <Badge
-                  v-bind="readinessBadge(reconciliationScore.match_rate_pct as number | undefined)"
-                  :label="readinessBadge(reconciliationScore.match_rate_pct as number | undefined).label"
-                  size="sm"
-                  class="mt-1"
-                />
-                <div class="mt-3 grid grid-cols-3 gap-2 text-center text-xs">
-                  <div><p class="text-ink-gray-6">Matched</p><p class="font-bold text-ink-gray-8">{{ formatNumber(reconciliationScore.matched_count) }}</p></div>
-                  <div><p class="text-ink-gray-6">Unmatched</p><p class="font-bold text-ink-gray-7">{{ formatNumber(reconciliationScore.unmatched_count) }}</p></div>
-                  <div><p class="text-ink-gray-6">Mismatch</p><p class="font-bold text-ink-gray-7">{{ formatNumber(reconciliationScore.mismatch_count) }}</p></div>
-                </div>
-              </div>
-            </div>
-
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div
-                v-if="!filingClear(filingCompliance.gstr1?.status) || !filingClear(filingCompliance.gstr3b?.status)"
-                class="p-4 bg-surface-white border border-outline-gray-1 rounded-lg"
-              >
-                <div class="flex items-start gap-3">
-                  <AlertTriangle class="w-5 h-5 text-ink-gray-6 flex-shrink-0 mt-0.5" aria-hidden="true" />
-                  <div>
-                    <div class="flex items-center gap-2 mb-1">
-                      <p class="font-medium text-ink-gray-9">Overdue Filings</p>
-                      <Badge v-bind="severityBadge('high')" :label="severityBadge('high').label" size="sm" />
-                    </div>
-                    <p class="text-sm text-ink-gray-7">
-                      <span v-if="!filingClear(filingCompliance.gstr1?.status)">
-                        GSTR-1: {{ filingCompliance.gstr1?.overdue ?? 0 }} of
-                        {{ filingCompliance.gstr1?.due ?? 0 }} periods due through
-                        {{ formatReturnPeriod(filingCompliance.gstr1?.due_through) }} not filed.
-                      </span>
-                      <span v-if="!filingClear(filingCompliance.gstr3b?.status)">
-                        GSTR-3B: {{ filingCompliance.gstr3b?.overdue ?? 0 }} of
-                        {{ filingCompliance.gstr3b?.due ?? 0 }} periods due through
-                        {{ formatReturnPeriod(filingCompliance.gstr3b?.due_through) }} not filed.
-                      </span>
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              <div
-                v-if="(einvoiceStatus.coverage_pct || 0) < 80"
-                class="p-4 bg-surface-white border border-outline-gray-1 rounded-lg"
-              >
-                <div class="flex items-start gap-3">
-                  <AlertTriangle class="w-5 h-5 text-ink-gray-6 flex-shrink-0 mt-0.5" aria-hidden="true" />
-                  <div>
-                    <div class="flex items-center gap-2 mb-1">
-                      <p class="font-medium text-ink-gray-9">Low e-Invoice Coverage</p>
-                      <Badge v-bind="severityBadge(complianceSeverity(einvoiceStatus.coverage_pct))" :label="severityBadge(complianceSeverity(einvoiceStatus.coverage_pct)).label" size="sm" />
-                    </div>
-                    <p class="text-sm text-ink-gray-7">Coverage is {{ formatPercent(einvoiceStatus.coverage_pct) }}. Enable e-Invoicing for B2B invoices above the threshold.</p>
-                  </div>
-                </div>
-              </div>
-
-              <div
-                v-if="(reconciliationScore.mismatch_count || 0) > 0"
-                class="p-4 bg-surface-white border border-outline-gray-1 rounded-lg"
-              >
-                <div class="flex items-start gap-3">
-                  <AlertTriangle class="w-5 h-5 text-ink-gray-6 flex-shrink-0 mt-0.5" aria-hidden="true" />
-                  <div>
-                    <div class="flex items-center gap-2 mb-1">
-                      <p class="font-medium text-ink-gray-9">Reconciliation Mismatches</p>
-                      <Badge v-bind="severityBadge('high')" :label="severityBadge('high').label" size="sm" />
-                    </div>
-                    <p class="text-sm text-ink-gray-7">{{ formatNumber(reconciliationScore.mismatch_count) }} invoices have GST mismatches with GSTR-2A/2B.</p>
-                  </div>
-                </div>
-              </div>
-
-              <div
-                v-if="(itcHealth.balance || 0) > 0 && (itcHealth.utilization_pct || 0) < 70"
-                class="p-4 bg-surface-white border border-outline-gray-1 rounded-lg"
-              >
-                <div class="flex items-start gap-3">
-                  <AlertTriangle class="w-5 h-5 text-ink-gray-6 flex-shrink-0 mt-0.5" aria-hidden="true" />
-                  <div>
-                    <div class="flex items-center gap-2 mb-1">
-                      <p class="font-medium text-ink-gray-9">Unutilised ITC</p>
-                      <Badge v-bind="severityBadge('medium')" :label="severityBadge('medium').label" size="sm" />
-                    </div>
-                    <p class="text-sm text-ink-gray-7">{{ formatCurrency(itcHealth.balance) }} of input credit is accrued but not set off. Review blocked/ineligible credits.</p>
-                  </div>
-                </div>
-              </div>
-
-              <div
-                v-if="filingClear(filingCompliance.gstr1?.status)
-                    && filingClear(filingCompliance.gstr3b?.status)
-                    && (einvoiceStatus.coverage_pct || 0) >= 80
-                    && (reconciliationScore.mismatch_count || 0) === 0"
-                class="p-4 bg-surface-white border border-outline-gray-1 rounded-lg"
-              >
-                <div class="flex items-start gap-3">
-                  <CheckCircle class="w-5 h-5 text-ink-gray-6 flex-shrink-0 mt-0.5" aria-hidden="true" />
-                  <div>
-                    <div class="flex items-center gap-2 mb-1">
-                      <p class="font-medium text-ink-gray-9">All Clear</p>
-                      <Badge v-bind="severityBadge('none')" :label="severityBadge('none').label" size="sm" />
-                    </div>
-                    <p class="text-sm text-ink-gray-7">No major compliance issues detected.</p>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!--
-              Reconciliation lanes.
-
-              Four streams that each have to be matched before a period can
-              be called closed, on counts so the three states of each stream
-              add up to a denominator the reader can check. Coverage
-              percentages for the same streams are in the tiles above; these
-              lanes say *how many rows* are still unmatched, which is the
-              number the person clearing them works from.
-            -->
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader
-                variant="caption"
-                title="Reconciliation control"
-                hint="Each stream must be matched before the return period closes"
-                :level="3"
-              />
-              <div class="mt-4 space-y-4">
-                <LaneTrack
-                  v-for="lane in reconciliationLanes"
-                  :key="lane.key"
-                  :label="lane.label"
-                  :matched="lane.matched"
-                  :pending="lane.pending"
-                  :issue="lane.issue"
-                  :total="lane.total"
-                  :note="lane.note"
-                />
-              </div>
-              <p class="mt-4 text-sm text-ink-gray-7">
-                <strong class="font-medium text-ink-gray-8">Closure rule.</strong>
-                A GST period is not clear because the return was filed. It is
-                clear when the stream is reconciled, the payment is made where
-                one is due, and the evidence is attached.
-              </p>
-            </div>
-
-            <div v-if="complianceCalendar.length" class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader
-                variant="caption"
-                title="Tax compliance calendar"
-                hint="Statutory dates from the ledger, not a typed checklist"
-                :level="3"
-              />
-              <div class="mt-4">
-                <DateCalendar :rows="complianceCalendar" />
-              </div>
-            </div>
-
-            <div v-if="compliancePulse.available" class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader variant="caption" title="Compliance pulse" hint="Counts from the action board and legal register" :level="3" />
-              <dl class="mt-4 grid grid-cols-1 gap-x-8 gap-y-2 text-sm md:grid-cols-2">
-                <div
-                  v-for="r in [
-                    ['Open action items', formatNumber(compliancePulse.open_items)],
-                    ['Overdue items', formatNumber(compliancePulse.overdue)],
-                    ['Due soon', formatNumber(compliancePulse.due_soon)],
-                    ['On track', formatNumber(compliancePulse.on_track)],
-                    ['Total exposure', formatCurrency(asNumber(compliancePulse.exposure))],
-                    ['Unassigned items', formatNumber(compliancePulse.unassigned)],
-                    ['Without evidence', formatNumber(compliancePulse.without_evidence)],
-                  ]"
-                  :key="r[0]"
-                  class="flex justify-between gap-3 border-b border-outline-gray-1 py-1"
-                >
-                  <dt class="text-ink-gray-7">{{ r[0] }}</dt>
-                  <dd class="tnum font-semibold text-ink-gray-8">{{ r[1] }}</dd>
-                </div>
-              </dl>
-            </div>
-            <TabActions class="mt-6" :actions="tabBriefs.compliance?.actions" />
-          </div>
-
-          <div v-if="activeTab === 'tds'" class="space-y-6">
-            <TabBrief :brief="tabBriefs.tds" :as-of="data?.generated_at" />
-            <StatStrip :items="tdsStrip" :currency="baseCurrency" />
-
-            <!-- Without a second bar to compare, the chart card drops out and
-                 the table takes the full row rather than leaving dead space. -->
-            <div class="grid grid-cols-1 gap-6" :class="tdsBarConfig ? 'lg:grid-cols-2' : ''">
-              <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-                <SectionHeader
-                  variant="caption"
-                  :title="tdsHasSections ? 'TDS Deducted by Section' : 'TDS Deducted by Account Head'"
-                  :hint="tdsHasSections ? undefined : 'Name the GL heads per section (194C, 194J, ...) to attribute rates and thresholds'"
-                  :level="3"
-                />
-                <div class="overflow-x-auto mt-4">
-                  <table class="w-full text-sm">
-                    <thead class="bg-surface-gray-1">
-                      <tr>
-                        <th v-if="tdsHasSections" scope="col" class="px-4 py-2 text-left text-ink-gray-6">Section</th>
-                        <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">{{ tdsHasSections ? 'Nature of Payment' : 'Account Head' }}</th>
-                        <th v-if="tdsHasSections" scope="col" class="px-4 py-2 text-right text-ink-gray-6">Rate</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">TDS Amount</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">% of Total</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr v-for="sec in (tdsSummary.payable_by_section || [])" :key="sec.section" class="border-b border-outline-gray-1 hover:bg-surface-gray-1">
-                        <td v-if="tdsHasSections" class="px-4 py-2 font-medium text-ink-gray-8">
-                          <Badge v-if="sec.section_code" theme="gray" variant="subtle" :label="sec.section_code" size="sm" class="mr-1" />
-                          <span v-else class="text-ink-gray-7 text-xs">{{ NO_VALUE }}</span>
-                        </td>
-                        <td class="px-4 py-2 text-ink-gray-7">{{ sec.description || sec.section }}</td>
-                        <td v-if="tdsHasSections" class="px-4 py-2 text-right text-ink-gray-7">
-                          {{ formatPercent(sec.rate_pct) }}
-                        </td>
-                        <td class="px-4 py-2 text-right text-ink-gray-8">{{ formatCurrency(sec.amount) }}</td>
-                        <td class="px-4 py-2 text-right">
-                          <Badge
-                            theme="gray"
-                            variant="subtle"
-                            :label="formatPercent(tdsSummary.total_payable > 0 ? (sec.amount / tdsSummary.total_payable) * 100 : 0)"
-                            size="sm"
-                          />
-                        </td>
-                      </tr>
-                      <tr v-if="!(tdsSummary.payable_by_section || []).length">
-                        <td :colspan="tdsHasSections ? 5 : 3" class="px-4 py-6 text-center text-ink-gray-6">No TDS data available</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              <div v-if="tdsBarConfig" class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-                <SectionHeader variant="caption" title="Top 5 TDS Sections" :level="3" />
-                <div class="h-80 mt-4">
-                  <IntelligenceChart :config="tdsBarConfig" :value-format="(v) => formatMoney(v, baseCurrency)" class="h-52 sm:h-64 lg:h-72" />
-                </div>
-              </div>
-            </div>
-
-            <div v-if="tdsChallans.rows.length" class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader variant="caption" title="TDS challans by period" :level="3" />
-              <div class="overflow-x-auto mt-4">
-                <table class="w-full text-sm">
-                  <thead class="bg-surface-gray-1">
-                    <tr>
-                      <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Period</th>
-                      <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Due date</th>
-                      <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Amount</th>
-                      <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="p in tdsChallans.rows" :key="p.period" class="border-b border-outline-gray-1">
-                      <td class="px-4 py-2 text-ink-gray-8">{{ p.period }}</td>
-                      <td class="px-4 py-2 text-ink-gray-7">{{ formatDate(p.due_date) }}</td>
-                      <td class="px-4 py-2 text-right text-ink-gray-8">{{ formatCurrency(p.amount) }}</td>
-                      <td class="px-4 py-2">
-                        <Badge :theme="p.overdue ? 'red' : 'gray'" variant="subtle" :label="p.overdue ? 'Overdue' : 'Upcoming'" size="sm" />
-                      </td>
-                    </tr>
-                    <tr class="font-medium">
-                      <td class="px-4 py-2 text-ink-gray-8" colspan="2">Total</td>
-                      <td class="px-4 py-2 text-right text-ink-gray-8">{{ formatCurrency(tdsChallans.total) }}</td>
-                      <td></td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader
-                variant="caption"
-                title="TDS control flow"
-                hint="No amount should move without a complete chain"
-                :level="3"
-              />
-              <div class="mt-4">
-                <FlowSteps :steps="tdsControlFlow" />
-              </div>
-            </div>
-
-            <!--
-              Receivable is credit customers deducted from us. It is only
-              recoverable with the deductor's certificate, so the unmatched
-              part is called out as tax credit at risk rather than folded into
-              the net position above.
-            -->
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader
-                variant="caption"
-                title="Customer TDS receivable"
-                hint="Tax credit already earned, pending the deductor's certificate"
-                :level="3"
-              />
-              <div class="mt-4">
-                <WaterfallRows
-                  :currency="baseCurrency"
-                  :rows="[
-                    { label: 'Deducted by customers, per our books', amount: asNumber(tdsSummary.receivable) ?? null, direction: 'neutral' },
-                    { label: 'TDS we owe on supplier bills', amount: asNumber(tdsSummary.total_payable) ?? null, direction: 'negative' },
-                    { label: 'Net position', amount: asNumber(tdsSummary.net_position) ?? null, direction: 'neutral' },
-                  ]"
-                />
-              </div>
-            </div>
-
-            <div v-if="rcmSummary.available" class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader variant="caption" title="RCM reconciliation" hint="Books against the GST portal" :level="3" />
-              <div class="overflow-x-auto mt-4">
-                <table class="w-full text-sm">
-                  <thead class="bg-surface-gray-1">
-                    <tr>
-                      <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Source</th>
-                      <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Rows</th>
-                      <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Tax</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr class="border-b border-outline-gray-1">
-                      <td class="px-4 py-2 text-ink-gray-8">Books (invoices)</td>
-                      <td class="px-4 py-2 text-right text-ink-gray-7">{{ formatNumber((rcmSummary.books ?? {}).invoices) }}</td>
-                      <td class="px-4 py-2 text-right text-ink-gray-8">{{ formatCurrency(asNumber((rcmSummary.books ?? {}).tax)) }}</td>
-                    </tr>
-                    <tr class="border-b border-outline-gray-1">
-                      <td class="px-4 py-2 text-ink-gray-8">Portal (GSTR-2A/2B)</td>
-                      <td class="px-4 py-2 text-right text-ink-gray-7">{{ (rcmSummary.portal ?? {}).available ? formatNumber((rcmSummary.portal ?? {}).rows) : NO_VALUE }}</td>
-                      <td class="px-4 py-2 text-right text-ink-gray-8">{{ (rcmSummary.portal ?? {}).available ? formatCurrency(asNumber((rcmSummary.portal ?? {}).tax)) : NO_VALUE }}</td>
-                    </tr>
-                    <tr class="font-medium">
-                      <td class="px-4 py-2 text-ink-gray-8" colspan="2">Gap</td>
-                      <td class="px-4 py-2 text-right text-ink-gray-8">{{ formatCurrency(asNumber(rcmSummary.gap)) }}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <div v-if="panExceptions.available" class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader variant="caption" title="PAN exceptions" :hint="String(panSummary.statutory_basis ?? '')" :level="3" />
-              <dl class="mt-4 space-y-2 text-sm">
-                <div class="flex justify-between gap-3">
-                  <dt class="text-ink-gray-7">Suppliers missing PAN</dt>
-                  <dd class="tnum font-semibold text-ink-gray-8">{{ formatNumber(panSummary.suppliers_missing_pan) }}</dd>
-                </div>
-                <div class="flex justify-between gap-3">
-                  <dt class="text-ink-gray-7">Transacted in window</dt>
-                  <dd class="tnum font-semibold text-ink-gray-8">{{ formatNumber(panSummary.transacted_in_window) }}</dd>
-                </div>
-                <div class="flex justify-between gap-3">
-                  <dt class="text-ink-gray-7">Exposure</dt>
-                  <dd class="tnum font-semibold text-ink-gray-8">{{ formatCurrency(asNumber(panSummary.exposure)) }}</dd>
-                </div>
-              </dl>
-            </div>
-            <TabActions class="mt-6" :actions="tabBriefs.tds?.actions" />
-          </div>
-
-          <div v-if="activeTab === 'planning'" class="space-y-6">
-            <TabBrief :brief="tabBriefs.planning" :as-of="data?.generated_at" />
-            <StatStrip :items="planningStrip" />
-            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-                <SectionHeader variant="caption" title="Effective Tax Rate Trend" :level="3" />
-                <div class="h-80 mt-4">
-                  <IntelligenceChart v-if="effectiveRateTrendConfig" :config="effectiveRateTrendConfig" class="h-52 sm:h-64 lg:h-72" />
-                  <div v-else class="h-full flex items-center justify-center text-ink-gray-6">No trend data available</div>
-                </div>
-                <table v-if="effectiveRateTrendConfig" class="sr-only">
-                  <caption>Effective GST rate by month</caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">Month</th>
-                      <th scope="col">Effective Rate (%)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="d in gstSummary" :key="d.month">
-                      <th scope="row">{{ d.month }}</th>
-                      <td>{{ (d.total_revenue ?? 0) > 0 ? (((d.cgst ?? 0) + (d.sgst ?? 0) + (d.igst ?? 0)) / d.total_revenue! * 100).toFixed(2) + '%' : '0%' }}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-
-              <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-                <SectionHeader variant="caption" title="GST Forecast (Next 3 Months)" :level="3" />
-                <div class="h-80 mt-4">
-                  <IntelligenceChart v-if="taxForecastConfig" :config="taxForecastConfig" :value-format="(v) => formatMoney(v, baseCurrency)" class="h-52 sm:h-64 lg:h-72" />
-                  <div v-else class="h-full flex items-center justify-center text-ink-gray-6">No forecast data available</div>
-                </div>
-                <table v-if="taxForecastConfig" class="sr-only">
-                  <caption>GST forecast: predicted net GST by period</caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">Period</th>
-                      <th scope="col">Predicted Net GST (INR)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="f in ((taxForecast.forecast ?? []) as TaxForecastRow[])" :key="f.month_offset">
-                      <th scope="row">Month +{{ f.month_offset }}</th>
-                      <td>{{ formatCurrency(f.projected_net_gst) }}</td>
-                    </tr>
-                  </tbody>
-                </table>
-                <p v-if="taxForecast.note" class="text-xs text-ink-gray-6 mt-2">{{ taxForecast.note }}</p>
-                <p v-if="taxForecastCaveat" class="text-xs text-ink-gray-7 mt-1">{{ taxForecastCaveat }}</p>
-              </div>
-            </div>
-
-            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <KpiCard
-                label="Total Revenue (YTD)"
-                :amount="ytdRevenue"
-                :currency="baseCurrency"
-              />
-              <KpiCard
-                label="Total Output GST (YTD)"
-                :amount="ytdOutputGst"
-                :currency="baseCurrency"
-              />
-              <KpiCard
-                label="ITC Set Off (Tax Saved)"
-                :amount="itcHealth.utilised"
-                :currency="baseCurrency"
-              />
-            </div>
-
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <div class="flex items-center justify-between mb-4">
-                <SectionHeader variant="caption" title="Advance Tax Schedule" :level="3" />
-                <Badge theme="gray" variant="subtle" label="Sec 207/208: Mandatory if liability >= Rs.10,000" size="sm" />
-              </div>
-              <div class="overflow-x-auto">
-                <table class="w-full text-sm">
-                  <thead class="bg-surface-gray-1">
-                    <tr>
-                      <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Instalment</th>
-                      <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Due Date</th>
-                      <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Cumulative %</th>
-                      <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Note</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="inst in advanceTaxSchedule" :key="inst.label" class="border-b border-outline-gray-1 hover:bg-surface-gray-1">
-                      <td class="px-4 py-2 font-medium text-ink-gray-8">{{ inst.label }}</td>
-                      <td class="px-4 py-2 font-medium text-ink-gray-7">{{ inst.due_date }}</td>
-                      <td class="px-4 py-2 text-right">
-                        <Badge theme="gray" variant="subtle" :label="inst.cumulative_pct + '%'" size="sm" />
-                      </td>
-                      <td class="px-4 py-2 text-ink-gray-6 text-xs">{{ inst.note }}</td>
-                    </tr>
-                    <tr v-if="!advanceTaxSchedule.length">
-                      <td colspan="4" class="px-4 py-6 text-center text-ink-gray-6">No schedule available</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-              <p class="mt-3 text-xs text-ink-gray-6">
-                Late payment: 1% p.m. interest (Sec 234B/234C). Presumptive taxpayers (44AD/44ADA): entire tax due 15 Mar only.
-              </p>
-            </div>
-            <TabActions class="mt-6" :actions="tabBriefs.planning?.actions" />
-          </div>
-
-          <!--
-            Notices, Demands & Legal.
-
-            Backed by the `JKM Tax Legal Case` register, which is empty on a
-            site that has never recorded a matter. That empty state is stated
-            as such rather than rendered as a healthy zero: "no notice on the
-            register" and "no notice received" are different claims, and only
-            the first one is true here.
-          -->
-          <div v-if="activeTab === 'legal'" class="space-y-6">
-            <TabBrief :brief="tabBriefs.legal" :as-of="data?.generated_at" />
-            <div class="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-5 gap-4">
-              <KpiCard
-                label="Open Matters"
-                :value="asNumber(legalSummary.open)"
-                :severity="(asNumber(legalSummary.open) ?? 0) > 0 ? 'high' : 'none'"
-                sublabel="GST, income tax, TDS, customs"
-              />
-              <KpiCard
-                label="Demand Under Review"
-                :amount="asNumber(legalSummary.exposure)"
-                :currency="baseCurrency"
-                sublabel="Tax, interest and penalty claimed"
-              />
-              <KpiCard
-                label="Provision Held"
-                :amount="asNumber(legalSummary.provision)"
-                :currency="baseCurrency"
-                sublabel="Recognised against the demand"
-              />
-              <KpiCard
-                label="Paid Under Protest"
-                :amount="asNumber(legalSummary.paid_under_protest)"
-                :currency="baseCurrency"
-                sublabel="Recoverable on a favourable order"
-              />
-              <KpiCard
-                label="Replies Due"
-                :value="asNumber(legalSummary.due_soon)"
-                :severity="(asNumber(legalSummary.overdue) ?? 0) > 0 ? 'critical' : (asNumber(legalSummary.due_soon) ?? 0) > 0 ? 'medium' : 'none'"
-                :sublabel="`${formatNumber(legalSummary.overdue)} past the statutory date`"
-              />
-            </div>
-
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <div class="flex flex-wrap items-start justify-between gap-3">
-                <SectionHeader
-                  variant="caption"
-                  title="Notice, demand and legal case register"
-                  hint="One controlled record per matter, with authority, exposure and closure"
-                  :level="3"
-                />
-                <Button v-if="legalRows.length" variant="subtle" size="sm" @click="openLegalDrillDown()">
-                  Open register
-                </Button>
-              </div>
-
-              <div v-if="legalRows.length" class="mt-4 overflow-x-auto">
-                <table class="w-full text-sm">
-                  <caption class="sr-only">Legal and statutory matters on the register</caption>
-                  <thead class="bg-surface-gray-1 text-left text-xs uppercase tracking-wide text-ink-gray-6">
-                    <tr>
-                      <th scope="col" class="px-4 py-2 font-medium">Matter</th>
-                      <th scope="col" class="px-4 py-2 font-medium">Authority</th>
-                      <th scope="col" class="px-4 py-2 font-medium text-right">Exposure</th>
-                      <th scope="col" class="px-4 py-2 font-medium">Stage</th>
-                      <th scope="col" class="px-4 py-2 font-medium">Reply due</th>
-                    </tr>
-                  </thead>
-                  <tbody class="divide-y divide-outline-gray-1">
-                    <tr v-for="c in legalRows" :key="c.name">
-                      <td class="px-4 py-3">
-                        <p class="font-medium text-ink-gray-8">{{ c.title }}</p>
-                        <p class="mt-0.5 text-xs text-ink-gray-6">{{ c.case_type }}</p>
-                      </td>
-                      <td class="px-4 py-3 text-ink-gray-7">{{ c.authority || '-' }}</td>
-                      <td class="px-4 py-3 text-right tnum text-ink-gray-8">
-                        {{ formatCurrency(asNumber(c.total_exposure)) }}
-                      </td>
-                      <td class="px-4 py-3">
-                        <Badge v-bind="severityBadge(prioritySeverity(c.risk_level))" :label="c.stage || c.status" size="sm" />
-                      </td>
-                      <td class="px-4 py-3 whitespace-nowrap text-ink-gray-7">
-                        {{ formatDate(c.statutory_reply_date) }}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-
-              <div v-else class="mt-4 rounded-lg border border-dashed border-outline-gray-2 px-4 py-6">
-                <p class="text-sm font-medium text-ink-gray-8">No matter on the register</p>
-                <p class="mt-1 text-sm text-ink-gray-6">
-                  This reports the JKM Tax Legal Case register, not an absence of
-                  correspondence. A notice, demand, assessment or hearing becomes
-                  visible here once it is entered with its authority reference,
-                  statutory reply date, exposure and owner.
-                </p>
-              </div>
-            </div>
-
-            <div v-if="legalCalendar.length" class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader
-                variant="caption"
-                title="Response and hearing calendar"
-                hint="Legal dates carry the same discipline as filing dates"
-                :level="3"
-              />
-              <div class="mt-4">
-                <DateCalendar :rows="legalCalendar" />
-              </div>
-            </div>
-
-            <div class="rounded-lg border border-outline-gray-1 bg-surface-gray-1 p-4">
-              <p class="text-sm text-ink-gray-7">
-                <strong class="font-medium text-ink-gray-8">Scope rule.</strong>
-                A departmental demand does not become a payable here. Its amount,
-                stage, advisor view, payment or stay status and the management
-                decision are recorded separately, so a disputed claim is never
-                silently booked as a liability.
-              </p>
-            </div>
-            <TabActions class="mt-6" :actions="tabBriefs.legal?.actions" />
-          </div>
-
-          <!-- Customs: its own tab; the Bills of Entry register and the RCM comparison are not a legal matter. -->
-          <div v-if="activeTab === 'customs'" class="space-y-6">
-            <TabBrief :brief="tabBriefs.customs" :as-of="data?.generated_at" />
-            <section class="space-y-6" aria-label="Customs and import duty">
-              <SectionHeader variant="caption" title="Customs & Import Duty" :level="3" />
-            <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
-              <KpiCard
-                label="Customs Duty Paid"
-                :amount="asNumber(customsSummary.documents) ? asNumber(customsSummary.customs_duty) : null"
-                :currency="baseCurrency"
-                :sublabel="`${formatNumber(customsSummary.documents)} Bills of Entry`"
-              />
-              <KpiCard
-                label="Unreconciled"
-                :value="asNumber(customsSummary.unreconciled)"
-                :severity="(asNumber(customsSummary.unreconciled) ?? 0) > 0 ? 'medium' : 'none'"
-                sublabel="Not linked to a purchase invoice"
-              />
-              <KpiCard
-                label="Reverse Charge Liability"
-                :amount="asNumber((rcmSummary.books ?? {}).liability)"
-                :currency="baseCurrency"
-                :sublabel="`${formatNumber((rcmSummary.books ?? {}).invoices)} invoices self-assessed`"
-              />
-              <KpiCard
-                label="RCM Net Cash"
-                :amount="asNumber((rcmSummary.books ?? {}).net_cash)"
-                :currency="baseCurrency"
-                :severity="(asNumber((rcmSummary.books ?? {}).net_cash) ?? 0) > 0 ? 'medium' : 'none'"
-                sublabel="Liability less the matching credit"
-              />
-            </div>
-
-            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-                <SectionHeader
-                  variant="caption"
-                  title="Import tax reconciliation chain"
-                  hint="Every shipment needs a complete operational and tax link"
-                  :level="3"
-                />
-                <div class="mt-4">
-                  <FlowSteps :steps="importControlFlow" orientation="vertical" />
-                </div>
-                <p v-if="customsSummary.note" class="mt-4 text-sm text-ink-gray-6">
-                  {{ customsSummary.note }}
-                </p>
-              </div>
-
-              <!--
-                Reverse charge is shown as liability *and* credit rather than
-                netted, because they are two separate ledger facts: the cash
-                leaves on the liability and comes back as credit only if the
-                input is eligible. A single net figure hides an ineligible
-                self-assessment entirely.
-              -->
-              <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-                <SectionHeader
-                  variant="caption"
-                  title="Reverse charge, books against portal"
-                  hint="What we self-assessed, against what suppliers reported"
-                  :level="3"
-                />
-                <div class="mt-4">
-                  <WaterfallRows
-                    :currency="baseCurrency"
-                    :rows="[
-                      { label: 'Self-assessed liability (books)', amount: asNumber((rcmSummary.books ?? {}).liability) ?? null, direction: 'neutral' },
-                      { label: 'Matching input credit claimed', amount: asNumber((rcmSummary.books ?? {}).credit) ?? null, direction: 'negative' },
-                      { label: 'Net cash impact', amount: asNumber((rcmSummary.books ?? {}).net_cash) ?? null, direction: 'neutral' },
-                      { label: 'Reported as RCM by suppliers (GSTR-2A/2B)', amount: (rcmSummary.portal ?? {}).available ? asNumber((rcmSummary.portal ?? {}).tax) ?? null : null, direction: 'neutral' },
-                    ]"
-                  />
-                </div>
-                <p v-if="asNumber(rcmSummary.gap)" class="mt-4 text-sm text-ink-gray-7">
-                  {{ formatCurrency(asNumber(rcmSummary.gap)) }} difference between our
-                  self-assessment and supplier reporting. This is a reconciliation
-                  finding, not an accounting error: it is their filing, not our
-                  liability.
-                </p>
-              </div>
-            </div>
-            </section>
-            <TabActions class="mt-6" :actions="tabBriefs.customs?.actions" />
-          </div>
-          <!--
-            Action Queue: the operational engine. No exception, notice or
-            deadline should sit here as an unread report row, so every row
-            carries owner, date and the money at stake, and the filters are
-            the ones a review actually sorts by.
-          -->
-          <div v-if="activeTab === 'actions'" class="space-y-6">
-            <TabBrief :brief="tabBriefs.actions" :as-of="data?.generated_at" />
-            <StatStrip :items="actionsStrip" :currency="baseCurrency" />
-
-            <div v-if="queueByPriority.length || queueByOwnerRole.length" class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-                <SectionHeader variant="caption" title="By monetary impact" :level="3" />
-                <dl class="mt-4 space-y-3">
-                  <div
-                    v-for="p in queueByPriority"
-                    :key="p.key"
-                    class="flex items-baseline justify-between gap-4"
-                  >
-                    <dt class="flex items-center gap-2 text-sm text-ink-gray-7">
-                      <span class="h-2 w-2 shrink-0 rounded-full" :class="severityFill(prioritySeverity(p.key))" aria-hidden="true" />
-                      {{ p.key }}
-                      <span class="text-ink-gray-6">· {{ p.count }}</span>
-                    </dt>
-                    <dd class="tnum text-sm font-medium text-ink-gray-8">
-                      {{ formatCurrency(asNumber(p.exposure)) }}
-                    </dd>
-                  </div>
-                </dl>
-              </div>
-
-              <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-                <SectionHeader variant="caption" title="By responsible function" :level="3" />
-                <dl class="mt-4 space-y-3">
-                  <div
-                    v-for="o in queueByOwnerRole"
-                    :key="o.key"
-                    class="flex items-baseline justify-between gap-4"
-                  >
-                    <dt class="text-sm text-ink-gray-7">
-                      {{ o.key }}
-                      <span class="text-ink-gray-6">· {{ o.count }}</span>
-                    </dt>
-                    <dd class="tnum text-sm font-medium text-ink-gray-8">
-                      {{ formatCurrency(asNumber(o.exposure)) }}
-                    </dd>
-                  </div>
-                </dl>
-              </div>
-            </div>
-
-            <div v-if="queueRows.length" class="space-y-4">
-              <!--
-                Cards, not a table. Each row has to answer four questions the
-                reader asks in sequence -- what happened, what it costs, what
-                closes it, who owes the answer -- and the corrective steps are
-                prose from the detector, which a table cell cannot hold
-                without truncating the one part that says what to do.
-              -->
-              <article
-                v-for="row in queueRows"
-                :key="row.name"
-                class="rounded-lg border border-outline-gray-1 bg-surface-white p-5"
-              >
-                <div class="flex flex-wrap items-start justify-between gap-3">
-                  <div class="min-w-0">
-                    <div class="flex flex-wrap items-center gap-2">
-                      <Badge
-                        v-bind="severityBadge(row.overdue ? 'critical' : prioritySeverity(row.priority))"
-                        :label="row.overdue ? 'Overdue' : row.priority"
-                        size="sm"
-                      />
-                      <span class="text-xs uppercase tracking-wide text-ink-gray-6">{{ row.area }}</span>
-                    </div>
-                    <h4 class="mt-2 text-base font-medium text-ink-gray-9">{{ row.title }}</h4>
-                  </div>
-                  <div class="text-right">
-                    <p class="tnum text-lg font-semibold text-ink-gray-9">
-                      {{ formatCurrency(asNumber(row.exposure)) }}
-                    </p>
-                    <p class="text-xs text-ink-gray-6">at stake</p>
-                  </div>
-                </div>
-
-                <p v-if="row.rationale" class="mt-3 text-sm text-ink-gray-7">{{ row.rationale }}</p>
-
-                <p v-if="row.steps" class="mt-3 whitespace-pre-line rounded-lg bg-surface-gray-1 p-3 text-sm text-ink-gray-7">
-                  {{ row.steps }}
-                </p>
-
-                <dl class="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
-                  <div class="min-w-0">
-                    <dt class="text-xs text-ink-gray-6">Owner</dt>
-                    <dd class="mt-0.5 text-sm text-ink-gray-8">{{ row.owner_role || 'Unassigned' }}</dd>
-                  </div>
-                  <div class="min-w-0">
-                    <dt class="text-xs text-ink-gray-6">Assigned to</dt>
-                    <dd class="mt-0.5 text-sm" :class="row.assigned_to ? 'text-ink-gray-8' : 'text-ink-gray-5'">
-                      {{ row.assigned_to || 'Nobody' }}
-                    </dd>
-                  </div>
-                  <div class="min-w-0">
-                    <dt class="text-xs text-ink-gray-6">Due</dt>
-                    <dd class="mt-0.5 text-sm" :class="row.overdue ? 'text-ink-red-4' : 'text-ink-gray-8'">
-                      {{ formatDate(row.due_date) }}
-                    </dd>
-                  </div>
-                  <div class="min-w-0">
-                    <dt class="text-xs text-ink-gray-6">Age</dt>
-                    <dd class="mt-0.5 text-sm text-ink-gray-8">
-                      {{ row.age_days !== undefined && row.age_days !== null ? `${row.age_days} days` : '-' }}
-                    </dd>
-                  </div>
-                </dl>
-              </article>
-            </div>
-
-            <div v-else class="rounded-lg border border-dashed border-outline-gray-2 bg-surface-white px-4 py-8 text-center">
-              <CheckCircle class="mx-auto h-6 w-6 text-ink-green-3" aria-hidden="true" />
-              <p class="mt-2 text-sm font-medium text-ink-gray-8">No open tax exception</p>
-              <p class="mt-1 text-sm text-ink-gray-6">
-                The detectors scan the whole ledger weekly, so this is a clear
-                board rather than an empty window.
-              </p>
-            </div>
-
-            <!--
-              PAN control sits on the queue rather than under TDS: a missing
-              PAN is not a measurement of TDS, it is a master-data exception
-              that has to be fixed before the next challan is paid.
-            -->
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <div class="flex flex-wrap items-start justify-between gap-3">
-                <SectionHeader
-                  variant="caption"
-                  title="PAN exceptions on deducted suppliers"
-                  :hint="panSummary.statutory_basis"
-                  :level="3"
-                />
-                <Button v-if="asNumber(panSummary.suppliers_missing_pan)" variant="subtle" size="sm" @click="openPanDrillDown()">
-                  View suppliers
-                </Button>
-              </div>
-              <p class="mt-3 text-sm" :class="asNumber(panSummary.suppliers_missing_pan) ? 'text-ink-gray-7' : 'text-ink-gray-6'">
-                <template v-if="asNumber(panSummary.suppliers_missing_pan)">
-                  {{ formatNumber(panSummary.suppliers_missing_pan) }} suppliers we
-                  deduct from have no PAN on file, carrying
-                  {{ formatCurrency(asNumber(panSummary.exposure)) }} already deducted
-                  at the ordinary rate. Collect the PAN before the next challan.
-                </template>
-                <template v-else>
-                  Every supplier we deduct TDS from has a PAN on file.
-                </template>
-              </p>
-            </div>
-            <TabActions class="mt-6" :actions="tabBriefs.actions?.actions" />
-          </div>
+              </li>
+            </ul>
+          </section>
         </div>
-      </div>
-      </div>
-    </IntelligenceDashboardShell>
 
-    <IntelligenceDrillDown
-      v-model:show="drillDown.show.value"
-      :title="drillDown.title.value"
-      :columns="drillDown.columns.value"
-      :rows="drillDown.rows.value"
-      :loading="drillDown.loading.value"
-      :error="drillDown.error.value"
-      :is-permission-error="drillDown.isPermissionError.value"
-      :total="drillDown.total.value"
-      :page="drillDown.page.value"
-      @next-page="drillDown.nextPage()"
-      @prev-page="drillDown.prevPage()"
-      @close="drillDown.close()"
-      @retry="drillDown.retry()"
-    />
-  </div>
+        <div class="space-y-4">
+          <details v-if="asNumber(reconciliationScore.total_count)" open class="rounded-lg border border-outline-gray-1 bg-card">
+            <summary class="flex cursor-pointer list-none items-center justify-between gap-3 p-4">
+              <h2 class="subhead">2A/2B reconciliation<span v-if="reconciliationScore.data_through" class="ml-2 text-sm font-normal text-ink-gray-7">Portal data through {{ formatDate(String(reconciliationScore.data_through)) }}</span></h2>
+              <ChevronDown class="h-4 w-4 shrink-0 text-ink-gray-7 transition-transform [details[open]_&]:rotate-180" aria-hidden="true" />
+            </summary>
+            <div class="min-w-0 space-y-3 border-t border-outline-gray-1 p-4">
+            <div class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
+              <List :columns="['minmax(0,1fr)', '5rem', '8rem']" class="min-w-[360px] text-sm" aria-label="2A/2B reconciliation by status">
+                <ListHeader>
+                  <ListHeaderCell>Status</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Rows</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Amount</ListHeaderCell>
+                </ListHeader>
+                <ListRows :items="reconTable" row-key="label" v-slot="{ item: r, value }">
+                  <ListRow :value="value" class="py-2">
+                    <ListCell><StatusDot :severity="(r.count ?? 0) > 0 ? r.severity : 'none'" :label="r.label" /></ListCell>
+                    <ListCell class="tnum justify-end text-ink-gray-7">{{ formatNumber(r.count) }}</ListCell>
+                    <ListCell class="tnum justify-end text-ink-gray-8">{{ formatCurrency(r.amount) }}</ListCell>
+                  </ListRow>
+                </ListRows>
+                <ListRow class="bg-surface-gray-1 py-2 font-medium">
+                  <ListCell class="text-ink-gray-9">Total rows</ListCell>
+                  <ListCell class="tnum justify-end text-ink-gray-9">{{ formatNumber(reconciliationScore.total_count) }}</ListCell>
+                  <ListCell class="justify-end text-ink-gray-7">{{ NO_VALUE }}</ListCell>
+                </ListRow>
+              </List>
+            </div>
+            <p class="text-sm text-ink-gray-7">
+              {{ formatNumber(reconciliationScore.unactioned_count) }} rows still need a decision.
+            </p>
+          </div>
+        </details>
+
+        <details open class="rounded-lg border border-outline-gray-1 bg-card">
+          <summary class="flex cursor-pointer list-none items-center justify-between gap-3 p-4">
+            <h2 class="subhead">{{ hsnSummary.length ? `HSN summary, top ${hsnSummary.length} by revenue` : 'HSN summary' }}</h2>
+            <ChevronDown class="h-4 w-4 shrink-0 text-ink-gray-7 transition-transform [details[open]_&]:rotate-180" aria-hidden="true" />
+          </summary>
+          <div class="min-w-0 space-y-3 border-t border-outline-gray-1 p-4">
+            <p v-if="!hsnSummary.length" class="text-sm text-ink-gray-7">No HSN data in this period.</p>
+            <div v-else class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
+              <List
+                :columns="['minmax(6rem,1fr)', 'minmax(7rem,1.2fr)', 'minmax(7rem,1fr)', '5rem', '5rem']"
+                class="min-w-[520px] text-sm"
+                aria-label="HSN summary by revenue. Select a row to list its invoices."
+              >
+                <ListHeader>
+                  <ListHeaderCell>HSN code</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Revenue before GST</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">GST charged</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Rate</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Invoices</ListHeaderCell>
+                </ListHeader>
+                <ListRows :items="hsnSummary" row-key="hsn_code" v-slot="{ item: hsn, value }">
+                  <ListRow :value="value" class="py-2" @click="openHsnDrillDown(hsn)">
+                    <ListCell>
+                      <button type="button" class="font-medium text-ink-gray-8 underline underline-offset-2" @click.stop="openHsnDrillDown(hsn)">{{ hsn.hsn_code || NO_VALUE }}</button>
+                    </ListCell>
+                    <ListCell class="tnum justify-end text-ink-gray-7">{{ formatCurrency(hsn.revenue) }}</ListCell>
+                    <ListCell class="tnum justify-end text-ink-gray-7">{{ formatCurrency(hsn.actual_gst) }}</ListCell>
+                    <ListCell class="tnum justify-end text-ink-gray-7">{{ formatPercent(hsn.effective_gst_rate) }}</ListCell>
+                    <ListCell class="tnum justify-end text-ink-gray-7">{{ formatNumber(hsn.invoice_count) }}</ListCell>
+                  </ListRow>
+                </ListRows>
+              </List>
+            </div>
+          </div>
+        </details>
+        </div>
+      </template>
+
+      <!-- Compliance: coverage per area, the exposures behind it, and what is still unmatched. -->
+      <template v-else-if="activeTab === 'compliance'">
+        <AttentionList
+          v-if="complianceAlerts.length"
+          :items="complianceAlerts"
+          title="Compliance exceptions"
+          :level="2"
+        />
+
+        <div v-if="complianceMatrixGroups.length" class="grid grid-cols-1 items-start gap-6 lg:grid-cols-2 lg:[&>section:last-child:nth-child(odd)]:col-span-2">
+          <!-- One table per unit: a column of percentages, a column of counts and a column of
+               rupees can never be read down, so each unit gets its own. -->
+          <section class="min-w-0 space-y-3">
+            <SectionHeader title="Status by tax area" hint="Open counts queued actions; a problem showing none has no owner yet" variant="caption" :level="2" />
+            <div class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
+              <List
+                :columns="['minmax(5rem,1fr)', '8rem', '3.5rem', 'minmax(6rem,1fr)']"
+                class="min-w-[380px] text-sm"
+                aria-label="Control status by tax area"
+              >
+                <ListHeader>
+                  <ListHeaderCell>Area</ListHeaderCell>
+                  <ListHeaderCell>Status</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Open</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">At stake</ListHeaderCell>
+                </ListHeader>
+                <ListRows :items="complianceMatrix" row-key="area" v-slot="{ item: row, value }">
+                  <ListRow :value="value" class="py-2">
+                    <ListCell class="font-medium text-ink-gray-8">{{ row.area }}</ListCell>
+                    <ListCell><StatusDot :severity="matrixSeverity(row.status)" :label="row.status" /></ListCell>
+                    <ListCell class="tnum justify-end text-ink-gray-9">{{ formatNumber(row.open_actions) }}</ListCell>
+                    <ListCell class="tnum justify-end text-ink-gray-9">{{ asNumber(row.exposure) == null ? NO_VALUE : formatCurrency(asNumber(row.exposure)) }}</ListCell>
+                  </ListRow>
+                </ListRows>
+              </List>
+            </div>
+          </section>
+
+          <section v-for="g in complianceMatrixGroups" :key="g.unit" class="min-w-0 space-y-3">
+            <SectionHeader :title="g.label" variant="caption" :level="2" />
+            <div class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
+              <List
+                :columns="['minmax(8rem,10rem)', 'minmax(5.5rem,9rem)', '7rem', 'minmax(7rem,1fr)']"
+                class="min-w-[460px] text-sm"
+                :aria-label="`Compliance measures reported as ${g.label.toLowerCase()}`"
+              >
+                <ListHeader>
+                  <ListHeaderCell>Area</ListHeaderCell>
+                  <ListHeaderCell>Measure</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Value</ListHeaderCell>
+                  <ListHeaderCell>Note</ListHeaderCell>
+                </ListHeader>
+                <ListRows :items="g.rows" row-key="id" v-slot="{ item: r, value }">
+                  <ListRow :value="value" class="items-start py-2">
+                    <ListCell class="font-medium text-ink-gray-8">{{ r.area }}</ListCell>
+                    <ListCell class="text-ink-gray-7">{{ r.measure_label }}</ListCell>
+                    <ListCell class="tnum justify-end text-ink-gray-9">{{ matrixUnitText(g, r) }}</ListCell>
+                    <ListCell class="text-ink-gray-7">{{ r.note }}</ListCell>
+                  </ListRow>
+                </ListRows>
+              </List>
+            </div>
+          </section>
+        </div>
+
+        <section v-else class="min-w-0 space-y-3">
+          <SectionHeader title="Coverage by tax area" hint="Each cell states its own unit: percent, rows or amount" variant="caption" :level="2" />
+          <div class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
+            <List
+              :columns="['minmax(7rem,1fr)', '9rem', 'repeat(4,minmax(8rem,1fr))', '5rem']"
+              class="min-w-[980px] text-sm"
+              aria-label="Control status by tax area"
+            >
+              <ListHeader>
+                <ListHeaderCell>Area</ListHeaderCell>
+                <ListHeaderCell>Status</ListHeaderCell>
+                <ListHeaderCell>Reconciliation</ListHeaderCell>
+                <ListHeaderCell>Filing</ListHeaderCell>
+                <ListHeaderCell>Evidence</ListHeaderCell>
+                <ListHeaderCell>Escalates to</ListHeaderCell>
+                <ListHeaderCell class="justify-end">Open</ListHeaderCell>
+              </ListHeader>
+              <ListRows :items="complianceMatrix" row-key="area" v-slot="{ item: row, value }">
+                <ListRow :value="value" class="items-start py-2.5">
+                  <ListCell class="font-medium text-ink-gray-8">{{ row.area }}</ListCell>
+                  <ListCell><StatusDot :severity="matrixSeverity(row.status)" :label="row.status" /></ListCell>
+                  <ListCell v-for="cell in MATRIX_COLUMNS" :key="cell">
+                    <div class="min-w-0 text-ink-gray-9">
+                      {{ matrixCell(row, cell).value === null ? 'Not measured' : matrixCellText(row, cell) }}
+                      <p v-if="matrixCell(row, cell).note" class="mt-0.5 text-sm text-ink-gray-7">{{ matrixCell(row, cell).note }}</p>
+                    </div>
+                  </ListCell>
+                  <ListCell class="tnum justify-end text-ink-gray-9">
+                    <div class="min-w-0 text-right">
+                      {{ formatNumber(row.open_actions) }}
+                      <p v-if="(asNumber(row.exposure) ?? 0) > 0" class="mt-0.5 text-sm text-ink-gray-7">{{ formatCurrency(asNumber(row.exposure)) }}</p>
+                    </div>
+                  </ListCell>
+                </ListRow>
+              </ListRows>
+            </List>
+          </div>
+        </section>
+
+        <!-- Amounts at stake and the provision each arises under. Both IRN
+             windows appear: the period count can be clean while older
+             invoices are still without one. -->
+        <div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+        <div class="min-w-0 space-y-6">
+        <section class="min-w-0 space-y-3">
+          <SectionHeader title="Quantified exposure" hint="Amount at stake and the provision it arises under" variant="caption" :level="2" />
+          <ul class="divide-y divide-outline-gray-1 overflow-hidden rounded-lg border border-outline-gray-1 bg-card">
+            <li v-for="row in capped(exposureRows, 'exposure')" :key="row.label">
+              <component
+                :is="row.metric ? 'button' : 'div'"
+                :type="row.metric ? 'button' : undefined"
+                class="flex w-full min-w-0 items-start justify-between gap-4 p-3 text-left"
+                :class="row.metric ? 'hover:bg-accent-soft' : ''"
+                @click="row.metric && drillDown.open(TAX_ENDPOINT, row.label, { metric: row.metric, period: dateFilter })"
+              >
+                <span class="min-w-0">
+                  <span class="block break-words text-sm font-medium text-ink-gray-9">{{ row.label }}</span>
+                  <span v-if="row.basis" class="mt-0.5 block break-words text-sm text-ink-gray-7">{{ row.basis }}</span>
+                </span>
+                <span class="shrink-0 text-right">
+                  <span class="tnum block text-sm font-semibold" :class="row.alert ? 'text-neg' : 'text-ink-gray-9'">{{ row.figure }}</span>
+                  <span v-if="row.detail" class="tnum block text-sm text-ink-gray-7">{{ row.detail }}</span>
+                </span>
+              </component>
+            </li>
+          </ul>
+          <button
+            v-if="exposureRows.length > 5"
+            type="button"
+            class="text-sm font-medium text-accent-strong underline underline-offset-2"
+            @click="toggleExpanded('exposure')"
+          >{{ expanded.exposure ? 'Show fewer' : `Show all ${exposureRows.length}` }}</button>
+        </section>
+
+        <!-- The detail below is evidence for the rows above, so it starts open. -->
+        <details open class="group rounded-lg border border-outline-gray-1 bg-card">
+          <summary class="flex cursor-pointer list-none items-center justify-between gap-3 p-4">
+            <h2 class="subhead">Counterparty GSTIN registry<span class="ml-2 text-sm font-normal text-ink-gray-7">{{ formatNumber(counterpartyRisk.registry_total ?? 0) }} tracked</span></h2>
+            <ChevronDown class="h-4 w-4 shrink-0 text-ink-gray-7 transition-transform [details[open]_&]:rotate-180" aria-hidden="true" />
+          </summary>
+          <div class="border-t border-outline-gray-1 p-4">
+            <dl class="grid grid-cols-2 gap-4 sm:grid-cols-4">
+              <div v-for="r in counterpartyFacts" :key="r.label">
+                <dt class="text-sm text-ink-gray-7">{{ r.label }}</dt>
+                <dd class="tnum text-lg font-semibold" :class="r.alert ? 'text-neg' : 'text-ink-gray-9'">{{ r.value }}</dd>
+              </div>
+            </dl>
+            <p class="mt-3 text-sm text-ink-gray-7">
+              <template v-if="(counterpartyRisk.transacted_at_risk_parties ?? 0) > 0">
+                {{ formatNumber(counterpartyRisk.transacted_at_risk_parties) }} of these were transacted with in this period, worth
+                {{ formatCurrency(counterpartyRisk.transacted_at_risk_value ?? 0) }}.
+              </template>
+              <template v-else>
+                None of the cancelled, suspended or blocked registrations were transacted with in this period.
+              </template>
+            </p>
+          </div>
+        </details>
+        <details v-if="compliancePulse.available" open class="group rounded-lg border border-outline-gray-1 bg-card">
+          <summary class="flex cursor-pointer list-none items-center justify-between gap-3 p-4">
+            <h2 class="subhead">Open action readiness<span class="ml-2 text-sm font-normal text-ink-gray-7">{{ formatNumber(compliancePulse.open_items) }} open items</span></h2>
+            <ChevronDown class="h-4 w-4 shrink-0 text-ink-gray-7 transition-transform [details[open]_&]:rotate-180" aria-hidden="true" />
+          </summary>
+          <div class="border-t border-outline-gray-1 px-4">
+            <ul class="divide-y divide-outline-gray-1">
+              <li v-for="p in pulseBreakdown" :key="p.label" class="flex items-baseline justify-between gap-3 py-2 text-sm">
+                <StatusDot :severity="p.severity" :label="p.label" />
+                <span class="tnum text-ink-gray-9">
+                  <span class="font-semibold">{{ p.value }}</span>
+                  <span v-if="p.pct !== undefined" class="ml-2 text-ink-gray-7">{{ formatPercent(p.pct) }}</span>
+                </span>
+              </li>
+            </ul>
+            <p v-if="(asNumber(compliancePulse.without_evidence) ?? 0) > 0" class="py-3 text-sm text-ink-gray-7">
+              {{ formatNumber(compliancePulse.without_evidence) }} open items have no evidence attached.
+            </p>
+          </div>
+        </details>
+        </div>
+        <details open class="group rounded-lg border border-outline-gray-1 bg-card">
+          <summary class="flex cursor-pointer list-none items-center justify-between gap-3 p-4">
+            <h2 class="subhead">Reconciliation control<span class="ml-2 text-sm font-normal text-ink-gray-7">Each stream matched before the period closes</span></h2>
+            <ChevronDown class="h-4 w-4 shrink-0 text-ink-gray-7 transition-transform [details[open]_&]:rotate-180" aria-hidden="true" />
+          </summary>
+          <div class="space-y-4 border-t border-outline-gray-1 p-4">
+            <LaneTrack
+              v-for="lane in reconciliationLanes"
+              :key="lane.key"
+              :label="lane.label"
+              :matched="lane.matched"
+              :pending="lane.pending"
+              :issue="lane.issue"
+              :total="lane.total"
+              :note="lane.note"
+            />
+            <p class="text-sm text-ink-gray-7">
+              A GST period is closed when each stream is reconciled, the payment is made where one is due, and the evidence is attached. Filing the return alone does not close it.
+            </p>
+          </div>
+        </details>
+        </div>
+
+        <details v-if="complianceCalendar.length" open class="group rounded-lg border border-outline-gray-1 bg-card">
+          <summary class="flex cursor-pointer list-none items-center justify-between gap-3 p-4">
+            <h2 class="subhead">Compliance calendar<span class="ml-2 text-sm font-normal text-ink-gray-7">{{ complianceCalendar.length }} statutory dates</span></h2>
+            <ChevronDown class="h-4 w-4 shrink-0 text-ink-gray-7 transition-transform [details[open]_&]:rotate-180" aria-hidden="true" />
+          </summary>
+          <div class="space-y-3 border-t border-outline-gray-1 p-4">
+            <DateCalendar :rows="capped(complianceCalendar, 'calendar')" />
+            <button
+              v-if="complianceCalendar.length > 5"
+              type="button"
+              class="text-sm font-medium text-accent-strong underline underline-offset-2"
+              @click="toggleExpanded('calendar')"
+            >{{ expanded.calendar ? 'Show fewer' : `Show all ${complianceCalendar.length}` }}</button>
+          </div>
+        </details>
+
+      </template>
+
+      <!-- TDS and TCS -->
+      <template v-else-if="activeTab === 'tds'">
+        <StatStrip :items="tdsStrip" :currency="baseCurrency" />
+
+        <AttentionList v-if="tabAttention.tds.length" :items="tabAttention.tds" title="Needs attention" :level="2" />
+
+        <div class="grid grid-cols-1 gap-6" :class="tdsBarConfig ? 'lg:grid-cols-2' : ''">
+          <section class="min-w-0 space-y-3">
+            <SectionHeader
+              :title="tdsHasSections ? 'TDS deducted by section' : 'TDS deducted by account head'"
+              :hint="tdsHasSections ? undefined : 'Name the GL heads per section (194C, 194J) to attribute rates and thresholds'"
+              variant="caption"
+              :level="2"
+            />
+            <p v-if="!(tdsSummary.payable_by_section || []).length" class="text-sm text-ink-gray-7">No TDS deducted in this period.</p>
+            <div v-else class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
+              <List
+                :columns="tdsHasSections ? ['5rem', 'minmax(0,1fr)', '4.5rem', '8rem', '5rem'] : ['minmax(0,1fr)', '8rem', '5rem']"
+                class="min-w-[420px] text-sm"
+                :aria-label="tdsHasSections ? 'TDS deducted by section' : 'TDS deducted by account head'"
+              >
+                <ListHeader>
+                  <ListHeaderCell v-if="tdsHasSections">Section</ListHeaderCell>
+                  <ListHeaderCell>{{ tdsHasSections ? 'Nature of payment' : 'Account head' }}</ListHeaderCell>
+                  <ListHeaderCell v-if="tdsHasSections" class="justify-end">Rate</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">TDS</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Share</ListHeaderCell>
+                </ListHeader>
+                <ListRows :items="(tdsSummary.payable_by_section || [])" row-key="section" v-slot="{ item: sec, value }">
+                  <ListRow :value="value" class="py-2">
+                    <ListCell v-if="tdsHasSections" class="font-medium text-ink-gray-8">{{ sec.section_code || NO_VALUE }}</ListCell>
+                    <ListCell class="text-ink-gray-7">{{ sec.description || sec.section }}</ListCell>
+                    <ListCell v-if="tdsHasSections" class="tnum justify-end text-ink-gray-7">{{ formatPercent(sec.rate_pct) }}</ListCell>
+                    <ListCell class="tnum justify-end text-ink-gray-8">{{ formatCurrency(sec.amount) }}</ListCell>
+                    <ListCell class="tnum justify-end text-ink-gray-7">
+                      {{ formatPercent(tdsSummary.total_payable > 0 ? (sec.amount / tdsSummary.total_payable) * 100 : 0) }}
+                    </ListCell>
+                  </ListRow>
+                </ListRows>
+              </List>
+            </div>
+          </section>
+
+          <section v-if="tdsBarConfig" class="min-w-0 space-y-3">
+            <SectionHeader title="TDS by section, largest first" variant="caption" :level="2" />
+            <div class="rounded-lg border border-outline-gray-1 bg-card p-4">
+              <IntelligenceChart :config="tdsBarConfig" :value-format="(v) => formatMoney(v, baseCurrency, { compact: true })" class="h-52 sm:h-64 lg:h-72" />
+            </div>
+          </section>
+        </div>
+
+        <section v-if="tdsChallans.rows.length" class="min-w-0 space-y-3">
+          <SectionHeader title="TDS challans by period" variant="caption" :level="2" />
+          <div class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
+            <List :columns="['9rem', '9rem', '9rem', 'minmax(0,1fr)']" class="min-w-[520px] text-sm" aria-label="TDS challans by period">
+              <ListHeader>
+                <ListHeaderCell>Period</ListHeaderCell>
+                <ListHeaderCell>Due date</ListHeaderCell>
+                <ListHeaderCell class="justify-end">Amount</ListHeaderCell>
+                <ListHeaderCell>Status</ListHeaderCell>
+              </ListHeader>
+              <ListRows :items="tdsChallans.rows" row-key="period" v-slot="{ item: p, value }">
+                <ListRow :value="value" class="py-2">
+                  <ListCell class="text-ink-gray-8">{{ p.period }}</ListCell>
+                  <ListCell class="text-ink-gray-7">{{ formatDate(p.due_date) }}</ListCell>
+                  <ListCell class="tnum justify-end text-ink-gray-8">{{ formatCurrency(p.amount) }}</ListCell>
+                  <ListCell>
+                    <StatusDot v-if="p.overdue" severity="critical" label="Overdue" />
+                    <span v-else class="text-ink-gray-7">Upcoming</span>
+                  </ListCell>
+                </ListRow>
+              </ListRows>
+              <ListRow class="bg-surface-gray-1 py-2 font-medium">
+                <ListCell class="col-span-2 text-ink-gray-9">Total</ListCell>
+                <ListCell class="tnum justify-end text-ink-gray-9">{{ formatCurrency(tdsChallans.total) }}</ListCell>
+              </ListRow>
+            </List>
+          </div>
+        </section>
+
+      </template>
+
+      <!-- Income tax planning -->
+      <template v-else-if="activeTab === 'planning'">
+        <StatStrip :items="planningStrip" :currency="baseCurrency" />
+
+        <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <section class="min-w-0 space-y-3">
+            <SectionHeader title="Effective GST rate by month" hint="Output GST divided by revenue before GST" variant="caption" :level="2" />
+            <div class="rounded-lg border border-outline-gray-1 bg-card p-4">
+              <IntelligenceChart v-if="effectiveRateTrendConfig" :config="effectiveRateTrendConfig" :value-format="(v) => rateText(v, 2)" class="h-52 sm:h-64 lg:h-72" />
+              <p v-else class="text-sm text-ink-gray-7">No monthly GST in this period.</p>
+              <List
+                v-if="effectiveRateTrendConfig"
+                class="sr-only"
+                :columns="['1fr', '1fr']"
+                aria-label="Effective GST rate by month"
+              >
+                <ListHeader>
+                  <ListHeaderCell>Month</ListHeaderCell>
+                  <ListHeaderCell>Effective rate</ListHeaderCell>
+                </ListHeader>
+                <ListRows :items="gstTable.rows" row-key="month" v-slot="{ item: d, value }">
+                  <ListRow :value="value">
+                    <ListCell>{{ d.month }}</ListCell>
+                    <ListCell>{{ rateText(d.rate, 2) }}</ListCell>
+                  </ListRow>
+                </ListRows>
+              </List>
+            </div>
+          </section>
+
+          <section class="min-w-0 space-y-3">
+            <SectionHeader title="Net GST: closed months and forecast for the next 3" variant="caption" :level="2" />
+            <div class="rounded-lg border border-outline-gray-1 bg-card p-4">
+              <IntelligenceChart v-if="forecastChartConfig" :config="forecastChartConfig" :value-format="(v) => formatMoney(v, baseCurrency, { compact: true })" class="h-52 sm:h-64 lg:h-72" />
+              <p v-else class="text-sm text-ink-gray-7">Not enough history to forecast.</p>
+              <List
+                v-if="forecastChartConfig"
+                class="sr-only"
+                :columns="['1fr', '1fr']"
+                aria-label="GST forecast: predicted net GST by period"
+              >
+                <ListHeader>
+                  <ListHeaderCell>Period</ListHeaderCell>
+                  <ListHeaderCell>Predicted net GST</ListHeaderCell>
+                </ListHeader>
+                <ListRows :items="((taxForecast.forecast ?? []) as TaxForecastRow[])" row-key="month_offset" v-slot="{ item: f, value }">
+                  <ListRow :value="value">
+                    <ListCell>{{ formatMonth(forecastMonth(f)) }}</ListCell>
+                    <ListCell>{{ formatCurrency(f.projected_net_gst) }}</ListCell>
+                  </ListRow>
+                </ListRows>
+              </List>
+              <p v-if="taxForecast.note" class="mt-2 text-sm text-ink-gray-7">{{ taxForecast.note }}</p>
+            </div>
+          </section>
+        </div>
+
+        <section class="min-w-0 space-y-3">
+          <SectionHeader title="Advance tax schedule" hint="Sec 207/208: due when liability is Rs 10,000 or more" variant="caption" :level="2" />
+          <p v-if="!advanceTaxSchedule.length" class="text-sm text-ink-gray-7">No schedule available.</p>
+          <div v-else class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
+            <List :columns="['9rem', '9rem', '8rem', 'minmax(0,1fr)']" class="min-w-[560px] text-sm" aria-label="Advance tax instalments">
+              <ListHeader>
+                <ListHeaderCell>Instalment</ListHeaderCell>
+                <ListHeaderCell>Due date</ListHeaderCell>
+                <ListHeaderCell class="justify-end">Cumulative</ListHeaderCell>
+                <ListHeaderCell>Note</ListHeaderCell>
+              </ListHeader>
+              <ListRows :items="advanceTaxSchedule" row-key="label" v-slot="{ item: inst, value }">
+                <ListRow :value="value" class="py-2">
+                  <ListCell class="font-medium text-ink-gray-8">{{ inst.label }}</ListCell>
+                  <ListCell class="text-ink-gray-7">{{ formatDate(inst.due_date) }}</ListCell>
+                  <ListCell class="tnum justify-end text-ink-gray-8">{{ fmtPct(inst.cumulative_pct, 0) }}</ListCell>
+                  <ListCell class="text-ink-gray-7">{{ inst.note }}</ListCell>
+                </ListRow>
+              </ListRows>
+            </List>
+          </div>
+          <p class="text-sm text-ink-gray-7">
+            Late payment carries 1% a month interest (Sec 234B/234C). Presumptive taxpayers (44AD/44ADA) pay the entire tax by 15 March.
+          </p>
+        </section>
+      </template>
+
+      <!-- Notices and legal: backed by the JKM Tax Legal Case register. An empty
+           register is stated as such, never rendered as a healthy zero. -->
+      <template v-else-if="activeTab === 'legal'">
+        <StatStrip :items="legalStrip" :currency="baseCurrency" />
+
+        <AttentionList v-if="tabAttention.legal.length" :items="tabAttention.legal" title="Needs attention" :level="2" />
+
+        <section class="min-w-0 space-y-3">
+          <SectionHeader title="Notice, demand and legal case register" hint="One record per matter, with authority, exposure and closure" variant="caption" :level="2">
+            <template #actions>
+              <Button v-if="legalRows.length" variant="subtle" size="sm" @click="openLegalDrillDown()">Open register</Button>
+            </template>
+          </SectionHeader>
+
+          <div v-if="legalRows.length" class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
+            <List
+              :columns="['minmax(14rem,2fr)', 'minmax(8rem,1fr)', '8rem', 'minmax(8rem,1fr)', '7rem']"
+              class="min-w-[720px] text-sm"
+              aria-label="Legal and statutory matters on the register"
+            >
+              <ListHeader>
+                <ListHeaderCell>Matter</ListHeaderCell>
+                <ListHeaderCell>Authority</ListHeaderCell>
+                <ListHeaderCell class="justify-end">Exposure</ListHeaderCell>
+                <ListHeaderCell>Stage</ListHeaderCell>
+                <ListHeaderCell>Reply due</ListHeaderCell>
+              </ListHeader>
+              <ListRows :items="legalRows" row-key="name" v-slot="{ item: c, value }">
+                <ListRow :value="value" class="py-3">
+                  <ListCell>
+                    <div class="min-w-0">
+                      <p class="font-medium text-ink-gray-8">{{ c.title }}</p>
+                      <p class="mt-0.5 text-xs text-ink-gray-7">{{ c.case_type }}</p>
+                    </div>
+                  </ListCell>
+                  <ListCell class="text-ink-gray-7">{{ c.authority || NO_VALUE }}</ListCell>
+                  <ListCell class="tnum justify-end text-ink-gray-8">{{ formatCurrency(asNumber(c.total_exposure)) }}</ListCell>
+                  <ListCell><StatusDot :severity="prioritySeverity(c.risk_level)" :label="c.stage || c.status" /></ListCell>
+                  <ListCell class="whitespace-nowrap text-ink-gray-7">{{ formatDate(c.statutory_reply_date) }}</ListCell>
+                </ListRow>
+              </ListRows>
+            </List>
+          </div>
+          <div v-else class="space-y-1 rounded-lg border border-dashed border-outline-gray-2 p-4">
+            <p class="text-sm font-medium text-ink-gray-9">No matter on the register</p>
+            <p class="text-sm text-ink-gray-7">
+              This reports the JKM Tax Legal Case register, not an absence of correspondence. A notice, demand, assessment or hearing appears here once it is entered with its authority reference, statutory reply date, exposure and owner.
+            </p>
+          </div>
+        </section>
+
+        <section v-if="legalCalendar.length" class="min-w-0 space-y-3">
+          <SectionHeader title="Response and hearing calendar" variant="caption" :level="2" />
+          <div class="space-y-3 rounded-lg border border-outline-gray-1 bg-card p-4">
+            <DateCalendar :rows="capped(legalCalendar, 'legalCalendar')" />
+            <button
+              v-if="legalCalendar.length > 5"
+              type="button"
+              class="text-sm font-medium text-accent-strong underline underline-offset-2"
+              @click="toggleExpanded('legalCalendar')"
+            >{{ expanded.legalCalendar ? 'Show fewer' : `Show all ${legalCalendar.length}` }}</button>
+          </div>
+        </section>
+
+        <p class="max-w-3xl text-sm text-ink-gray-7">
+          A departmental demand does not become a payable here. Its amount, stage, advisor view, payment or stay status and the management decision are recorded separately, so a disputed claim is never silently booked as a liability.
+        </p>
+      </template>
+
+      <!-- Customs: Bills of Entry and the reverse-charge comparison. -->
+      <template v-else-if="activeTab === 'customs'">
+        <StatStrip :items="customsStrip" :currency="baseCurrency" />
+
+        <AttentionList v-if="tabAttention.customs.length" :items="tabAttention.customs" title="Needs attention" :level="2" />
+
+        <!-- Liability and credit are two ledger facts: the bridge shows each step, so an
+             ineligible self-assessment is not lost in a single net figure. -->
+        <section class="min-w-0 space-y-3">
+          <SectionHeader title="Reverse charge: books against portal" hint="What we self-assessed, against what suppliers reported" variant="caption" :level="2" />
+          <div class="space-y-3 rounded-lg border border-outline-gray-1 bg-card p-4">
+            <WaterfallRows v-if="rcmBridgeRows.length" :rows="rcmBridgeRows" :currency="baseCurrency" total="Net cash impact" :scale-max="rcmScaleMax" aria-label="Reverse charge liability, input credit and net cash impact" />
+            <p v-else class="text-sm text-ink-gray-7">No reverse-charge activity in this period.</p>
+            <WaterfallRows v-if="rcmBridgeRows.length && rcmReportedRows.length" :rows="rcmReportedRows" :currency="baseCurrency" :scale-max="rcmScaleMax" aria-label="Reverse charge reported by suppliers" />
+            <p v-if="customsSummary.note" class="text-sm text-ink-gray-7">{{ customsSummary.note }}</p>
+          </div>
+        </section>
+      </template>
+
+      <!-- Action Queue: the one place the queue is shown in full. -->
+      <template v-else-if="activeTab === 'actions'">
+        <StatStrip :items="actionsStrip" :currency="baseCurrency" />
+
+        <section v-if="queueRows.length" class="min-w-0 space-y-3">
+          <SectionHeader
+            title="Open actions"
+            hint="Largest first"
+            variant="caption"
+            :level="2"
+          />
+          <ul class="divide-y divide-outline-gray-1 overflow-hidden rounded-lg border border-outline-gray-1 bg-card">
+            <li v-for="row in capped(queueRows, 'queue')" :key="row.name" class="space-y-2 p-4">
+              <div class="flex flex-wrap items-start justify-between gap-3">
+                <div class="min-w-0">
+                  <p v-if="row.area_label" class="text-sm text-ink-gray-7">{{ row.area_label }}</p>
+                  <h3 class="mt-0.5 flex items-start gap-2 text-base font-medium text-ink-gray-9">
+                    <StatusDot :severity="row.overdue ? 'critical' : (row.severity || prioritySeverity(row.priority))" dot-only class="mt-2" />
+                    <span class="min-w-0 break-words">{{ tidyMoney(row.title) }}</span>
+                  </h3>
+                </div>
+                <p class="tnum shrink-0 text-right text-lg font-semibold text-ink-gray-9">
+                  {{ formatCurrency(asNumber(row.exposure)) }}
+                  <span class="block text-sm font-normal text-ink-gray-7">at stake</span>
+                </p>
+              </div>
+              <p v-if="readerText(row.rationale)" class="max-w-3xl text-sm text-ink-gray-7">{{ readerText(row.rationale) }}</p>
+              <p v-if="readerText(row.steps)" class="max-w-3xl whitespace-pre-line text-sm text-ink-gray-7">{{ readerText(row.steps) }}</p>
+              <dl class="grid grid-cols-2 gap-x-6 gap-y-2 pt-1 text-sm sm:grid-cols-4">
+                <div class="min-w-0">
+                  <dt class="text-ink-gray-7">Owner function</dt>
+                  <dd class="text-ink-gray-9">{{ row.owner_role || 'Not set' }}</dd>
+                </div>
+                <div class="min-w-0">
+                  <dt class="text-ink-gray-7">Assigned to</dt>
+                  <dd class="break-words text-ink-gray-9">{{ row.assigned_to || 'Not yet assigned' }}</dd>
+                </div>
+                <div class="min-w-0">
+                  <dt class="text-ink-gray-7">Due</dt>
+                  <dd class="tnum" :class="row.overdue ? 'text-neg' : 'text-ink-gray-9'">
+                    {{ formatDate(row.due_date) }}<template v-if="row.overdue && row.due_in_days != null">, {{ fmtDays(Math.abs(row.due_in_days)) }} late</template>
+                  </dd>
+                </div>
+                <div class="min-w-0">
+                  <dt class="text-ink-gray-7">Open for</dt>
+                  <dd class="tnum text-ink-gray-9">{{ fmtDays(row.age_days) }}</dd>
+                </div>
+              </dl>
+            </li>
+          </ul>
+          <button
+            v-if="queueRows.length > 5"
+            type="button"
+            class="text-sm font-medium text-accent-strong underline underline-offset-2"
+            @click="toggleExpanded('queue')"
+          >{{ expanded.queue ? 'Show fewer' : `Show all ${queueRows.length}` }}</button>
+        </section>
+        <section v-else class="rounded-lg border border-dashed border-outline-gray-2 p-4">
+          <p class="text-sm font-medium text-ink-gray-9">No open tax exception</p>
+          <p class="mt-1 text-sm text-ink-gray-7">The detectors scan the whole ledger weekly, so this is a clear board, not an empty window.</p>
+        </section>
+
+        <AttentionList v-if="tabAttention.actions.length" :items="tabAttention.actions" title="PAN exceptions on deducted suppliers" :level="2" />
+      </template>
+      <footer v-if="activeTab !== 'overview'" class="flex flex-col gap-1 text-xs text-ink-gray-7">
+        <p class="tnum">{{ sourceLine }}</p>
+        <p v-if="TAB_NOTES[activeTab]">{{ TAB_NOTES[activeTab] }}</p>
+      </footer>
+    </div>
+
+  </IntelligenceDashboardShell>
+
+  <IntelligenceDrillDown
+    v-model:show="drillDown.show.value"
+    :title="drillDown.title.value"
+    :columns="drillDown.columns.value"
+    :rows="drillDown.rows.value"
+    :loading="drillDown.loading.value"
+    :error="drillDown.error.value"
+    :is-permission-error="drillDown.isPermissionError.value"
+    :total="drillDown.total.value"
+    :page="drillDown.page.value"
+    @next-page="drillDown.nextPage()"
+    @prev-page="drillDown.prevPage()"
+    @close="drillDown.close()"
+    @retry="drillDown.retry()"
+  />
 </template>

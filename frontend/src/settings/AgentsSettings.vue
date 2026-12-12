@@ -64,7 +64,7 @@ async function change(agent, changes, done) {
 					<div class="min-w-0">
 						<div class="flex items-center gap-2">
 							<span class="text-base font-medium text-ink-gray-9">{{ agent.title }}</span>
-							<Badge v-if="!agent.synced" variant="subtle" theme="orange">Not set up</Badge>
+							<Badge v-if="!agent.synced" variant="subtle" theme="amber">Not set up</Badge>
 							<Badge v-else-if="!agent.enabled" variant="subtle" theme="gray">Off</Badge>
 						</div>
 						<p class="text-xs text-ink-gray-5">

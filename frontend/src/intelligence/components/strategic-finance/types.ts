@@ -30,6 +30,8 @@ export interface ExecutiveSummaryData {
 	revenue_growth?: number
 	/** Revenue growth YoY (same value as revenue_growth; both sent by backend). */
 	revenue_growth_yoy?: number
+	/** What the growth compares, e.g. "Fiscal year to date (a to b) vs c to d, ledger income". */
+	revenue_growth_basis?: string
 	prior_period_revenue?: number
 	net_margin?: number
 	gross_profit?: number
@@ -61,6 +63,8 @@ export interface ExecutiveSummaryData {
 
 export interface CashForecastData {
 	current_cash?: number
+	/** What `current_cash` counts, e.g. liquid cash with fixed deposits excluded. */
+	current_cash_basis?: string
 	expected_ar_inflows?: number
 	expected_ap_outflows?: number
 	net_expected?: number
@@ -104,6 +108,8 @@ export interface ThirteenWeekRow {
 
 export interface ThirteenWeekData {
 	opening_balance?: number
+	/** What `opening_balance` counts (liquid cash, fixed deposits excluded). */
+	current_cash_basis?: string
 	min_cash_threshold?: number
 	payroll_detection?: {
 		detected: boolean
@@ -222,6 +228,8 @@ export interface FinancialRatiosData {
 	period?: { start: string | null; end: string }
 	ratio_cards?: RatioCard[]
 	trends?: RatioTrendRow[]
+	/** The same 90-day windows one year earlier (PY), in the order of `trends`; `period` is the label of the window it lines up with. */
+	prior_year?: RatioTrendRow[]
 	current_ratios?: RatioTrendRow
 	benchmarks?: Record<string, number>
 }
@@ -495,6 +503,8 @@ export interface BudgetVarianceData {
 	alerts?: BudgetVarianceAlert[]
 	performance_metrics?: BudgetPerformanceMetrics
 	recommendations?: BudgetVarianceRecommendation[]
+	/** Budget basis the backend computed against. */
+	period_info?: { fiscal_year: string; start_date: string; end_date: string; budget_period: string }
 }
 
 /** The planning payload the Strategic Finance shell fetches and fans out (fixed windows, not date-filtered). */

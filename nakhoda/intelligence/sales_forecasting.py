@@ -131,6 +131,39 @@ def _flat_mean_forecast(history: pd.DataFrame, periods: int, first_day: date | N
         },
     }
 
+# Seasonal-naive lag: the same weekday one week earlier.
+_NAIVE_LAG_DAYS = 7
+
+
+def _naive_baseline(ds: list, y, fitted) -> dict[str, Any]:
+    """Error of 'same weekday last week' against the fitted line, on the days that have a value a week earlier.
+
+    The series holds only days with sales, so a day whose week-earlier day is absent has no naive
+    forecast and is left out of both errors; they are scored on the same days. In sample, like `smape`.
+    Empty when no day has a week-earlier day.
+    """
+    import numpy as np
+
+    days = [d.date() if hasattr(d, "date") and callable(d.date) else d for d in ds]
+    by_day = dict(zip(days, (float(v) for v in y)))
+    lag = timedelta(days=_NAIVE_LAG_DAYS)
+    scored = [i for i, d in enumerate(days) if d - lag in by_day]
+    if not scored:
+        return {}
+    actual = np.array([float(y[i]) for i in scored])
+
+    def smape(pred) -> float:
+        denom = np.abs(actual) + np.abs(pred)
+        return float(np.mean(np.where(denom == 0, 0.0, 2.0 * np.abs(actual - pred) / np.where(denom == 0, 1.0, denom)))) * 100
+
+    return {
+        "naive_smape": round(smape(np.array([by_day[days[i] - lag] for i in scored])), 2),
+        "model_smape_on_naive_days": round(smape(np.array([float(fitted[i]) for i in scored])), 2),
+        "naive_n": len(scored),
+        "naive_basis": "Same weekday one week earlier, scored in sample on days that have a value a week earlier",
+    }
+
+
 def _linear_trend_forecast(
     history: pd.DataFrame,
     periods: int,
@@ -246,6 +279,7 @@ def _linear_trend_forecast(
             "mae": round(float(abs(residuals).mean()), 2),
             "n_points": int(n),
             "smape": round(smape, 2),
+            **_naive_baseline(df["ds"].tolist(), y, fitted),
         },
     }
 
@@ -283,7 +317,14 @@ def get_sales_forecast(periods: int = 30, company: str | None = None) -> dict[st
         if hasattr(last_date, "date") and callable(last_date.date):
             last_date = last_date.date()
         if "forecast_summary" in forecast:
-            forecast["forecast_summary"]["stale_days"] = max(0, (date.today() - last_date).days)
+            stale_days = max(0, (date.today() - last_date).days)
+            forecast["forecast_summary"]["stale_days"] = stale_days
+            # The sentence the page shows for forecast quality, in plain words (not "sMAPE" / "stale").
+            smape = (forecast.get("metrics") or {}).get("smape")
+            parts = [f"forecast error {smape:.1f}%"] if smape is not None else []
+            if stale_days:
+                parts.append(f"model trained on sales up to {stale_days} {'day' if stale_days == 1 else 'days'} ago")
+            forecast["forecast_summary"]["quality_note"] = "; ".join(parts).capitalize() if parts else None
             forecast["forecast_summary"]["first_day"] = forecast["forecast"][0]["ds"]
         first_date = df["ds"].min()
         data_range = {

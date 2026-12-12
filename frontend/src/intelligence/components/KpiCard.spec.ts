@@ -35,34 +35,34 @@ describe('KpiCard', () => {
 		expect(w.classes()).toContain('min-w-0')
 	})
 
-	it('shows exact money above phone widths', () => {
+	it('shows the full figure in the currency standard format, in lakh and crore for INR', () => {
 		const w = mount(KpiCard, {
 			props: { label: 'Cash Position', amount: 316871197, currency: 'INR' },
 		})
-		expect(w.get('[aria-hidden="true"]').text()).toBe('₹316,871,197')
+		expect(w.get('[aria-hidden="true"]').text()).toBe('₹31,68,71,197')
 	})
 
-	it('switches to compact money on a phone', () => {
+	it('keeps the full figure on a phone; the card shrinks it to fit', () => {
 		isPhone.value = true
 		const w = mount(KpiCard, {
 			props: { label: 'Cash Position', amount: 316871197, currency: 'INR' },
 		})
-		expect(w.get('[aria-hidden="true"]').text()).toBe('₹316.9M')
+		expect(w.get('[aria-hidden="true"]').text()).toBe('₹31,68,71,197')
 	})
 
-	it('still exposes the exact figure to assistive tech when compact', () => {
+	it('exposes the exact figure to assistive tech', () => {
 		isPhone.value = true
 		const w = mount(KpiCard, {
 			props: { label: 'Cash Position', amount: 316871197, currency: 'INR' },
 		})
-		expect(w.get('.sr-only').text()).toBe('₹316,871,197')
+		expect(w.get('.sr-only').text()).toBe('₹31,68,71,197')
 	})
 
 	it('uses the currency it is handed rather than a built-in default', () => {
 		const w = mount(KpiCard, {
 			props: { label: 'Payroll', amount: 1500, currency: 'KES' },
 		})
-		expect(w.get('[aria-hidden="true"]').text()).toBe('KES\u00a01,500')
+		expect(w.get('[aria-hidden="true"]').text()).toBe('Ksh\u00a01,500')
 	})
 
 	it('leaves non-money values alone', () => {
@@ -152,20 +152,20 @@ describe('KpiCard', () => {
 	})
 
 	it('formats a money target in the same notation as the figure', () => {
-		// A target rendered exact beneath a compact value ("Target KES 5,000,000"
-		// under "KES 4.2M") makes the reader do unit conversion to compare.
+		// A target in another notation ("Target ₹50L" under "₹42,00,000") makes the
+		// reader do unit conversion to compare.
 		isPhone.value = true
 		const w = mount(KpiCard, {
 			props: { label: 'Revenue', amount: 4_200_000, currency: 'INR', target: 5_000_000 },
 		})
-		expect(w.text()).toContain('Target ₹5M')
+		expect(w.text()).toContain('PL ₹50,00,000')
 	})
 
 	it('passes a non-money target through verbatim', () => {
 		const w = mount(KpiCard, {
 			props: { label: 'Margin', value: '34%', target: '40%' },
 		})
-		expect(w.text()).toContain('Target 40%')
+		expect(w.text()).toContain('PL 40%')
 	})
 
 	it('omits the target row entirely when no target is given', () => {
@@ -190,7 +190,7 @@ describe('KpiCard', () => {
 		expect(w.findComponent({ name: 'Badge' }).exists()).toBe(false)
 	})
 
-	it('still shows the badge on a healthy card', () => {
+	it('shows a severity badge on a card that needs attention', () => {
 		const w = mount(KpiCard, {
 			props: { label: 'Outstanding AR', amount: 5000, currency: 'INR', severity: 'high' },
 		})

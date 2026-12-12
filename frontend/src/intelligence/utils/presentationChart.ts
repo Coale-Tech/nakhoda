@@ -1,4 +1,4 @@
-import type { AxisChartConfig } from 'frappe-ui/src/components/Charts/types'
+import type { AxisChartConfig } from './chartConfig'
 import { chartPalette } from './chartTheme'
 
 /**

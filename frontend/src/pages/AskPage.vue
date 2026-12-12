@@ -61,10 +61,7 @@ function onRerun({ edits }) {
 				<div class="mx-auto w-full max-w-3xl px-5 pt-7 pb-10">
 					<!-- Empty state, not a blank screen: nothing has been asked yet. -->
 					<div v-if="!turns.length" class="flex flex-col items-center py-20 text-center">
-						<div class="flex size-10 items-center justify-center rounded-full bg-surface-gray-2">
-							<span class="lucide-sparkles size-5 text-ink-gray-5" aria-hidden="true" />
-						</div>
-						<p class="text-lg-semibold mt-3 text-ink-gray-8">Ask a question</p>
+						<p class="text-lg-semibold text-ink-gray-8">Ask a question</p>
 						<p class="text-p-base mt-1 max-w-sm text-ink-gray-6">
 							Every answer arrives with the operations it ran and what your permissions removed.
 						</p>

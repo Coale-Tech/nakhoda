@@ -56,6 +56,22 @@ Lost against the old path: the `Nakhoda Agent Run` audit row (a Flow Run exists 
 none for verified ones), the structured assumptions list and tier (assumptions are now text), and
 the realised SQL panel (the engine reports none on Insights today).
 
+### Dashboard topic reads
+
+Dashboard agents use `dashboard_snapshot(dashboard, skill=None, section=None)`.
+For a topic question, pass the full attached skill name in the first call. The tool
+uses Flow's agent-scoped skill loader and returns the playbook together with the
+referenced dashboard sections. A separate skill load and preliminary overview are
+unnecessary model turns. An explicit dotted `section` remains available for narrower
+followups, including list indexes.
+
+Each skill must name its actual `endpoint.top_level_key` paths in backticks. The
+tool selects only paths present in the permission-checked page response, using the
+page's last filters for the current user. Missing or warming payloads remain explicit;
+they are not zeroes and do not justify fabricated source data or legal liabilities.
+After changing skills or tool schemas, sync Flow skills and agents on the target
+scratch site and restart its web callback process before evaluating new sessions.
+
 ## Spiked (nkjn, scratch)
 
 With a scripted OpenAI-compatible stub standing in for the model, the real Flow daemon loop:

@@ -6,7 +6,7 @@ Severity cut-points mirror the ones ProcurementIntelligence.vue already uses
 
 from datetime import datetime
 
-from . import _SYMBOLS, action, brief, detail, money, plural
+from . import action, brief, days as _days, detail, money, plural
 
 RATE_GOOD, RATE_WARN = 90, 70
 RISK_GOOD, RISK_WARN = 30, 60
@@ -14,8 +14,8 @@ STALE_PO_DAYS = 14
 
 
 def _rate(v, cur) -> str:
-    """Unit rates are small numbers: keep two decimals (``money`` rounds to whole units)."""
-    return f"{_SYMBOLS.get(cur or '', f'{cur} ' if cur else '')}{v:,.2f}"
+    """Unit rates are small numbers: keep two decimals (`money` rounds to whole units by default)."""
+    return money(v, cur, 2)
 
 
 def _band(v, good, warn, higher_is_better=True) -> str:
@@ -34,7 +34,7 @@ def _suppliers(p: dict):
     if sp.get("quality_status") == "success" and sp.get("avg_quality_rate") is not None:
         text += f", quality {sp['avg_quality_rate']}%"
     if sp.get("avg_lead_time") is not None:
-        text += f", average lead time {sp['avg_lead_time']} days"
+        text += f", average lead time {_days(sp['avg_lead_time'])}"
     text += "."
     rows = sp.get("all_suppliers") or []
     details, actions = [], []
@@ -56,7 +56,7 @@ def _suppliers(p: dict):
         details.append(detail(
             "Lowest score",
             f"{worst.get('supplier_name')} scores {worst.get('overall_score')}/100: on-time {worst.get('on_time_rate')}%, "
-            f"lead time {worst.get('avg_lead_time')} days on {money(worst.get('total_value'), cur)} of orders.",
+            f"lead time {_days(worst.get('avg_lead_time'))} on {money(worst.get('total_value'), cur)} of orders.",
         ))
     return brief(_band(rate, RATE_GOOD, RATE_WARN), text, details, actions)
 
@@ -73,7 +73,7 @@ def _analytics(p: dict):
         text += f", the oldest {plural(int(max(days)), 'day')}"
     text += "."
     cycle = [
-        f"{label} {pa[k]} days"
+        f"{label} {_days(pa[k])}"
         for label, k in (("PO to GRN", "avg_po_to_grn_days"), ("GRN to invoice", "avg_grn_to_invoice_days"))
         if pa.get(k) is not None
     ]
@@ -153,7 +153,7 @@ def _risks(p: dict):
 
 
 def _month(period: str) -> str:
-    return datetime.strptime(period, "%Y-%m").strftime("%b %Y")
+    return datetime.strptime(period, "%Y-%m").strftime("%Y-%m")
 
 
 def _forecasts(p: dict):

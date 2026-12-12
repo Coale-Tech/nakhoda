@@ -19,7 +19,7 @@ BudgetVarianceTab.vue.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -33,7 +33,20 @@ from nakhoda.intelligence.ibis_source import (
     t,
 )
 from nakhoda.intelligence.utils import date_filter_bounds, parse_date_filter
-from nakhoda.intelligence.finance_days import days_outstanding
+from nakhoda.intelligence.finance_days import days_outstanding, open_invoice_balances
+from nakhoda.intelligence.shared_metrics import (
+    AVG_OVERDUE_BASIS,
+    FD_PREFIX,
+    LIQUID_CASH_BASIS,
+    TOTAL_CASH_BASIS,
+    cash_runway_severity,
+    dso as shared_dso,
+    open_balance_stats,
+    revenue_growth,
+)
+
+# Balances (cash, receivables, payables) are compared with this many days ago, whatever the date filter.
+PRIOR_DAYS = 30
 
 
 def _now_iso() -> str:
@@ -42,11 +55,6 @@ def _now_iso() -> str:
 
 def _today() -> str:
     return datetime.now().date().isoformat()
-
-
-# ERPNext has no term-deposit `account_type`, so a fixed deposit is identified
-# by account name. Lower-cased prefix match, applied in one place.
-FD_PREFIX = "fixed deposit"
 
 
 def _fiscal_year_for(company: str) -> dict[str, str]:
@@ -93,12 +101,14 @@ class FinancialIntelligence:
             "generated_at": _now_iso(),
             "company": self.company,
             "base_currency": self.base_currency,
+            "revenue_growth": revenue_growth(company=self.company),
             "overview": self._calculate_financial_overview(),
             "cash_flow": self._calculate_cash_flow(),
             "receivables": self._analyze_receivables(),
             "payables": self._analyze_payables(),
             "forex": self._analyze_forex_exposure(),
         }
+        result["payables"]["cash_adequacy_7d"] = _cash_adequacy_7d(result["payables"], result["cash_flow"])
         result["date_filter"] = self.date_filter
         return result
 
@@ -230,38 +240,18 @@ class FinancialIntelligence:
         ytd_ebitda = ytd_ebit + ytd_depreciation
         ebitda_margin = round((ytd_ebitda / ytd_revenue * 100), 1) if ytd_revenue > 0 else None
 
-        # Monthly P&L trend: aggregate by YYYY-MM over the `date_filter` window
+        # Monthly P&L trend: aggregate by YYYY-MM over the `date_filter` window, and the
+        # same window one year earlier (prior year, PY) keyed to the month it lines up with.
         trend_start, trend_end = self._window()
         import ibis
-        period_expr = joined["posting_date"].strftime("%Y-%m").name("period")
-        is_income = joined["root_type"] == "Income"
-        is_expense = joined["root_type"] == "Expense"
-        monthly_agg = (
-            joined
-            .filter(
-                (joined["posting_date"] >= trend_start)
-                & (joined["posting_date"] <= trend_end)
-            )
-            .filter(joined["root_type"].isin(["Income", "Expense"]))
-            .group_by(period_expr)
-            .aggregate(
-                revenue=ibis.ifelse(is_income, joined["credit"] - joined["debit"], 0).sum(),
-                expenses=ibis.ifelse(is_expense, joined["debit"] - joined["credit"], 0).sum(),
-            )
-            .order_by("period")
+        monthly_trend = self._monthly_pnl(joined, trend_start, trend_end)
+        monthly_trend_prior_year = (
+            [
+                {**r, "period": f"{int(r['period'][:4]) + 1}{r['period'][4:]}"}
+                for r in self._monthly_pnl(joined, _year_back(trend_start), _year_back(trend_end))
+            ]
+            if self.date_filter != "all" else []
         )
-        monthly_rows = self._rows(monthly_agg)
-        monthly_trend = []
-        for r in monthly_rows:
-            rev = float(r.get("revenue") or 0)
-            exp = float(r.get("expenses") or 0)
-            monthly_trend.append({
-                "period": r["period"],
-                "revenue": rev,
-                "expenses": exp,
-                "profit": rev - exp,
-                "margin": round((rev - exp) / rev * 100, 1) if rev > 0 else 0,
-            })
 
         _rev_diff = joined["credit"] - joined["debit"]
         rev_break = (
@@ -275,7 +265,7 @@ class FinancialIntelligence:
                 joined["parent_account"].coalesce(joined["account"]).name("category")
             )
             .aggregate(amount=_rev_diff.sum())
-            .order_by(ibis.desc("amount"))
+            .order_by([ibis.desc("amount"), "category"])
             .limit(10)
         )
         rev_rows = self._rows(rev_break)
@@ -296,7 +286,7 @@ class FinancialIntelligence:
                 joined["parent_account"].coalesce(joined["account"]).name("category")
             )
             .aggregate(amount=_exp_diff.sum())
-            .order_by(ibis.desc("amount"))
+            .order_by([ibis.desc("amount"), "category"])
             .limit(10)
         )
         exp_rows = self._rows(exp_break)
@@ -305,9 +295,8 @@ class FinancialIntelligence:
             r["amount"] = amt
             r["pct"] = round((amt / ytd_expenses * 100), 1) if ytd_expenses > 0 else 0
 
-        # net_margin: net profit / revenue. gross_margin: not computed here
-        # (no COGS query in overview); see strategic_finance/summary.py.
         net_margin = round((ytd_profit / ytd_revenue * 100), 1) if ytd_revenue > 0 else None
+        period_pnl = self._period_pnl(joined, str(fy_start))
 
         return {
             "mtd_revenue": mtd_revenue,
@@ -316,16 +305,48 @@ class FinancialIntelligence:
             "ytd_revenue": ytd_revenue,
             "ytd_expenses": ytd_expenses,
             "ytd_profit": ytd_profit,
-            "gross_margin": None,
+            "gross_margin": period_pnl["gross_margin"],
             "ytd_ebitda": round(ytd_ebitda, 2),
             "ebitda_margin": ebitda_margin,
             "ebitda_addbacks": {"interest": ytd_interest_expense, "depreciation": ytd_depreciation},
             "net_margin": net_margin,
             "monthly_trend": monthly_trend,
+            "monthly_trend_prior_year": monthly_trend_prior_year,
             "revenue_breakdown": rev_rows,
             "expense_breakdown": exp_rows,
-            "period": self._period_pnl(joined, str(fy_start)),
+            "period": period_pnl,
         }
+
+    def _monthly_pnl(self, joined, start: str, end: str) -> list[dict[str, Any]]:
+        """Revenue, expenses, profit and margin by YYYY-MM over start..end."""
+        import ibis
+
+        period_expr = joined["posting_date"].strftime("%Y-%m").name("period")
+        is_income = joined["root_type"] == "Income"
+        is_expense = joined["root_type"] == "Expense"
+        monthly_agg = (
+            joined
+            .filter((joined["posting_date"] >= start) & (joined["posting_date"] <= end))
+            .filter(joined["root_type"].isin(["Income", "Expense"]))
+            .group_by(period_expr)
+            .aggregate(
+                revenue=ibis.ifelse(is_income, joined["credit"] - joined["debit"], 0).sum(),
+                expenses=ibis.ifelse(is_expense, joined["debit"] - joined["credit"], 0).sum(),
+            )
+            .order_by("period")
+        )
+        trend = []
+        for r in self._rows(monthly_agg):
+            rev = float(r.get("revenue") or 0)
+            exp = float(r.get("expenses") or 0)
+            trend.append({
+                "period": r["period"],
+                "revenue": rev,
+                "expenses": exp,
+                "profit": rev - exp,
+                "margin": round((rev - exp) / rev * 100, 1) if rev > 0 else 0,
+            })
+        return trend
 
     def _expense_sections(self) -> dict[str, str]:
         """Expense account -> "direct" / "indirect" / "other", by the level-2 branch of
@@ -393,7 +414,7 @@ class FinancialIntelligence:
         gm = gross_margin_totals(start, end, self.company)
 
         def top(totals: dict[str, float], total: float) -> list[dict[str, Any]]:
-            ranked = sorted(totals.items(), key=lambda kv: kv[1], reverse=True)[:10]
+            ranked = sorted(totals.items(), key=lambda kv: (-kv[1], kv[0]))[:10]
             return [{"category": k, "amount": v, "pct": round(v / total * 100, 1) if total > 0 else 0} for k, v in ranked]
 
         return {
@@ -414,6 +435,43 @@ class FinancialIntelligence:
             "other_expenses": split["other"],
             "revenue_breakdown": top(income, revenue),
             "expense_breakdown": top(expense, expenses),
+            "prior": self._prior_window_pnl(joined, start, end),
+            # The same window one year earlier (PY); None for "all", which has no year before it.
+            "prior_year": (
+                self._pnl_between(joined, _year_back(start), _year_back(end)) if self.date_filter != "all" else None
+            ),
+        }
+
+    def _prior_window_pnl(self, joined, start: str, end: str) -> dict[str, Any] | None:
+        """Revenue, expenses and profit of the window of the same length that ends the day before
+        `start`: what the KPI deltas are measured against. None for "all", which has nothing before it."""
+        if self.date_filter == "all":
+            return None
+        first, last = date.fromisoformat(start), date.fromisoformat(end)
+        prior_end = first - timedelta(days=1)
+        prior_start = prior_end - (last - first)
+        return self._pnl_between(joined, prior_start.isoformat(), prior_end.isoformat())
+
+    def _pnl_between(self, joined, start: str, end: str) -> dict[str, Any]:
+        """Revenue, expenses and profit over start..end."""
+        rows = self._rows(
+            joined
+            .filter(
+                (joined["posting_date"] >= start)
+                & (joined["posting_date"] <= end)
+                & joined["root_type"].isin(["Income", "Expense"])
+            )
+            .group_by(joined["root_type"])
+            .aggregate(amount=(joined["debit"] - joined["credit"]).sum())
+        )
+        net = {r["root_type"]: float(r.get("amount") or 0) for r in rows}
+        revenue, expenses = -net.get("Income", 0.0), net.get("Expense", 0.0)
+        return {
+            "start": start,
+            "end": end,
+            "revenue": revenue,
+            "expenses": expenses,
+            "profit": revenue - expenses,
         }
 
     def _calculate_cash_flow(self) -> dict[str, Any]:
@@ -452,7 +510,7 @@ class FinancialIntelligence:
             r["is_fd"] = is_fd
             r["account_class"] = "Fixed Deposit" if is_fd else (r.get("account_type") or "Other")
             cash_rows.append(r)
-        cash_rows.sort(key=lambda r: -r["balance"])
+        cash_rows.sort(key=lambda r: (-r["balance"], r["account"]))
         total_cash = sum(r["balance"] for r in cash_rows)
         for r in cash_rows:
             r["share_pct"] = round(r["balance"] / total_cash * 100, 1) if total_cash else None
@@ -516,6 +574,17 @@ class FinancialIntelligence:
         # -> None (cash positive, matches the Cash Flow tab). Burning with a
         # negative liquid balance means overdrawn: 0 months.
         liquid_cash = total_cash - fd_balance
+        prior_day = _add_days(datetime.now(), -PRIOR_DAYS).isoformat()
+        prior_liquid_cash = sum(
+            float(r.get("balance") or 0)
+            for r in self._rows(
+                self._cash_accounts(joined)
+                .filter(joined["posting_date"] <= prior_day)
+                .group_by(joined["account_name"].name("account_name"))
+                .aggregate(balance=(joined["debit"] - joined["credit"]).sum())
+            )
+            if not (r.get("account_name") or "").lower().startswith(FD_PREFIX)
+        )
         if net_burn <= 0:
             runway_months: float | None = None
         elif liquid_cash <= 0:
@@ -536,7 +605,7 @@ class FinancialIntelligence:
             )
             .group_by([pe["payment_type"], pe["party_type"].name("party_type")])
             .aggregate(amount=pe["paid_amount"].sum())
-            .order_by(ibis.desc("amount"))
+            .order_by([ibis.desc("amount"), "payment_type", "party_type"])
         )
         inflow_by_source = [
             {"source": r.get("party_type") or "Other", "amount": r["amount"]}
@@ -558,13 +627,25 @@ class FinancialIntelligence:
                 pe["payment_type"],
                 pe["party_type"],
                 pe["party"],
+                pe["party_name"],
                 pe["paid_amount"],
                 pe["reference_no"],
             )
-            .order_by(pe["paid_amount"].desc())
+            .order_by([pe["paid_amount"].desc(), pe["name"]])
             .limit(15)
         )
         large_transactions = self._rows(large_tx)
+        # Older Payment Entries carry the party id (SR00260) but no party_name.
+        for party_type, name_field in (("Supplier", "supplier_name"), ("Customer", "customer_name")):
+            missing = {r["party"] for r in large_transactions if r.get("party_type") == party_type and not r.get("party_name")}
+            if missing:
+                names = {
+                    d["name"]: d[name_field]
+                    for d in frappe.get_all(party_type, filters={"name": ["in", list(missing)]}, fields=["name", name_field])
+                }
+                for r in large_transactions:
+                    if r.get("party_type") == party_type and not r.get("party_name"):
+                        r["party_name"] = names.get(r["party"])
 
         return {
             "as_of": _today(),
@@ -574,17 +655,24 @@ class FinancialIntelligence:
             "fd_balance": round(fd_balance, 2),
             # Spendable today without breaking a deposit.
             "liquid_cash": round(total_cash - fd_balance, 2),
+            "prior": {"days": PRIOR_DAYS, "liquid_cash": round(prior_liquid_cash, 2)},
             "cash_accounts": cash_rows,
             "post_dated": self._post_dated_cash(joined),
             # GL-based, so it reconciles to the balances above. The Payment
             # Entry series below cannot: it misses every journal-posted
             # movement (deposit sweeps, contra entries, bank charges).
             "monthly_cash_movement": self._monthly_cash_movement(joined, total_cash),
+            # The same months one year earlier (PY), keyed to the month they line up with.
+            "monthly_cash_movement_prior_year": self._monthly_cash_movement_prior_year(joined),
             "fixed_deposits": self._fixed_deposit_analysis(joined, fd_rows, total_cash),
             "avg_monthly_inflow": round(avg_inflow, 2),
             "avg_monthly_outflow": round(avg_outflow, 2),
             "net_burn_rate": round(net_burn, 2),
             "runway_months": runway_months,
+            # Runway is judged on liquid cash (FDs excluded); `total_cash` above includes them.
+            "runway_severity": cash_runway_severity(liquid_cash, runway_months),
+            "runway_basis": LIQUID_CASH_BASIS,
+            "total_cash_basis": TOTAL_CASH_BASIS,
             "monthly_inflows": cash_inflows,
             "monthly_outflows": cash_outflows,
             "inflow_by_source": inflow_by_source,
@@ -626,10 +714,8 @@ class FinancialIntelligence:
             "last_date": str(rows[0].get("last_date") or "")[:10] or None,
         }
 
-    def _monthly_cash_movement(self, joined, total_cash: float) -> list[dict[str, Any]]:
-        """Monthly cash in/out from the GL, with each month's closing balance
-        walked backwards from today's total so the series ties to the account
-        balances instead of to an independently computed opening figure.
+    def _cash_movement_rows(self, start: str, end: str | None = None) -> list[dict[str, Any]]:
+        """Monthly cash in/out from the GL over start..end, oldest first.
 
         Each voucher counts once, by its net effect on cash: a bank-to-deposit
         or contra transfer touches two cash accounts and would otherwise show
@@ -637,9 +723,12 @@ class FinancialIntelligence:
         import ibis
 
         wide = self._gl_with_account(wide=True)
+        in_range = wide["posting_date"] >= start
+        if end:
+            in_range &= wide["posting_date"] <= end
         per_voucher = (
             self._cash_accounts(wide)
-            .filter(wide["posting_date"] >= self._window()[0])
+            .filter(in_range)
             .group_by([
                 wide["voucher_type"].name("voucher_type"),
                 wide["voucher_no"].name("voucher_no"),
@@ -667,6 +756,13 @@ class FinancialIntelligence:
                     "net": round(inflow - outflow, 2),
                 }
             )
+        return rows
+
+    def _monthly_cash_movement(self, joined, total_cash: float) -> list[dict[str, Any]]:
+        """Monthly cash in/out from the GL, with each month's closing balance
+        walked backwards from today's total so the series ties to the account
+        balances instead of to an independently computed opening figure."""
+        rows = self._cash_movement_rows(self._window()[0])
         # Future-dated months are walked through (so the current month's
         # closing excludes them) but not reported: `post_dated` covers them.
         balance = total_cash
@@ -675,6 +771,25 @@ class FinancialIntelligence:
             balance -= r["net"]
         end_month = self._window()[1][:7]
         return [r for r in rows if r["period"] <= end_month]
+
+    def _monthly_cash_movement_prior_year(self, joined) -> list[dict[str, Any]]:
+        """Cash movement over the `date_filter` window shifted back one year. The closing balance
+        is the ledger balance the day before that window plus the movement so far."""
+        if self.date_filter == "all":
+            return []
+        start, end = self._window()
+        py_start, py_end = _year_back(start), _year_back(end)
+        rows = self._cash_movement_rows(py_start, py_end)
+        balance = self._scalar(
+            self._cash_accounts(joined)
+            .filter(joined["posting_date"] < py_start)
+            .aggregate(v=(joined["debit"] - joined["credit"]).sum())["v"]
+        )
+        for r in rows:
+            balance += r["net"]
+            r["closing"] = round(balance, 2)
+            r["period"] = f"{int(r['period'][:4]) + 1}{r['period'][4:]}"
+        return rows
 
     def _fixed_deposit_analysis(
         self, joined, fd_rows: list[dict[str, Any]], total_cash: float, months: int = 12
@@ -705,7 +820,16 @@ class FinancialIntelligence:
                 joined["remarks"],
                 joined["against"],
             )
-            .order_by(joined["posting_date"].desc())
+            .order_by(
+                [
+                    joined["posting_date"].desc(),
+                    joined["voucher_no"].desc(),
+                    joined["debit"].desc(),
+                    joined["credit"].desc(),
+                    joined["remarks"],
+                    joined["against"],
+                ]
+            )
         )
 
         # Bank deposit receipt numbers are quoted in the journal remarks
@@ -796,7 +920,7 @@ class FinancialIntelligence:
             # facility this is the operating current account, which is what
             # makes the deposit callable rather than locked.
             "swept_with": [
-                a for a, _ in sorted(counterparties.items(), key=lambda kv: -kv[1])[:3]
+                a for a, _ in sorted(counterparties.items(), key=lambda kv: (-kv[1], kv[0]))[:3]
             ],
             "recent_activity": activity,
             "interest_booked_fy": interest["booked_fy"],
@@ -846,6 +970,11 @@ class FinancialIntelligence:
             "fiscal_year": fy["name"],
         }
 
+    def _prior_open(self, doctype: str) -> dict[str, Any]:
+        """Open Sales / Purchase Invoice balance `PRIOR_DAYS` ago, the basis for the receivables and payables deltas."""
+        day = _add_days(datetime.now(), -PRIOR_DAYS)
+        return {"days": PRIOR_DAYS, "total": round(open_invoice_balances(self.company, doctype, [day])[0], 2)}
+
     def _analyze_receivables(self) -> dict[str, Any]:
         import ibis
 
@@ -854,15 +983,9 @@ class FinancialIntelligence:
             & (t("Sales Invoice")["outstanding_amount"] > 0)
         )
 
-        ar_total = si.aggregate(
-            total=si["outstanding_amount"].sum(),
-            invoice_count=si.count(),
-        )
-        ar_total_row = self._rows(ar_total)
-        if ar_total_row:
-            ar_total_dict = ar_total_row[0]
-        else:
-            ar_total_dict = {"total": 0, "invoice_count": 0}
+        # Total, count and average days overdue come from `shared_metrics`, the
+        # one definition Revenue and Risk read too.
+        ar = open_balance_stats(self.company, "Sales Invoice")
 
         # Aging buckets via a CASE expression on days-overdue (today minus
         # due date). Positive = overdue by that many days; <= 0 = not yet
@@ -893,9 +1016,7 @@ class FinancialIntelligence:
             key=lambda r: bucket_order.get(r.get("bucket", ""), 99),
         )
 
-        dso_ar_total = float(ar_total_dict.get("total") or 0)
-        dso = days_outstanding(self.company, "Sales Invoice", *date_filter_bounds(self.date_filter))
-        current_dso = round(dso, 1) if dso is not None else None
+        current_dso = shared_dso(self.company)["days"]
 
         # Average calendar age of open AR (days since the invoice was issued)
         avg_age_agg = si.aggregate(
@@ -904,12 +1025,6 @@ class FinancialIntelligence:
         avg_open_age = self._scalar(avg_age_agg["avg_age"])
 
         si_overdue = si.filter(si["due_date"] < datetime.now().date())
-        # Days past *due date* across the overdue invoices only
-        avg_overdue_days = self._scalar(
-            si_overdue.aggregate(
-                v=((datetime.now().date() - si_overdue["due_date"]).cast("int32")).mean()
-            )["v"]
-        )
         # Positive days-overdue (today minus due date); si_overdue is already
         # filtered to due_date < today so this is always > 0. Previously
         # `due_date - today` (negative) with `.max()` picked each customer's
@@ -926,18 +1041,46 @@ class FinancialIntelligence:
                 oldest_due_date=si_overdue["due_date"].min(),
                 max_overdue_days=overdue_diff.max(),
             )
-            .order_by(ibis.desc("total_outstanding"))
+            .order_by([ibis.desc("total_outstanding"), "customer"])
             .limit(15)
         )
         overdue_customers = self._rows(overdue_agg)
 
         trend_start, trend_end = self._window()
+        collections = self._collections(trend_start, trend_end)
+        collections_prior_year = (
+            [
+                {**r, "period": f"{int(r['period'][:4]) + 1}{r['period'][4:]}"}
+                for r in self._collections(_year_back(trend_start), _year_back(trend_end))
+            ]
+            if self.date_filter != "all" else []
+        )
+
+        return {
+            "total_outstanding": ar["total"],
+            # GL Receivable control-account balance: differs from the invoice
+            # outstanding above by unallocated advances / credit notes.
+            "gl_balance": round(self._control_balance("Receivable", 1), 2),
+            "invoice_count": ar["invoice_count"],
+            "prior": self._prior_open("Sales Invoice"),
+            "aging_buckets": aging_rows,
+            "current_dso": current_dso,
+            "avg_open_receivable_age_days": round(avg_open_age or 0.0, 1),
+            "avg_overdue_days": ar["avg_days_overdue"] or 0.0,
+            "avg_overdue_basis": AVG_OVERDUE_BASIS,
+            "overdue_customers": overdue_customers,
+            "collection_trend": collections,
+            "collection_trend_prior_year": collections_prior_year,
+        }
+
+    def _collections(self, start: str, end: str) -> list[dict[str, Any]]:
+        """Receipts allocated to Sales Invoices by month over start..end."""
         per = t("Payment Entry Reference")
         pe_with_company = company_filter(t("Payment Entry"), self.company).filter(
             (t("Payment Entry")["docstatus"] == 1)
             & (t("Payment Entry")["payment_type"] == "Receive")
-            & (t("Payment Entry")["posting_date"] >= trend_start)
-            & (t("Payment Entry")["posting_date"] <= trend_end)
+            & (t("Payment Entry")["posting_date"] >= start)
+            & (t("Payment Entry")["posting_date"] <= end)
         )
         coll = (
             pe_with_company
@@ -947,23 +1090,10 @@ class FinancialIntelligence:
             .aggregate(collected=per["allocated_amount"].sum())
             .order_by("period")
         )
-        collections = self._rows(coll)
-        for r in collections:
+        rows = self._rows(coll)
+        for r in rows:
             r["period"] = str(r["period"])[:7] if r.get("period") else ""
-
-        return {
-            "total_outstanding": dso_ar_total,
-            # GL Receivable control-account balance: differs from the invoice
-            # outstanding above by unallocated advances / credit notes.
-            "gl_balance": round(self._control_balance("Receivable", 1), 2),
-            "invoice_count": int(ar_total_dict.get("invoice_count") or 0),
-            "aging_buckets": aging_rows,
-            "current_dso": current_dso,
-            "avg_open_receivable_age_days": round(avg_open_age or 0.0, 1),
-            "avg_overdue_days": round(avg_overdue_days or 0.0, 1),
-            "overdue_customers": overdue_customers,
-            "collection_trend": collections,
-        }
+        return rows
 
     def _analyze_payables(self) -> dict[str, Any]:
         import ibis
@@ -973,12 +1103,7 @@ class FinancialIntelligence:
             & (t("Purchase Invoice")["outstanding_amount"] > 0)
         )
 
-        ap_total = pi.aggregate(
-            total=pi["outstanding_amount"].sum(),
-            invoice_count=pi.count(),
-        )
-        ap_total_row = self._rows(ap_total)
-        ap_dict = ap_total_row[0] if ap_total_row else {"total": 0, "invoice_count": 0}
+        ap = open_balance_stats(self.company, "Purchase Invoice")
 
         diff_expr = (pi["due_date"] - datetime.now().date()).cast("int32")
         # Aging buckets use days-overdue (today minus due date) -- the
@@ -1010,7 +1135,6 @@ class FinancialIntelligence:
             key=lambda r: bucket_order.get(r.get("bucket", ""), 99),
         )
 
-        dpo_ap_total = float(ap_dict.get("total") or 0)
         dpo = days_outstanding(self.company, "Purchase Invoice", *date_filter_bounds(self.date_filter))
         current_dpo = round(dpo, 1) if dpo is not None else None
 
@@ -1019,12 +1143,6 @@ class FinancialIntelligence:
         )
         avg_open_age = self._scalar(avg_age_agg["avg_age"])
         today = datetime.now().date()
-        pi_overdue = pi.filter(pi["due_date"] < today)
-        avg_overdue_days = self._scalar(
-            pi_overdue.aggregate(
-                v=((today - pi_overdue["due_date"]).cast("int32")).mean()
-            )["v"]
-        )
 
         upcoming = (
             pi
@@ -1038,7 +1156,7 @@ class FinancialIntelligence:
                 outstanding_amount=pi["outstanding_amount"],
                 days_until_due=(pi["due_date"] - today).cast("int32").name("days_until_due"),
             )
-            .order_by("due_date")
+            .order_by(["due_date", "name"])
             .limit(20)
         )
         upcoming_payments = self._rows(upcoming)
@@ -1050,7 +1168,7 @@ class FinancialIntelligence:
                 invoice_count=pi.count(),
                 total_outstanding=pi["outstanding_amount"].sum(),
             )
-            .order_by(ibis.desc("total_outstanding"))
+            .order_by([ibis.desc("total_outstanding"), "supplier"])
             .limit(10)
         )
         top_suppliers = self._rows(top_sup)
@@ -1076,13 +1194,15 @@ class FinancialIntelligence:
         )
 
         return {
-            "total_outstanding": dpo_ap_total,
+            "total_outstanding": ap["total"],
             "gl_balance": round(self._control_balance("Payable", -1), 2),
-            "invoice_count": int(ap_dict.get("invoice_count") or 0),
+            "invoice_count": ap["invoice_count"],
+            "prior": self._prior_open("Purchase Invoice"),
             "aging_buckets": aging_rows,
             "current_dpo": current_dpo,
             "avg_open_payable_age_days": round(avg_open_age or 0.0, 1),
-            "avg_overdue_days": round(avg_overdue_days or 0.0, 1),
+            "avg_overdue_days": ap["avg_days_overdue"] or 0.0,
+            "avg_overdue_basis": AVG_OVERDUE_BASIS,
             "upcoming_payments": upcoming_payments,
             "top_suppliers": top_suppliers,
             "payment_schedule": payment_schedule,
@@ -1216,7 +1336,7 @@ class FinancialIntelligence:
                 due_date=si["due_date"],
                 days_to_due=(si["due_date"] - datetime.now().date()).cast("int32").name("days_to_due"),
             )
-            .order_by(si["outstanding_amount"].desc())
+            .order_by([si["outstanding_amount"].desc(), si["name"]])
             .limit(20)
         )
         at_risk_pi = (
@@ -1231,13 +1351,13 @@ class FinancialIntelligence:
                 due_date=pi["due_date"],
                 days_to_due=(pi["due_date"] - datetime.now().date()).cast("int32").name("days_to_due"),
             )
-            .order_by(pi["outstanding_amount"].desc())
+            .order_by([pi["outstanding_amount"].desc(), pi["name"]])
             .limit(20)
         )
         ar_risks = self._rows(at_risk_si)
         ap_risks = self._rows(at_risk_pi)
         at_risk_invoices = (ar_risks + ap_risks)
-        at_risk_invoices.sort(key=lambda r: -float(r.get("outstanding_amount") or 0))
+        at_risk_invoices.sort(key=lambda r: (-float(r.get("outstanding_amount") or 0), r["doctype"], r["name"]))
         at_risk_invoices = at_risk_invoices[:20]
 
         # Realized forex gains/losses from Journal Entry (account name LIKE 'Exchange Gain/Loss/Forex')
@@ -1291,6 +1411,12 @@ class FinancialIntelligence:
         }
 
 
+def _year_back(iso: str) -> str:
+    """The same calendar date one year earlier (29 Feb becomes 28 Feb)."""
+    d = date.fromisoformat(iso[:10])
+    return d.replace(year=d.year - 1, day=28 if (d.month, d.day) == (2, 29) else d.day).isoformat()
+
+
 # ─── Local helpers (no dateutil / pandas / numpy at module scope) ──────────
 def _months_ago(n: int) -> str:
     """Return YYYY-MM-DD for the first day of the month `n` months ago."""
@@ -1299,6 +1425,23 @@ def _months_ago(n: int) -> str:
     month_index = today.year * 12 + (today.month - 1) - n
     y, m = divmod(month_index, 12)
     return f"{y:04d}-{m + 1:02d}-01"
+
+
+def _cash_adequacy_7d(payables: dict, cash_flow: dict) -> dict:
+    """Payables due in 7 days against liquid cash. ``shortfall`` and ``warning`` are None unless something is actually due and exceeds liquid cash.
+
+    shortcut: reads `upcoming_payments`, capped at the 20 earliest due invoices, so a week with more than 20 invoices undercounts.
+    """
+    due = sum(float(u.get("outstanding_amount") or 0) for u in payables.get("upcoming_payments") or [] if 0 <= (u.get("days_until_due") or 0) <= 7)
+    liquid = cash_flow.get("liquid_cash")
+    shortfall = round(due - float(liquid), 2) if due > 0 and liquid is not None and due > float(liquid) else None
+    return {
+        "due_amount": round(due, 2),
+        "liquid_cash": liquid,
+        "shortfall": shortfall,
+        "warning": f"Payments due within 7 days exceed liquid cash by {abs(shortfall):,.0f}" if shortfall else None,
+        "basis": "Open Purchase Invoices due in the next 7 days against liquid cash (bank + cash, fixed deposits excluded)",
+    }
 
 
 def _add_days(base_date, days: int):

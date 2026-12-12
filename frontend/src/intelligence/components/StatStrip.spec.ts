@@ -5,8 +5,9 @@ import StatStrip, { type StatItem } from './StatStrip.vue'
 const mountIt = (items: StatItem[]) => mount(StatStrip, { props: { items, currency: 'INR' } })
 
 describe('StatStrip', () => {
-  it('formats money exactly with the payload currency', () => {
-    expect(mountIt([{ label: 'Total AR', amount: 316871197 }]).text()).toContain('₹316,871,197')
+  it('formats money in full with the payload currency, in lakh and crore for INR', () => {
+    const t = mountIt([{ label: 'Total AR', amount: 316871197 }]).text()
+    expect(t).toContain('₹31,68,71,197')
   })
 
   it('shows a dash, never zero, for a missing figure', () => {

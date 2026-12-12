@@ -80,9 +80,9 @@ describe('HEALTH_SCORE_THRESHOLDS', () => {
 	})
 
 	describe('sparklineInk', () => {
-		it('colours improving trends with the app accent', () => {
-			expect(sparklineInk(5, { higherIsBetter: true })).toBe('text-accent')
-			expect(sparklineInk(-5, { higherIsBetter: false })).toBe('text-accent')
+		it('colours improving trends with the status positive ink, as the delta does', () => {
+			expect(sparklineInk(5, { higherIsBetter: true })).toBe('text-pos')
+			expect(sparklineInk(-5, { higherIsBetter: false })).toBe('text-pos')
 		})
 
 		it('colours worsening trends with the status negative ink', () => {

@@ -4,6 +4,7 @@ import { Badge, Button, Dialog, Dropdown, FormControl, LoadingIndicator } from "
 import { List, ListHeader, ListHeaderCell, ListRow, ListCell, ListRows } from "frappe-ui/list";
 import { useSemantic } from "../composables/useSemantic.js";
 import { timeAgo } from "../composables/useTimestamp.js";
+import { fmtInt, NO_VALUE } from "../intelligence/utils/format";
 
 /**
  * The Semantic Model tab: what a person wrote about this site's documents, and
@@ -191,7 +192,7 @@ const regenerateOptions = computed(() => [
 					back by retrieval.
 				</p>
 			</div>
-			<Dropdown :options="regenerateOptions" placement="right">
+			<Dropdown :options="regenerateOptions" side="right">
 				<Button variant="outline" :loading="store.regenerating" label="Regenerate">
 					<template #suffix>
 						<span class="lucide-chevron-down size-4" aria-hidden="true" />
@@ -213,22 +214,22 @@ const regenerateOptions = computed(() => [
 		<template v-else>
 			<div v-if="store.coverage" class="grid shrink-0 grid-cols-4 gap-3">
 				<div class="rounded-lg border border-outline-gray-1 bg-surface-gray-1 p-3.5">
-					<p class="text-xs font-medium uppercase tracking-wide text-ink-gray-6">Documents Used</p>
+					<p class="text-xs font-medium text-ink-gray-6">Documents used</p>
 					<p class="mt-1 text-lg font-semibold text-ink-gray-9">{{ store.coverage.used }}</p>
 				</div>
 				<div class="rounded-lg border border-outline-gray-1 bg-surface-gray-1 p-3.5">
-					<p class="text-xs font-medium uppercase tracking-wide text-ink-gray-6">Modelled</p>
+					<p class="text-xs font-medium text-ink-gray-6">Modelled</p>
 					<p class="mt-1 text-lg font-semibold text-ink-gray-9">
 						{{ store.coverage.modelled
 						}}<span class="text-sm font-normal text-ink-gray-5"> / {{ store.coverage.used }}</span>
 					</p>
 				</div>
 				<div class="rounded-lg border border-outline-gray-1 bg-surface-gray-1 p-3.5">
-					<p class="text-xs font-medium uppercase tracking-wide text-ink-gray-6">Written By Hand</p>
+					<p class="text-xs font-medium text-ink-gray-6">Written by hand</p>
 					<p class="mt-1 text-lg font-semibold text-ink-gray-9">{{ store.coverage.curated }}</p>
 				</div>
 				<div class="rounded-lg border border-outline-gray-1 bg-surface-gray-1 p-3.5">
-					<p class="text-xs font-medium uppercase tracking-wide text-ink-gray-6">With Synonyms</p>
+					<p class="text-xs font-medium text-ink-gray-6">With synonyms</p>
 					<p class="mt-1 text-lg font-semibold text-ink-gray-9">
 						{{ store.coverage.with_synonyms }}
 					</p>
@@ -277,7 +278,7 @@ const regenerateOptions = computed(() => [
 								<div class="flex min-w-0 items-center gap-2">
 									<span class="truncate text-base">{{ item.doctype_name }}</span>
 									<Badge v-if="item.curated" theme="green" variant="subtle">Written</Badge>
-									<Badge v-if="orphaned(item)" theme="orange" variant="subtle" title="A child table with no reachable parent is dropped from the index">
+									<Badge v-if="orphaned(item)" theme="amber" variant="subtle" title="A child table with no reachable parent is dropped from the index">
 										No parent
 									</Badge>
 								</div>
@@ -286,7 +287,7 @@ const regenerateOptions = computed(() => [
 								<span class="truncate text-p-sm text-ink-gray-6">{{ item.grain }}</span>
 							</ListCell>
 							<ListCell>
-								<span class="text-p-sm text-ink-gray-7">{{ item.row_count?.toLocaleString() }}</span>
+								<span class="text-p-sm text-ink-gray-7">{{ fmtInt(item.row_count) }}</span>
 							</ListCell>
 							<ListCell>
 								<span class="text-p-sm text-ink-gray-7">{{ item.reporting_count }}</span>
@@ -298,7 +299,7 @@ const regenerateOptions = computed(() => [
 								<span v-else class="text-p-sm text-ink-gray-4">&mdash;</span>
 							</ListCell>
 							<ListCell>
-								<span class="text-p-sm text-ink-gray-5">{{ timeAgo(item.generated_on) }}</span>
+								<span class="text-p-sm text-ink-gray-5">{{ timeAgo(item.generated_on, NO_VALUE) }}</span>
 							</ListCell>
 						</ListRow>
 					</template>
@@ -337,17 +338,17 @@ const regenerateOptions = computed(() => [
 			<div v-else-if="detail" class="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-5">
 				<div class="grid grid-cols-4 gap-3">
 					<div class="rounded-lg border border-outline-gray-1 bg-surface-gray-1 p-3">
-						<p class="text-xs font-medium uppercase tracking-wide text-ink-gray-6">Rows</p>
+						<p class="text-xs font-medium text-ink-gray-6">Rows</p>
 						<p class="mt-1 text-base font-medium text-ink-gray-9">
-							{{ detail.row_count?.toLocaleString() }}
+							{{ fmtInt(detail.row_count) }}
 						</p>
 					</div>
 					<div class="rounded-lg border border-outline-gray-1 bg-surface-gray-1 p-3">
-						<p class="text-xs font-medium uppercase tracking-wide text-ink-gray-6">Charts</p>
+						<p class="text-xs font-medium text-ink-gray-6">Charts</p>
 						<p class="mt-1 text-base font-medium text-ink-gray-9">{{ detail.reporting_count }}</p>
 					</div>
 					<div class="rounded-lg border border-outline-gray-1 bg-surface-gray-1 p-3">
-						<p class="text-xs font-medium uppercase tracking-wide text-ink-gray-6">Never Filled</p>
+						<p class="text-xs font-medium text-ink-gray-6">Never filled</p>
 						<p class="mt-1 text-base font-medium text-ink-gray-9">
 							{{ detail.empty_column_count }}<span class="text-sm font-normal text-ink-gray-5">
 								/ {{ detail.fields.length }}</span
@@ -355,9 +356,9 @@ const regenerateOptions = computed(() => [
 						</p>
 					</div>
 					<div class="rounded-lg border border-outline-gray-1 bg-surface-gray-1 p-3">
-						<p class="text-xs font-medium uppercase tracking-wide text-ink-gray-6">Schema Cost</p>
+						<p class="text-xs font-medium text-ink-gray-6">Schema cost</p>
 						<p class="mt-1 text-base font-medium text-ink-gray-9">
-							{{ detail.token_cost?.toLocaleString() }}
+							{{ fmtInt(detail.token_cost) }}
 							<span class="text-sm font-normal text-ink-gray-5">tokens</span>
 						</p>
 					</div>
@@ -408,7 +409,7 @@ const regenerateOptions = computed(() => [
 					</div>
 					<div class="overflow-hidden rounded-lg border border-outline-gray-2">
 						<div
-							class="grid grid-cols-[minmax(0,1fr)_7rem_minmax(0,1.3fr)_minmax(0,1fr)] gap-2 border-b border-outline-gray-2 bg-surface-gray-2 px-3 py-2 text-xs font-medium uppercase tracking-wide text-ink-gray-6"
+							class="grid grid-cols-[minmax(0,1fr)_7rem_minmax(0,1.3fr)_minmax(0,1fr)] gap-2 border-b border-outline-gray-2 bg-surface-gray-2 px-3 py-2 text-xs font-medium text-ink-gray-6"
 						>
 							<span>Column</span>
 							<span>Type</span>
@@ -455,7 +456,7 @@ const regenerateOptions = computed(() => [
 					{{ store.saveError.message || "Could not save." }}
 				</p>
 				<p v-else-if="detail" class="text-p-sm text-ink-gray-5">
-					Derived {{ timeAgo(detail.generated_on) }}
+					Derived {{ timeAgo(detail.generated_on, NO_VALUE) }}
 				</p>
 				<span v-else />
 				<div class="flex gap-2">

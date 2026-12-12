@@ -82,7 +82,7 @@ def _permitted_departments(user: Optional[str] = None) -> set:
 def _scoped_rollup(rollup: Dict[str, Any], permitted: set) -> Dict[str, Any]:
     """Redact the cross-domain rollup down to what ``permitted`` can see.
 
-    ``kpis``/``alerts`` are per-department and filterable in place.
+    ``kpis``/``alerts``/``strengths`` are per-department and filterable in place.
     ``business_health_score``/``trends``/``narrative`` are composites
     computed across *every* domain (see ``_business_health_score`` /
     ``_trend_sparklines`` / ``_narrative`` in ``executive_intelligence.py``)
@@ -94,10 +94,12 @@ def _scoped_rollup(rollup: Dict[str, Any], permitted: set) -> Dict[str, Any]:
     kpis = rollup.get("kpis", {}) or {}
     scoped_kpis = {k: v for k, v in kpis.items() if k in permitted}
     alerts = rollup.get("alerts", []) or []
-    scoped_alerts = [a for a in alerts if a.get("department", "").lower() in permitted]
+    # Keyed by domain: ``department`` is a translated display label ("People"), not a key.
+    scoped_alerts = [a for a in alerts if a.get("domain") in permitted]
     out = dict(rollup)
     out["kpis"] = scoped_kpis
     out["alerts"] = scoped_alerts
+    out["strengths"] = [x for x in rollup.get("strengths", []) or [] if x.get("domain") in permitted]
     if not set(_DEPARTMENT_DOCTYPE) <= permitted:
         out["business_health_score"] = None
         out["trends"] = None
@@ -133,6 +135,23 @@ def get_executive_summary(period: str = "YTD") -> Dict[str, Any]:
         return success(_scoped_rollup(envelope["data"], permitted))
     except Exception as e:
         return error(str(e))
+
+
+@frappe.whitelist()
+def get_deck_period(period: str = "YTD") -> Dict[str, Any]:
+    """ISO window a board-deck period choice (MTD/QTD/YTD/TTM or ``custom:<start>:<end>``) covers.
+
+    The deck sends each dashboard the vocabulary its endpoint reads (`period` or `date_filter`), so
+    it needs the one fiscal-aware window these resolve to, the same one the executive rollup reports."""
+    frappe.has_permission("Sales Invoice", "read", throw=True)
+    from nakhoda.intelligence.executive_intelligence import _period_window
+    from nakhoda.intelligence.utils import canonical_period
+
+    period = canonical_period(period)
+    window = _period_window(period)
+    if not (window["period_start"] and window["period_end"]):
+        return error(_("Could not resolve the period {0}").format(period))
+    return success({"period": period, **window})
 
 
 @frappe.whitelist()
@@ -449,20 +468,38 @@ def download_executive_report(report_id: str) -> Dict[str, Any]:
 
 
 @frappe.whitelist()
-def preview_executive_report_data(report_type: str = "daily") -> Dict[str, Any]:
-    """Return the most recent generated report's data, or generate one."""
+def preview_executive_report_data(report_type: str = "daily", report_id: str | None = None) -> Dict[str, Any]:
+    """Return a generated report's data: the one named by `report_id`, else the latest of `report_type`, else generate one."""
     try:
+        from nakhoda.intelligence.reports.executive_reports import key_metrics_meta
+
         frappe.has_permission("Executive Report", "read", throw=True)
-        existing = frappe.get_list(
-            "Executive Report",
-            filters={"report_type": report_type, "status": "Generated"},
-            fields=["name"],
-            order_by="creation desc",
-            limit_page_length=1,
-        )
-        if existing:
-            raw = frappe.db.get_value("Executive Report", existing[0].name, "report_data")
+        header: Dict[str, Any] = {}
+        if report_id:
+            try:
+                frappe.has_permission("Executive Report", "read", doc=report_id, throw=True)
+            except frappe.DoesNotExistError:
+                return error(_("Report {0} not found").format(report_id))
+            name = report_id
+        else:
+            existing = frappe.get_list(
+                "Executive Report",
+                filters={"report_type": report_type, "status": "Generated"},
+                fields=["name"],
+                order_by="creation desc",
+                limit_page_length=1,
+            )
+            name = existing[0].name if existing else None
+        if name:
+            header = frappe.db.get_value(
+                "Executive Report",
+                name,
+                ["report_data", "report_type", "report_date", "generated_at", "period_covered"],
+                as_dict=True,
+            ) or {}
+            raw = header.pop("report_data", None)
             report_data = json.loads(raw) if raw else {}
+            report_type = header.get("report_type") or report_type
         else:
             from nakhoda.intelligence.reports.executive_reports import ExecutiveReports
 
@@ -478,6 +515,12 @@ def preview_executive_report_data(report_type: str = "daily") -> Dict[str, Any]:
             if not result.get("success"):
                 return error(result.get("error") or _("Could not generate preview"))
             report_data = result["report_data"]
+            header = {
+                "report_type": report_type,
+                "report_date": report_data.get("report_date"),
+                "generated_at": report_data.get("generated_at"),
+                "period_covered": report_data.get("period_covered"),
+            }
 
         modules_with_data = [
             module for module, data in (report_data.get("detailed_data") or {}).items() if data
@@ -486,8 +529,16 @@ def preview_executive_report_data(report_type: str = "daily") -> Dict[str, Any]:
         currency = base_currency(permitted_company(None))
         return success(
             {
+                "report_id": name,
+                "report_type": header.get("report_type"),
+                "report_date": header.get("report_date"),
+                "generated_at": header.get("generated_at"),
+                "period_covered": header.get("period_covered") or report_data.get("period_covered"),
                 "executive_summary": report_data.get("executive_summary", ""),
                 "key_metrics": report_data.get("key_metrics", {}),
+                "key_metrics_target": report_data.get("key_metrics_target", {}),
+                "key_metrics_py": report_data.get("key_metrics_py", {}),
+                "key_metrics_meta": key_metrics_meta(report_data.get("report_type") or report_type, currency),
                 "alerts": report_data.get("alerts", []),
                 "modules_with_data": modules_with_data,
                 "currency": currency,
@@ -535,7 +586,7 @@ def get_executive_detail(metric: str, filters: str) -> dict:
         rows = frappe.get_list(
             "Sales Invoice",
             filters=db_filters,
-            fields=["name", "customer", "posting_date", "base_net_total"],
+            fields=["name", "customer", "customer_name", "posting_date", "base_net_total"],
             start=start, page_length=page_size, order_by="posting_date desc",
             ignore_permissions=False,
         )
@@ -579,7 +630,7 @@ def get_executive_detail(metric: str, filters: str) -> dict:
         rows = frappe.get_list(
             "Sales Order",
             filters=db_filters,
-            fields=["name", "customer", "transaction_date", "base_grand_total", "status"],
+            fields=["name", "customer", "customer_name", "transaction_date", "base_grand_total", "status"],
             start=start, page_length=page_size, order_by="transaction_date desc",
             ignore_permissions=False,
         )
@@ -603,7 +654,7 @@ def get_executive_detail(metric: str, filters: str) -> dict:
         rows = frappe.get_list(
             "Purchase Order",
             filters=db_filters,
-            fields=["name", "supplier", "transaction_date", "grand_total", "status"],
+            fields=["name", "supplier", "supplier_name", "transaction_date", "grand_total", "status"],
             start=start, page_length=page_size, order_by="transaction_date desc",
             ignore_permissions=False,
         )

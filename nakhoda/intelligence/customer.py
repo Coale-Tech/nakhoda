@@ -40,7 +40,9 @@ import ibis
 
 from frappe.query_builder.functions import Count, Sum
 
+from nakhoda.intelligence.drilldown import permitted_count
 from nakhoda.intelligence.permissions import permitted_companies
+from nakhoda.intelligence.shared_metrics import CUSTOMERS_TOTAL_LABEL, customers_active_label
 from nakhoda.intelligence.ibis_source import (
     base_currency as _base_currency,
     cached_gp_lines,
@@ -161,7 +163,10 @@ def _rfm_assign(df):
     """Quintile R/F/M + named segment, from ``recency_days`` / ``order_count``
     / ``historical_clv``. The ONE RFM definition: the intelligence payload,
     ``compute_rfm_segmentation`` and customer 360 all go through it.
+    Callers must use the returned frame: it is re-sorted by customer so tied
+    values fall in the same quintile whatever order the query returned them.
     """
+    df = df.sort_values("customer", kind="stable").reset_index(drop=True)
     df["R"] = [6 - v for v in _qcut_labels(df["recency_days"].tolist())]
     df["F"] = _qcut_labels(df["order_count"].tolist())
     df["M"] = _qcut_labels(df["historical_clv"].tolist())
@@ -448,7 +453,7 @@ def compute_customer_intelligence(
     ``base_currency``, ``revenue_basis``, ``status``. Revenue is tax-exclusive
     (``base_net_total``), returns excluded.
     """
-    from nakhoda.intelligence.utils import parse_date_filter
+    from nakhoda.intelligence.utils import date_filter_bounds, parse_date_filter
 
     start, end = parse_date_filter(date_filter)
     company = company or default_company()
@@ -484,7 +489,7 @@ def compute_customer_intelligence(
         overdue_count=overdue_si.count()
     )
     overdue_df = overdue_per_customer.execute()
-    df = per_customer.execute()
+    df = per_customer.execute().sort_values("customer", kind="stable").reset_index(drop=True)
     if not overdue_df.empty:
         df = df.merge(overdue_df, on="customer", how="left")
     else:
@@ -659,10 +664,13 @@ def compute_customer_intelligence(
 
     conversion_rate, total_quotes, converted_quotes = _quotation_conversion(start, end, company)
 
-    actions, actions_total = _next_best_actions(df)
+    actions, actions_total = _next_best_actions(df, _base_currency(company))
 
     summary = {
         "total_customers": int(len(df)),
+        "customers_active_label": customers_active_label(*date_filter_bounds(date_filter)),
+        "customers_total": permitted_count("Customer", {"disabled": 0}),
+        "customers_total_label": CUSTOMERS_TOTAL_LABEL,
         "total_clv": float(df["total_clv"].sum()),
         "avg_clv": float(df["total_clv"].mean()),
         "avg_order_value": float(df["avg_order_value"].mean()),
@@ -707,7 +715,7 @@ def compute_customer_intelligence(
                 "historical_clv", "outstanding_amount", "churn_score", "churn_risk",
             ]]
             .rename(columns={"customer": "customer_id"})
-            .sort_values("historical_clv", ascending=False)
+            .sort_values(["historical_clv", "customer_id"], ascending=[False, True])
             .to_dict("records")
         )
 
@@ -793,7 +801,7 @@ def _churn_frame(company, as_of, today_date):
         overdue_count=ibis.ifelse((si.due_date < today_date) & (si.outstanding_amount > 0), 1, 0).sum(),
         recent_avg_order_value=si.base_net_total.mean(where=recent),
         recent_order_count=ibis.ifelse(recent, 1, 0).sum(),
-    ).execute()
+    ).execute().sort_values("customer", kind="stable").reset_index(drop=True)
     if df.empty:
         return df
     for col in ("historical_clv", "avg_order_value", "outstanding_amount", "recent_avg_order_value"):
@@ -887,7 +895,7 @@ def _geographic_analysis(df, company, start, end):
         .reset_index()
         .merge(gp, on="territory", how="left")
         .fillna({"gross_profit": 0.0})
-        .sort_values("total_revenue", ascending=False)
+        .sort_values(["total_revenue", "territory"], ascending=[False, True])
     )
     territory_analysis["avg_order_value"] = (
         territory_analysis["total_revenue"] / territory_analysis["total_orders"].clip(lower=1)
@@ -911,7 +919,7 @@ def _geographic_analysis(df, company, start, end):
             avg_health_score=("health_score", "mean"),
         )
         .reset_index()
-        .sort_values("total_revenue", ascending=False)
+        .sort_values(["total_revenue", "customer_group"], ascending=[False, True])
         .fillna({"customer_group": ""})
     )
 
@@ -960,7 +968,7 @@ def _pareto_analysis(df):
             "top_10_percent_contribute": 0, "top_20_percent_contribute": 0,
             "top_customers": [], "pareto_curve": [], "pareto_80_threshold_pct": 0.0,
         }
-    sorted_df = df.sort_values("historical_clv", ascending=False).reset_index(drop=True)
+    sorted_df = df.sort_values(["historical_clv", "customer"], ascending=[False, True]).reset_index(drop=True)
     total_revenue = float(sorted_df["historical_clv"].sum())
     sorted_df["cumulative_revenue"] = sorted_df["historical_clv"].cumsum()
     sorted_df["cumulative_percent"] = (sorted_df["cumulative_revenue"] / total_revenue * 100) if total_revenue else 0
@@ -1098,7 +1106,7 @@ def _quotation_conversion(start, end, company):
 
 
 
-def _customer_recommendations(c) -> List[Dict[str, Any]]:
+def _customer_recommendations(c, currency: Optional[str] = None) -> List[Dict[str, Any]]:
     """The five per-customer action rules, for ONE scored customer row.
 
     Takes any mapping with the scored-row keys (a pandas Series from the
@@ -1107,6 +1115,7 @@ def _customer_recommendations(c) -> List[Dict[str, Any]]:
     the list dashboard shows instead of returning an empty list.
     """
     recs: List[Dict[str, Any]] = []
+    from nakhoda.intelligence.tab_briefs import money  # lazy: the tab_briefs package imports this module
     churn = str(c.get("churn_risk", ""))
     tier = str(c.get("clv_tier", ""))
     health = str(c.get("health_status", ""))
@@ -1114,25 +1123,26 @@ def _customer_recommendations(c) -> List[Dict[str, Any]]:
     outstanding = float(c.get("outstanding_amount") or 0)
     aov = float(c.get("avg_order_value") or 0)
     order_count = int(c.get("order_count") or 0)
+    when = "today" if recency == 0 else f"{recency} day{'s' if recency != 1 else ''} ago"
     if churn in ("High", "Critical"):
         recs.append({
             "action": "CHURN_PREVENTION",
             "priority": "High",
-            "description": f"Customer at {churn} churn risk. Last purchase {recency} days ago.",
+            "description": f"Customer at {churn} churn risk. Last purchase {when}.",
             "suggestion": "Schedule personal outreach call, offer loyalty discount, or exclusive preview of new products.",
         })
     if tier in ("Gold", "Platinum", "Diamond") and health in ("Healthy", "Excellent"):
         recs.append({
             "action": "UPSELL_OPPORTUNITY",
             "priority": "Medium",
-            "description": f"High-value customer with strong engagement. AOV: {aov:,.0f}",
+            "description": f"High-value customer with strong engagement. AOV: {money(aov, currency)}",
             "suggestion": "Introduce premium product lines, volume discounts, or exclusive partnerships.",
         })
     if outstanding > 0:
         recs.append({
             "action": "PAYMENT_FOLLOW_UP",
             "priority": "High" if outstanding > aov * 2 else "Medium",
-            "description": f"Outstanding balance: {outstanding:,.0f}",
+            "description": f"Outstanding balance: {money(outstanding, currency)}",
             "suggestion": "Send payment reminder, offer payment plan if needed.",
         })
     if recency > 60 and tier in ("Silver", "Gold", "Platinum", "Diamond"):
@@ -1152,7 +1162,7 @@ def _customer_recommendations(c) -> List[Dict[str, Any]]:
     return recs
 
 
-def _next_best_actions(df):
+def _next_best_actions(df, currency: Optional[str] = None):
     """Rule-based recommendations, one entry per customer that trips a rule.
 
     Drives the decision from the already-aggregated per-customer DataFrame
@@ -1162,7 +1172,7 @@ def _next_best_actions(df):
     """
     actions = []
     for _, c in df.iterrows():
-        recs = _customer_recommendations(c)
+        recs = _customer_recommendations(c, currency)
         if recs:
             actions.append({
                 "customer_id": c.get("customer"),
@@ -1262,7 +1272,7 @@ def compute_customer_360(customer_id: str,
         # `recommendations: []`, so the frontend's "Next Best Actions"
         # section rendered its empty state for every customer ever opened.
         # Apply the same rule set the list dashboard uses.
-        response["customer"]["recommendations"] = _customer_recommendations(customer)
+        response["customer"]["recommendations"] = _customer_recommendations(customer, response["base_currency"])
     return _to_native(response)
 
 
@@ -1985,7 +1995,7 @@ def compute_customer_rankings(date_filter: str = "12m", limit: int = 20,
     revenue_rows = (
         si.group_by(si.customer, si.customer_name)
         .aggregate(revenue=si.base_net_total.sum())
-        .order_by(ibis.desc("revenue"))
+        .order_by([ibis.desc("revenue"), "customer"])
         .limit(limit)
         .execute()
         .fillna({"customer_name": ""})
@@ -1999,7 +2009,7 @@ def compute_customer_rankings(date_filter: str = "12m", limit: int = 20,
     )
     # `.execute()` returns DECIMAL aggregates as object-dtype `decimal.Decimal`;
     # cast before any arithmetic (`.round()` on Decimal raises TypeError).
-    profit_df = per_cust_profit.order_by(ibis.desc("gross_profit")).limit(limit).execute()
+    profit_df = per_cust_profit.order_by([ibis.desc("gross_profit"), "customer"]).limit(limit).execute()
     profit_df["gross_profit"] = profit_df["gross_profit"].astype(float)
     profit_df["revenue"] = profit_df["revenue"].astype(float)
     profit_rows = profit_df.fillna(0).to_dict("records")
@@ -2010,7 +2020,7 @@ def compute_customer_rankings(date_filter: str = "12m", limit: int = 20,
     margin_per_cust = margin_per_cust[margin_per_cust["revenue"] > 0].copy()
     margin_per_cust["margin_pct"] = (margin_per_cust["gross_profit"] / margin_per_cust["revenue"] * 100).round(1)
     margin_rows = (
-        margin_per_cust.sort_values("margin_pct", ascending=False)
+        margin_per_cust.sort_values(["margin_pct", "customer"], ascending=[False, True])
         .head(limit)
         .fillna({"customer_name": ""})
         .to_dict("records")
@@ -2189,7 +2199,7 @@ def compute_purchase_patterns(top_percentile: int = 20,
     per_cust = si.group_by(si.customer, si.customer_name).aggregate(revenue=si.base_net_total.sum()).execute()
     if per_cust.empty:
         return {"status": "success", "message": _("No transaction data"), "patterns": None}
-    per_cust = per_cust.sort_values("revenue", ascending=False).reset_index(drop=True)
+    per_cust = per_cust.sort_values(["revenue", "customer"], ascending=[False, True]).reset_index(drop=True)
     top_n = max(1, int(len(per_cust) * top_percentile / 100))
     top_ids = per_cust.head(top_n)["customer"].tolist()
 

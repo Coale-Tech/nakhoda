@@ -10,6 +10,7 @@ from typing import Dict, Any, List, Optional
 
 from frappe.utils import add_months, getdate
 
+from nakhoda.intelligence.shared_metrics import LIQUID_CASH_BASIS, TOTAL_CASH_BASIS, cash_runway_severity
 from .data import get_cash_balance, get_cash_fd_balance, get_cash_total, get_monthly_financial_trends, _gl_daily_cache, _gl_sum_period, _gl_cumulative, _gl_equity, _last_trading_date
 
 
@@ -143,11 +144,18 @@ def calculate_executive_summary(intelligence) -> Dict[str, Any]:
         "revenue_growth": round(revenue_growth, 4) if revenue_growth is not None else None,
         "prior_period_revenue": prior_revenue,
         "prior_period_start": prior_fy_start,
+        # What the growth figure compares: ledger income (credit notes and non-sales income included)
+        # for this fiscal year to date against the same stretch of the last one. It is not the
+        # Revenue page's invoice-based trailing-12-month or latest-month growth.
+        "revenue_growth_basis": f"Fiscal year to date ({fy_start} to {today}) vs {prior_fy_start} to {prior_today}, ledger income",
         # cash_balance kept for backward compat; now equals liquid_cash (Bank+Cash-FDs)
         "cash_balance": cash_liquid,
         "cash_liquid": cash_liquid,
         "cash_fd": cash_fd,
         "cash_total": cash_total,
+        "cash_balance_basis": LIQUID_CASH_BASIS,
+        "cash_total_basis": TOTAL_CASH_BASIS,
+        "cash_runway_severity": cash_runway_severity(cash_liquid, cash_runway_months),
         "cash_runway_months": round(cash_runway_months, 1) if cash_runway_months is not None else None,
         "monthly_burn_rate": monthly_expenses,
         "total_assets": total_assets,

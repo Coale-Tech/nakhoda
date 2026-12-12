@@ -111,8 +111,7 @@ def _cust_actions(p: dict, cur):
     details = [detail("Churn risk", ", ".join(f"{n:,} {k}" for k, n in churn.items()) + ".")] if churn else []
     acts = [action(
         "Work the Critical list first" if crit else "Work the High risk list first",
-        f"{(crit or high):,} accounts are {'Critical' if crit else 'High'} churn risk. Each has recommendations in the list below.",
-        impact=f"{(crit or high):,} accounts",
+        f"{(crit or high):,} accounts are {'Critical' if crit else 'High'} churn risk. The list below is ordered by money at stake.",
     )]
     return brief("high" if crit else "medium" if high else "low", text, details, acts)
 

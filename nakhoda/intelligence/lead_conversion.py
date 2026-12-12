@@ -306,7 +306,7 @@ class LeadConversion:
                     "components": components,
                 }
             )
-        scored.sort(key=lambda r: r["win_probability"], reverse=True)
+        scored.sort(key=lambda r: (-r["win_probability"], r["lead"]))
         return scored[:50]
 
 

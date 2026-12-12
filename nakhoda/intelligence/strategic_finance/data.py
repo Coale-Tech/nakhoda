@@ -16,7 +16,9 @@ from frappe.query_builder import Case
 from frappe.query_builder.functions import Abs, Coalesce, Min, Sum
 from frappe.utils import add_months, get_first_day
 
+from nakhoda.intelligence.tab_briefs import money
 from nakhoda.intelligence.permissions import permitted_companies
+from nakhoda.intelligence.shared_metrics import FD_PREFIX
 
 if TYPE_CHECKING:
     pass
@@ -45,13 +47,8 @@ def sanitize_for_json(obj):
 
 
 def format_currency(intelligence, value: float) -> str:
-    """Helper to format currency for insights"""
-    currency = getattr(intelligence, 'base_currency', 'USD')
-    if abs(value) >= 1000000:
-        return f"{currency} {value/1000000:.1f}M"
-    elif abs(value) >= 1000:
-        return f"{currency} {value/1000:.0f}K"
-    return f"{currency} {value:.0f}"
+    """Helper to format currency for insights (same text as every other narrative figure)."""
+    return money(value, getattr(intelligence, "base_currency", None))
 
 
 def get_current_fiscal_year(intelligence) -> Dict[str, Any]:
@@ -80,10 +77,6 @@ def get_current_fiscal_year(intelligence) -> Dict[str, Any]:
         "start_date": f"{today.year}-01-01",
         "end_date": f"{today.year}-12-31"
     }
-
-
-# Fixed-deposit name prefix — same convention as financial_intelligence.py._cash_accounts.
-_FD_PREFIX = "fixed deposit"
 
 
 def _load_cash_breakdown(intelligence) -> None:
@@ -124,7 +117,7 @@ def _load_cash_breakdown(intelligence) -> None:
     for r in rows:
         bal = float(r.balance or 0)
         total += bal
-        if (r.account_name or "").lower().startswith(_FD_PREFIX):
+        if (r.account_name or "").lower().startswith(FD_PREFIX):
             fd += bal
     intelligence._cash_total = round(total, 2)
     intelligence._cash_fd = round(fd, 2)

@@ -183,7 +183,12 @@ export function useIntelligenceDashboard<T = Record<string, unknown>>(
       error.value = decoded.error
       notImplemented.value = stub
       notImplementedMessage.value = typeof stubMessage === 'string' ? stubMessage : null
-      payload.value = decoded.error || decoded.warming || stub ? null : (decoded.data as T)
+      // A cold cache for a newly chosen period answers `warming`. Keep what is on
+      // screen (`warming` stays true, the shell says "Updating") instead of
+      // blanking the page to a "Preparing" card; with nothing on screen yet the
+      // payload is already null and that card is the right state.
+      payload.value =
+        decoded.error || stub ? null : decoded.warming ? payload.value : (decoded.data as T)
       fetched.value = true
       refreshing.value = false
 

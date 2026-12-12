@@ -340,9 +340,9 @@ def build_periods(today, fy_start, fy_end) -> Dict[str, Dict[str, Any]]:
     pm_start = add_months(month_start, -1)
     pfy_start, pfy_end = add_months(fy_start, -12), add_months(fy_end, -12)
     return {
-        "current_month": {"start": month_start, "end": today, "label": today.strftime('%b %Y'),
+        "current_month": {"start": month_start, "end": today, "label": today.strftime('%Y-%m'),
                           "partial": (today - month_start).days < 15},
-        "prior_month": {"start": pm_start, "end": month_start - timedelta(days=1), "label": pm_start.strftime('%b %Y'),
+        "prior_month": {"start": pm_start, "end": month_start - timedelta(days=1), "label": pm_start.strftime('%Y-%m'),
                         "partial": False},
         "current_quarter": {"start": q_start, "end": today, "label": _quarter_label(q_start, fy_start),
                             "partial": (today - q_start).days < 15},
@@ -409,9 +409,9 @@ def compare_periods(intelligence) -> Dict[str, Any]:
                 "net_income_change": c["net_income_change"],
             }
             for name, c in (
-                ("Month over Month", mom_comparison),
-                ("Quarter over Quarter", qoq_comparison),
-                ("Year over Year", yoy_comparison),
+                ("Month-over-month", mom_comparison),
+                ("Quarter-over-quarter", qoq_comparison),
+                ("Year-over-year", yoy_comparison),
             )
         ]
     }

@@ -68,7 +68,7 @@ test.describe("ML operations are ordinary pipeline steps", () => {
 		// generic table every other result uses.
 		const answer = page.locator(".answer").first();
 		await expect(answer).toContainText("forecast_lower");
-		await expect(answer).toContainText("483880");
+		await expect(answer).toContainText("483,880.81");
 
 		// No element anywhere on the page names itself a dedicated ML surface
 		// (chart variant, badge, panel) via a data attribute or badge-style

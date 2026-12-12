@@ -2,13 +2,11 @@
 
 from datetime import date, datetime
 
+from nakhoda.intelligence.india_tax_intelligence.control import area_label
+
 from . import action, brief, detail, money, plural
 
 PROBLEM_STATUSES = {"Overdue", "At Risk", "Action Required"}
-
-
-def _label(area: str) -> str:
-    return area.replace("tax.", "").replace("_", " ").replace(".", " ")
 
 
 def _today() -> date:
@@ -21,7 +19,7 @@ def _pct(v) -> str:
 
 def _period(v) -> str:
     try:
-        return datetime.strptime(str(v), "%m%Y").strftime("%b %Y")
+        return datetime.strptime(str(v), "%m%Y").strftime("%Y-%m")
     except ValueError:
         return str(v or "unknown")
 
@@ -157,7 +155,7 @@ def _planning(p: dict):
     if not sched:
         return None
     today = _today()
-    due = [(datetime.strptime(s["due_date"], "%d %b %Y").date(), s) for s in sched]
+    due = [(datetime.strptime(s["due_date"], "%Y-%m-%d").date(), s) for s in sched]
     passed = sum(1 for d, _ in due if d < today)
     nxt = next(((d, s) for d, s in due if d >= today), None)
     text = f"{passed} of {len(sched)} advance tax instalments have passed."
@@ -202,12 +200,12 @@ def _actions(p: dict):
     if overdue_tds:
         text += f" TDS overdue is {money(overdue_tds, cur)}."
     details = [
-        detail(_label(r["area"]).capitalize(), f"{r['priority']} priority, {r['status']}, {plural(r['age_days'], 'day')} old, due {r['due_date']}, {money(r.get('exposure'), cur)} exposure.")
+        detail(area_label(r["area"]), f"{r['priority']} priority, {r['status']}, {plural(r['age_days'], 'day')} old, due {r['due_date']}, {money(r.get('exposure'), cur)} exposure.")
         for r in (aq.get("rows") or [])[:3]
     ]
     actions = [
         action(
-            f"Resolve {_label(r['area'])}",
+            f"Resolve: {area_label(r['area'])}",
             f"{r['status']} and {'overdue by ' + plural(-r['due_in_days'], 'day') if r.get('overdue') else 'due in ' + plural(r.get('due_in_days') or 0, 'day')}"
             + ("; no one is assigned." if not r.get("assigned_to") else "."),
             impact=money(r.get("exposure"), cur),

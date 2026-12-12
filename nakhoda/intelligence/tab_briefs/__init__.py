@@ -10,6 +10,7 @@ Each dashboard module exposes ``briefs(payload) -> {tab_id: brief(...)}``.
 from __future__ import annotations
 
 import importlib
+import re
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
@@ -32,7 +33,6 @@ MODULES = {
     "insights_ml_manufacturing_overview": "manufacturing",
 }
 
-_SYMBOLS = {"INR": "₹", "USD": "$", "EUR": "€", "GBP": "£", "AED": "AED ", "KES": "KSh "}
 
 
 def brief(severity: str, headline: str, details: list | None = None, actions: list | None = None) -> dict:
@@ -58,17 +58,49 @@ def action(title: str, text: str, impact: str | None = None, owner: str | None =
     return {"title": title, "text": text, "impact": impact, "owner": owner}
 
 
-def money(value: Any, currency: str | None) -> str:
-    """Exact en-US money, 0 decimals. Mirrors the client `formatMoney`."""
+_SYMBOLS = {"INR": "₹", "USD": "$", "EUR": "€", "GBP": "£", "KES": "Ksh\u00a0"}
+
+
+def money(value: Any, currency: str | None, decimals: int = 0) -> str:
+    """Money in the currency's standard format, 0 decimals unless asked. Mirrors the client `formatMoney`:
+    `₹34,69,659` (INR groups in lakh and crore), `$3,469,659`, `ZMW 3,469,659`; the sign leads."""
     if value is None:
         return "-"
-    n = int(Decimal(str(value)).copy_abs().quantize(Decimal(1), rounding=ROUND_HALF_UP))
-    symbol = _SYMBOLS.get(currency or "", f"{currency} " if currency else "")
-    return f"{'-' if value < 0 and n else ''}{symbol}{n:,}"
+    n = Decimal(str(value)).copy_abs().quantize(Decimal(1).scaleb(-decimals), rounding=ROUND_HALF_UP)
+    whole, _, frac = f"{n:f}".partition(".")
+    if currency == "INR" and len(whole) > 3:
+        whole = re.sub(r"(\d)(?=(\d{2})+$)", r"\1,", whole[:-3]) + "," + whole[-3:]
+    else:
+        whole = f"{int(whole):,}"
+    unit = _SYMBOLS.get(currency or "") or (f"{currency}\u00a0" if currency else "")
+    return f"{'-' if value < 0 and n else ''}{unit}{whole}{'.' + frac if frac else ''}"
+
+
+def group_label(name: Any) -> str:
+    """An item group name as prose: master data can carry "Food & Beverages , Cleaning"; drop the space before the comma."""
+    return re.sub(r"\s+([,;])", r"\1", " ".join(str(name or "").split()))
 
 
 def plural(n: int, singular: str, plural_form: str | None = None) -> str:
     return f"{n:,} {singular if n == 1 else plural_form or singular + 's'}"
+
+
+def fiscal_year_label(name: Any) -> str:
+    """'2627' / '2026-2027' / '2026-27' -> 'FY 2026-27'; anything else is shown as 'FY <name>'."""
+    raw = str(name or "").strip()
+    if not raw:
+        return "the current fiscal year"
+    m = re.fullmatch(r"(\d{2})(\d{2})", raw) or re.fullmatch(r"20(\d{2})\s*[-/]\s*(?:20)?(\d{2})", raw)
+    # '2627' is two consecutive years; a bare year such as '2026' is not.
+    if m and (int(m.group(1)) + 1) % 100 == int(m.group(2)):
+        return f"FY 20{m.group(1)}-{m.group(2)}"
+    return f"FY {raw}"
+
+
+def days(n: Any) -> str:
+    """'1 day' / '2.5 days': a duration with the right unit (``plural`` is for counts)."""
+    n = to_float(n)
+    return f"{n:g} {'day' if n == 1 else 'days'}"
 
 
 def to_float(v) -> float:
@@ -79,9 +111,9 @@ def to_float(v) -> float:
 
 
 def day(value: Any) -> str:
-    """ISO date (a pandas Timestamp's time part is ignored) as "24 Oct 2026", like the page. Unparseable input passes through."""
+    """ISO date (a pandas Timestamp's time part is ignored) as "2026-10-24", like the page. Unparseable input passes through."""
     try:
-        return datetime.strptime(str(value)[:10], "%Y-%m-%d").strftime("%d %b %Y")
+        return datetime.strptime(str(value)[:10], "%Y-%m-%d").strftime("%Y-%m-%d")
     except ValueError:
         return str(value)
 

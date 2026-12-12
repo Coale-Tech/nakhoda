@@ -455,6 +455,8 @@ class DashboardAIAgentConfig(Document):
 			"Marketing",
 			"Manufacturing",
 			"ESG",
+			"Pricing",
+			"ML",
 			"Budget Variance",
 		]
 		if self.dashboard_type not in valid_types:

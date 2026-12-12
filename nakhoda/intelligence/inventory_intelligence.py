@@ -26,6 +26,8 @@ from typing import TYPE_CHECKING, Any, Iterable
 import frappe
 import ibis
 
+from nakhoda.intelligence.shared_metrics import health_severity, inventory_turnover, label_items
+
 if TYPE_CHECKING:
     import pandas as pd  # noqa: F401  (kept for type hints; not imported at runtime)
 
@@ -195,7 +197,7 @@ class InventoryIntelligence:
                 stock_value=(Bin.actual_qty * Bin.valuation_rate).sum(),
             )
             .mutate(item_group=ibis.coalesce(Item.item_group, ibis.literal("Uncategorized")))
-            .order_by(ibis.desc("stock_value"))
+            .order_by([ibis.desc("stock_value"), "item_group"])
             .limit(15)
             .execute()
             .to_dict("records")
@@ -207,6 +209,8 @@ class InventoryIntelligence:
         low_stock_count = int(low_stock or 0)
         out_of_stock_count = int(stock.get("out_of_stock_count") or 0)
 
+        health_score = _health_score(total_value, overstock_count, low_stock_count, out_of_stock_count)
+
         return {
             "total_skus": int(stock.get("total_skus") or 0),
             "total_qty": total_qty,
@@ -216,13 +220,13 @@ class InventoryIntelligence:
             "low_stock_count": low_stock_count,
             "warehouse_count": int(stock.get("warehouse_count") or 0),
             "by_item_group": by_group,
-            "health_score": _health_score(
-                total_value, overstock_count, low_stock_count, out_of_stock_count
-            ),
+            "health_score": health_score,
+            # Higher is better, so a 0 score is critical; the page must not rate it by lower-is-better cut-offs.
+            "health_severity": None if health_score is None else health_severity(health_score),
         }
 
     def _turnover_analysis(self) -> dict[str, Any]:
-        from nakhoda.intelligence.ibis_source import t
+        from nakhoda.intelligence.ibis_source import company_filter, t
 
         Bin = t("Bin")
         Item = t("Item")
@@ -230,54 +234,32 @@ class InventoryIntelligence:
         # Filter the parent table BEFORE semi-join: a semi-join returns
         # the LEFT-side columns only, so any predicate on `si.*` after
         # the join references a relation no longer in scope.
-        si = t("Sales Invoice").filter(
+        si = company_filter(t("Sales Invoice"), self.company).filter(
             lambda x: (x.docstatus == 1) & _between(x.posting_date, self.start, self.end)
         )
-        # Ratios are annualised so "turns per year" keeps its meaning for
-        # any window; DSI = 365 / annual turnover = days_in_window * stock / COGS.
-        annualise = 365 / self.days
-
-        # True COGS in the window comes from Stock Ledger Entry
-        # stock_value_difference (the canonical ERPNext cost-of-goods-sold
-        # field) summed over outbound vouchers. Cancelled entries are
-        # excluded (is_cancelled keeps both the original and reversal rows).
-        # Stock Entry vouchers are not COGS (transfers/issues), so excluded.
-        SLE = t("Stock Ledger Entry")
-        outbound = SLE.filter(
-            _between(SLE.posting_date, self.start, self.end)
-            & (SLE.is_cancelled == 0)
-            & (SLE.stock_value_difference < 0)
-            & SLE.voucher_type.isin(["Delivery Note", "Sales Invoice"])
-        )
-        cogs_df = outbound.aggregate(cogs_12m=(-outbound.stock_value_difference).sum()).execute()
-        cogs = float(cogs_df.iloc[0]["cogs_12m"] or 0)
+        # Overall and product-group turns share period COGS and daily-average valuation.
+        turn = inventory_turnover(self.start, self.end, self.days)
+        annualise = 365 / turn["window_days"]
+        cogs = turn["cogs"]
         # Revenue is kept separate from COGS (Sales Invoice Item.amount is
         # selling-price * qty, i.e. revenue, NOT cost).
-        rev_expr = (
-            sii.join(si, sii.parent == si.name, how="semi")
-            .select(sii.base_amount)
-            .aggregate(revenue_12m=sii.base_amount.sum())
-        )
-        rev_df = rev_expr.execute()
-        revenue_12m = float(rev_df.iloc[0]["revenue_12m"] or 0)
+        def window_revenue(start, end) -> float:
+            si_w = company_filter(t("Sales Invoice"), self.company).filter(
+                lambda x: (x.docstatus == 1) & _between(x.posting_date, start, end)
+            )
+            df = (
+                sii.join(si_w, sii.parent == si_w.name, how="semi")
+                .select(sii.base_amount)
+                .aggregate(revenue_12m=sii.base_amount.sum())
+                .execute()
+            )
+            return float(df.iloc[0]["revenue_12m"] or 0)
 
-        # Current stock value (positive stock only) -- the turnover denominator.
-        inv_expr = Bin.filter(Bin.actual_qty > 0).aggregate(
-            current_inventory=(Bin.actual_qty * Bin.valuation_rate).sum()
-        )
-        inv_df = inv_expr.execute()
-        current_inventory = float(inv_df.iloc[0]["current_inventory"] or 0)
-        turnover_ratio = cogs / current_inventory * annualise if current_inventory > 0 else 0
-        days_sales_inventory = 365 / turnover_ratio if turnover_ratio > 0 else 0
-        # Per-item-group COGS: outbound SLE value difference grouped by the
-        # Item master's item_group.
-        by_group_cogs_df = (
-            outbound.left_join(Item, outbound.item_code == Item.name)
-            .group_by(Item.item_group)
-            .aggregate(cogs_12m=(-outbound.stock_value_difference).sum())
-            .mutate(item_group=ibis.coalesce(Item.item_group, ibis.literal("Uncategorized")))
-            .execute()
-        )
+        revenue_12m = window_revenue(self.start, self.end)
+
+        current_inventory = turn["current_inventory"]
+        turnover_ratio = turn["turnover_ratio"]
+        days_sales_inventory = turn["days_sales_inventory"]
         # Per-item-group revenue from Sales Invoice (Sales Invoice Item
         # .amount is revenue, not cost -- see comment above).
         by_group_sales = (
@@ -287,44 +269,29 @@ class InventoryIntelligence:
             .group_by(Item.item_group)
             .aggregate(sales_12m=sii.base_amount.sum())
             .mutate(item_group=ibis.coalesce(Item.item_group, ibis.literal("Uncategorized")))
-            .order_by(ibis.desc("sales_12m"))
+            .order_by([ibis.desc("sales_12m"), "item_group"])
             .limit(10)
             .execute()
         )
-        cogs_map = dict(zip(by_group_cogs_df["item_group"], by_group_cogs_df["cogs_12m"]))
-
-        by_group_stock = (
-            Bin.filter(Bin.actual_qty > 0)
-            .left_join(Item, Bin.item_code == Item.name)
-            .group_by(Item.item_group)
-            .aggregate(stock_value=(Bin.actual_qty * Bin.valuation_rate).sum())
-            .mutate(item_group=ibis.coalesce(Item.item_group, ibis.literal("Uncategorized")))
-            .execute()
-        )
-        stock_map = dict(zip(by_group_stock["item_group"], by_group_stock["stock_value"]))
+        valuation_map = {r["item_group"]: r for r in turn["by_item_group"]}
 
         by_group = []
         for _, row in by_group_sales.iterrows():
             group = row["item_group"]
-            stock_val = float(stock_map.get(group, 0) or 0)
+            valuation = valuation_map.get(group, {})
+            stock_val = float(valuation.get("current_inventory", 0) or 0)
+            average_stock = float(valuation.get("average_inventory", 0) or 0)
             sales = float(row["sales_12m"] or 0)
-            cogs_v = float(cogs_map.get(group, 0) or 0)
-            # Use real COGS for turnover (the denominator a procurement
-            # planner cares about: how fast does cost flow through stock?).
-            ratio_basis = cogs_v if cogs_v > 0 else sales
-            # No stock on hand -> turnover/DSI are undefined, not 0 / 999.
-            if stock_val > 0:
-                ratio = round(ratio_basis / stock_val * annualise, 2)
-                dsi = round(365 / ratio, 0) if ratio > 0 else None
-            else:
-                ratio = None
-                dsi = None
+            cogs_v = float(valuation.get("cogs", 0) or 0)
+            ratio = round(cogs_v / average_stock * annualise, 2) if average_stock > 0 else None
+            dsi = round(turn["window_days"] * average_stock / cogs_v, 0) if average_stock > 0 and cogs_v > 0 else None
             by_group.append(
                 {
                     "item_group": group,
                     "sales_12m": sales,
                     "cogs_12m": cogs_v,
                     "current_stock_value": stock_val,
+                    "average_stock_value": average_stock,
                     "turnover_ratio": ratio,
                     "dsi": dsi,
                 }
@@ -338,7 +305,7 @@ class InventoryIntelligence:
                 qty_sold=sii.stock_qty.sum(),
                 sales_value=sii.base_amount.sum(),
             )
-            .order_by(ibis.desc("qty_sold"))
+            .order_by([ibis.desc("qty_sold"), "item_code"])
             .limit(10)
             .execute()
             .to_dict("records")
@@ -377,7 +344,7 @@ class InventoryIntelligence:
             .mutate(stock_value=Bin.actual_qty * Bin.valuation_rate)
             .mutate(qty_sold_90d=ibis.coalesce(sales_90d.qty_sold_90d, 0.0))
             .mutate(current_stock=Bin.actual_qty)
-            .order_by("qty_sold_90d", ibis.desc("stock_value"))
+            .order_by(["qty_sold_90d", ibis.desc("stock_value"), "item_code", "actual_qty"])
             .limit(10)
             .execute()
             .to_dict("records")
@@ -385,13 +352,36 @@ class InventoryIntelligence:
         for r in slow_moving:
             r["qty_sold_90d"] = float(r.get("qty_sold_90d") or 0)
 
+        # Change vs the same-length window just before this one; nothing precedes an all-time window.
+        changes: dict[str, float | None] = dict.fromkeys(
+            ("inventory_value_change", "turnover_change", "dsi_change", "gross_margin_change")
+        )
+        if self.start:
+            p_end = self.start - timedelta(days=1)
+            p_start = p_end - timedelta(days=(self.end - self.start).days)
+            prior = inventory_turnover(p_start, p_end, self.days)
+            prior_rev = window_revenue(p_start, p_end)
+            margin = lambda rev, c: (rev - c) / rev * 100 if rev > 0 else None  # noqa: E731
+            changes = {
+                "inventory_value_change": _change(current_inventory, prior["current_inventory"]),
+                "turnover_change": _change(turnover_ratio, prior["turnover_ratio"]),
+                "dsi_change": _change(days_sales_inventory, prior["days_sales_inventory"]),
+                "gross_margin_change": _pp_change(margin(revenue_12m, cogs), margin(prior_rev, prior["cogs"])),
+            }
+
         return {
-            "overall_turnover_ratio": round(turnover_ratio, 2),
-            "days_sales_inventory": round(days_sales_inventory, 0),
+            **changes,
+            **_stock_series(self.company, self.start, self.end),
+            "overall_turnover_ratio": round(turnover_ratio, 2) if turnover_ratio is not None else None,
+            "days_sales_inventory": round(days_sales_inventory, 0) if days_sales_inventory is not None else None,
+            "window": {"start": str(self.start) if self.start else None, "end": str(self.end), "days": turn["window_days"]},
+            "window_label": turn["window_label"],
+            "turnover_basis": turn["basis"],
             "cogs_12m": cogs,
             "revenue_12m": revenue_12m,
             "gross_margin_pct": round((revenue_12m - cogs) / revenue_12m * 100, 2) if revenue_12m > 0 else 0,
             "current_inventory_value": current_inventory,
+            "average_inventory_value": turn["average_inventory"],
             "by_product_group": by_group,
             "fast_moving": fast_moving,
             "slow_moving": slow_moving,
@@ -466,7 +456,7 @@ class InventoryIntelligence:
             .select(SLE.item_code, SLE.posting_date, SLE.creation, SLE.actual_qty)
             .execute()
         )
-        history = history.sort_values(["item_code", "posting_date", "creation"])
+        history = history.sort_values(["item_code", "posting_date", "creation", "actual_qty"], kind="stable")
 
         age_map: dict[str, float] = {}
         for item_code, grp in history.groupby("item_code"):
@@ -514,10 +504,10 @@ class InventoryIntelligence:
             else 0,
             axis=1,
         )
-        by_group = by_group.sort_values("total_value", ascending=False).head(10)
+        by_group = by_group.sort_values(["total_value", "item_group"], ascending=[False, True]).head(10)
         by_group_records = by_group.drop(columns=["total_weighted_age"]).to_dict("records")
 
-        oldest = per_item.sort_values("avg_age_days", ascending=False).head(10)
+        oldest = per_item.sort_values(["avg_age_days", "item_code"], ascending=[False, True]).head(10)
         oldest_records = oldest[
             ["item_code", "item_name", "item_group", "total_qty", "total_value", "avg_age_days"]
         ].to_dict("records")
@@ -525,7 +515,7 @@ class InventoryIntelligence:
         return {
             "age_buckets": buckets,
             "by_product_group": by_group_records,
-            "oldest_items": oldest_records,
+            "oldest_items": label_items(oldest_records),
             "total_items_analyzed": len(per_item),
         }
 
@@ -545,7 +535,7 @@ class InventoryIntelligence:
                 reserved_qty=Bin.reserved_qty.sum(),
                 ordered_qty=Bin.ordered_qty.sum(),
             )
-            .order_by(ibis.desc("stock_value"))
+            .order_by([ibis.desc("stock_value"), "warehouse"])
             .execute()
             .to_dict("records")
         )
@@ -565,7 +555,7 @@ class InventoryIntelligence:
                 total_qty=Bin.actual_qty.sum(),
             )
             .filter(lambda t: t.warehouse_count > 1)
-            .order_by(ibis.desc("total_qty"))
+            .order_by([ibis.desc("total_qty"), "item_code"])
             .limit(20)
             .execute()
             .to_dict("records")
@@ -582,7 +572,7 @@ class InventoryIntelligence:
             for code, wh, qty in zip(dist_rows["item_code"], dist_rows["warehouse"], dist_rows["actual_qty"]):
                 per_item.setdefault(code, []).append((float(qty), wh))
             for m in multi:
-                parts = sorted(per_item.get(m["item_code"], []), key=lambda p: -p[0])
+                parts = sorted(per_item.get(m["item_code"], []), key=lambda p: (-p[0], p[1]))
                 m["distribution"] = " / ".join(f"{wh}: {_fmt_qty(q)}" for q, wh in parts)
 
         return {
@@ -652,7 +642,7 @@ class InventoryIntelligence:
                 )
             if len(warehouses) < 2:
                 continue
-            sorted_wh = sorted(warehouses, key=lambda w: w["days_of_supply"])
+            sorted_wh = sorted(warehouses, key=lambda w: (w["days_of_supply"], w["warehouse"]))
             # Both sides need a real demand signal: no demand -> no days-of-supply
             # to compare, so no fabricated source/destination.
             low_stock_wh = [w for w in sorted_wh if w["daily_demand"] > 0.01 and w["days_of_supply"] < 14]
@@ -681,7 +671,7 @@ class InventoryIntelligence:
                         )
 
         recommendations.sort(
-            key=lambda x: (0 if x["priority"] == "High" else 1, -x["recommended_qty"])
+            key=lambda x: (0 if x["priority"] == "High" else 1, -x["recommended_qty"], x["item_code"], x["to_warehouse"], x["from_warehouse"])
         )
         return recommendations[:20]
 
@@ -731,7 +721,7 @@ class InventoryIntelligence:
                 Bin.valuation_rate,
             )
             .mutate(stock_value=Bin.actual_qty * Bin.valuation_rate)
-            .order_by(ibis.desc("stock_value"))
+            .order_by([ibis.desc("stock_value"), "item_code", "warehouse"])
             .execute()
         )
 
@@ -765,7 +755,7 @@ class InventoryIntelligence:
                 by_group_map[g] = {"item_group": g, "count": 0, "value": 0.0}
             by_group_map[g]["count"] += 1
             by_group_map[g]["value"] += r["stock_value"]
-        by_group = sorted(by_group_map.values(), key=lambda x: x["value"], reverse=True)
+        by_group = sorted(by_group_map.values(), key=lambda x: (-x["value"], x["item_group"]))
 
         return {
             "total_items": len(rows),
@@ -804,7 +794,7 @@ class InventoryIntelligence:
                 slim.grand_total,
                 slim.status,
             )
-            .order_by("transaction_date")
+            .order_by(["transaction_date", "name"])
         )
         if limit:
             q = q.limit(limit)
@@ -868,7 +858,7 @@ class InventoryIntelligence:
                         "avg_daily_demand": round(avg_daily, 2),
                     }
                 )
-        candidates.sort(key=lambda x: x["avg_daily_demand"], reverse=True)
+        candidates.sort(key=lambda x: (-x["avg_daily_demand"], x["item_code"]))
 
         # One Item lookup for the names (no per-row query)
         if candidates:
@@ -914,7 +904,7 @@ class InventoryIntelligence:
                 order_count=po_win.po_name.nunique(),
                 total_value=po_win.base_grand_total.sum(),
             )
-            .order_by(ibis.desc("total_value"))
+            .order_by([ibis.desc("total_value"), "supplier"])
             .limit(15)
             .execute()
             .to_dict("records")
@@ -1092,7 +1082,7 @@ class ABCXYZClassification:
             )
 
         # ABC: rank by total_value desc, cumulative pct → A: 0-80, B: 80-95, C: 95-100
-        rows.sort(key=lambda x: x["total_value"], reverse=True)
+        rows.sort(key=lambda x: (-x["total_value"], x["item_code"]))
         total_v = sum(r["total_value"] for r in rows) or 1
         cum = 0.0
         for r in rows:
@@ -1167,7 +1157,7 @@ class ABCXYZClassification:
                 "y_count": xyz_summary_map.get("Y", {}).get("item_count", 0),
                 "z_count": xyz_summary_map.get("Z", {}).get("item_count", 0),
             },
-            "top_items": top_items,
+            "top_items": label_items(top_items),
         }
 
     def predict(self, item_code: str | None = None) -> dict[str, Any]:
@@ -1323,6 +1313,95 @@ def _between(col, start, end):
     """`col <= end`, and `col >= start` when the window has a start."""
     cond = col <= end
     return (cond & (col >= start)) if start else cond
+
+
+def _change(current: float | None, prior: float | None) -> float | None:
+    """Percentage change vs a positive prior figure; ``None`` when there is nothing to compare."""
+    if current is None or not prior or prior <= 0:
+        return None
+    return round((current - prior) / prior * 100, 1)
+
+
+def _pp_change(current: float | None, prior: float | None) -> float | None:
+    """Difference in percentage points between two percentages; ``None`` when either is missing."""
+    if current is None or prior is None:
+        return None
+    return round(current - prior, 1)
+
+
+_SERIES_MAX_MONTHS = 36  # a longer series only adds rows nobody can read on one chart
+
+
+def _stock_series(company: str | None, start: date | None, end: date) -> dict[str, list[dict[str, Any]]]:
+    """Monthly closing stock value and annualised stock turns, each with the same month a year earlier.
+
+    One grouped aggregate of the Stock Ledger Entry up to ``end`` (month, net value change,
+    value issued by sales), then a running sum in Python: closing value of a month is the
+    sum of every value change to its last day, which is how ``_period_inventory_valuation``
+    reconstructs the daily valuation. Turns = month COGS / average of opening and closing
+    value, annualised by days in the month; the page window's daily-average figure is a
+    separate number. The prior-year value is None before the ledger starts. ``partial`` marks
+    a month that ends after ``end``, whose COGS covers fewer days.
+    """
+    from calendar import monthrange
+
+    from nakhoda.intelligence.ibis_source import company_filter, t
+
+    sle = company_filter(t("Stock Ledger Entry"), company)
+    sle = sle.filter((sle.is_cancelled == 0) & (sle.posting_date <= end))
+    sold = sle.voucher_type.isin(["Delivery Note", "Sales Invoice"]) & (sle.stock_value_difference < 0)
+    ledger = (
+        sle.group_by(sle.posting_date.strftime("%Y-%m").name("month"))
+        .aggregate(change=sle.stock_value_difference.sum(), cogs=ibis.ifelse(sold, -sle.stock_value_difference, 0).sum())
+        .order_by("month")
+        .execute()
+    )
+    if ledger.empty:
+        return {"stock_value_series": [], "turnover_series": []}
+
+    closing: dict[str, float] = {}
+    cogs: dict[str, float] = {}
+    running = 0.0
+    months = list(ledger["month"])
+    for month, change, issued in zip(months, ledger["change"], ledger["cogs"]):
+        running += float(change or 0)
+        closing[month], cogs[month] = running, float(issued or 0)
+
+    def shift(month: str, n: int) -> str:
+        total = int(month[:4]) * 12 + int(month[5:]) - 1 + n
+        return f"{total // 12}-{total % 12 + 1:02d}"
+
+    first, last = months[0], f"{end:%Y-%m}"
+    begin = max(f"{start:%Y-%m}" if start else first, first, shift(last, 1 - _SERIES_MAX_MONTHS))
+
+    def close_at(month: str) -> float | None:
+        """Closing value of ``month``; a month with no movements carries the previous close."""
+        if month < first:
+            return None
+        return closing[max(m for m in months if m <= month)]
+
+    def turns(month: str) -> float | None:
+        close = close_at(month)
+        if close is None:
+            return None
+        opening = close_at(shift(month, -1)) or 0.0
+        average = (opening + close) / 2
+        if average <= 0:
+            return None
+        days = monthrange(int(month[:4]), int(month[5:]))[1]
+        return round(cogs.get(month, 0.0) / average * 365 / days, 2)
+
+    def rounded(v: float | None) -> float | None:
+        return None if v is None else round(v, 2)
+
+    stock, turn = [], []
+    month = begin
+    while month <= last:
+        month_end = date(int(month[:4]), int(month[5:]), monthrange(int(month[:4]), int(month[5:]))[1])
+        stock.append({"month": month, "value": rounded(close_at(month)), "py_value": rounded(close_at(shift(month, -12)))})
+        turn.append({"month": month, "itr": turns(month), "py_itr": turns(shift(month, -12)), "partial": end < month_end})
+        month = shift(month, 1)
+    return {"stock_value_series": stock, "turnover_series": turn}
 
 
 def _fmt_qty(q: float) -> str:

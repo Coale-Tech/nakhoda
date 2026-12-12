@@ -54,4 +54,5 @@ def get_selling_price_intelligence() -> dict[str, Any]:
     frappe.has_permission("Sales Invoice", "read", throw=True)
     from nakhoda.intelligence.price_intelligence import get_selling_price_intelligence as _payload
 
-    return cached_run(lambda: run(_payload, "selling_price_intelligence"), "selling_price_intelligence")
+    # `:v2` retires payloads cached before `price_series` existed (tab briefs key on the part before the colon).
+    return cached_run(lambda: run(_payload, "selling_price_intelligence"), "selling_price_intelligence:v2")

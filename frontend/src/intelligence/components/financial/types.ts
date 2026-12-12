@@ -44,6 +44,10 @@ export interface OverviewPeriod {
 	other_expenses?: number
 	revenue_breakdown?: ExpenseRow[]
 	expense_breakdown?: ExpenseRow[]
+	/** The window of the same length that ends the day before `start`; `null` for "all". */
+	prior?: { start: string; end: string; revenue: number; expenses: number; profit: number } | null
+	/** The same window one year earlier (PY); `null` for "all". */
+	prior_year?: { start: string; end: string; revenue: number; expenses: number; profit: number } | null
 }
 
 export interface OverviewData {
@@ -55,6 +59,8 @@ export interface OverviewData {
 	ebitda_addbacks?: { interest?: number; depreciation?: number }
 	net_margin?: number
 	monthly_trend?: MonthlyTrendRow[]
+	/** Monthly P&L one year earlier; `period` is the current-year month it lines up with. */
+	monthly_trend_prior_year?: MonthlyTrendRow[]
 	expense_breakdown?: ExpenseRow[]
 	period?: OverviewPeriod
 }
@@ -151,6 +157,7 @@ export interface LargeTransactionRow {
 	payment_type: string
 	party_type: string
 	party: string
+	party_name?: string
 	paid_amount: number
 	reference_no?: string
 }
@@ -162,13 +169,22 @@ export interface CashFlowData {
 	cash_on_hand?: number
 	fd_balance?: number
 	liquid_cash?: number
+	/** Liquid cash `days` days ago, the basis for the cash delta. */
+	prior?: { days: number; liquid_cash: number }
 	avg_monthly_inflow?: number
 	avg_monthly_outflow?: number
 	net_burn_rate?: number
 	/** `null` when the company is not consuming cash (cash positive). */
 	runway_months?: number | null
+	runway_severity?: string
+	/** What the runway counts: liquid cash, fixed deposits excluded. */
+	runway_basis?: string
+	/** What `total_cash` counts: bank + cash + fixed deposits. */
+	total_cash_basis?: string
 	cash_accounts?: CashAccountRow[]
 	monthly_cash_movement?: CashMovementRow[]
+	/** The same months one year earlier (PY); `period` is the current-year month it lines up with. */
+	monthly_cash_movement_prior_year?: CashMovementRow[]
 	post_dated?: PostDatedCash | null
 	fixed_deposits?: FixedDepositData | null
 	monthly_inflows?: MonthlyCashRow[]
@@ -203,15 +219,21 @@ export interface CollectionTrendRow {
 
 export interface ReceivablesData {
 	total_outstanding?: number
+	/** Open balance `days` days ago, the basis for the receivables delta. */
+	prior?: { days: number; total: number }
 	/** GL Receivable control-account balance; can differ from the invoice sum. */
 	gl_balance?: number | null
 	current_dso?: number
 	invoice_count?: number
 	avg_open_receivable_age_days?: number | null
 	avg_overdue_days?: number | null
+	/** How the average is weighted, e.g. by amount owed. */
+	avg_overdue_basis?: string
 	aging_buckets?: AgingBucket[]
 	overdue_customers?: OverdueCustomerRow[]
 	collection_trend?: CollectionTrendRow[]
+	/** Receipts one year earlier (PY); `period` is the current-year month it lines up with. */
+	collection_trend_prior_year?: CollectionTrendRow[]
 }
 
 /** One top supplier row. */
@@ -242,12 +264,16 @@ export interface PaymentScheduleRow {
 
 export interface PayablesData {
 	total_outstanding?: number
+	/** Open balance `days` days ago, the basis for the payables delta. */
+	prior?: { days: number; total: number }
 	/** GL Payable control-account balance; can differ from the invoice sum. */
 	gl_balance?: number | null
 	current_dpo?: number
 	invoice_count?: number
 	avg_open_payable_age_days?: number | null
 	avg_overdue_days?: number | null
+	/** How the average is weighted, e.g. by amount owed. */
+	avg_overdue_basis?: string
 	aging_buckets?: AgingBucket[]
 	top_suppliers?: TopSupplierRow[]
 	upcoming_payments?: UpcomingPaymentRow[]
@@ -270,6 +296,7 @@ export interface AtRiskInvoice {
 	name: string
 	doctype: string
 	party: string
+	party_name?: string
 	currency: string
 	outstanding_amount: number
 	conversion_rate: number

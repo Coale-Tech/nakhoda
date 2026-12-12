@@ -31,7 +31,10 @@ from typing import Any
 import ibis
 
 from nakhoda.intelligence.ibis_source import base_currency, cached_gp_lines, company_filter, default_company, t
-from nakhoda.intelligence.utils import parse_date_filter
+from nakhoda.intelligence.tab_briefs import money
+from nakhoda.intelligence.finance_days import open_invoice_balances
+from nakhoda.intelligence.shared_metrics import customers_active_label, dso as shared_dso, revenue_growth
+from nakhoda.intelligence.utils import date_filter_bounds, parse_date_filter
 from nakhoda.intelligence.inventory_intelligence import DemandForecasting
 from nakhoda.intelligence.sales_forecasting import _is_partial, get_sales_forecast
 
@@ -46,6 +49,12 @@ REVENUE_BASIS = "net_of_tax"
 def _base_currency(company: str | None) -> str:
     return base_currency(company or default_company())
 
+
+def iso_week_label(day: ibis.Value) -> ibis.Value:
+    """`YYYY-Www` ISO-8601 week, identical text on MariaDB and DuckDB."""
+    thursday = day + (3 - day.day_of_week.index()).as_interval("D")
+    week = ((thursday.day_of_year() - 1) // 7 + 1).cast("string").lpad(2, "0")
+    return thursday.year().cast("string") + "-W" + week
 
 
 def calculate_revenue_metrics(
@@ -116,7 +125,9 @@ def calculate_revenue_metrics(
     ]
 
     # Weekly series (ISO week, last 12 weeks of the window).
-    si_weekly = si.mutate(year_week=si.posting_date.strftime("%x-W%v")).filter(
+    # Same text as MariaDB's `%x-W%v`; DuckDB's `%x` is a locale date, so the ISO
+    # year/week are built from the week's Thursday instead of a format string.
+    si_weekly = si.mutate(year_week=iso_week_label(si.posting_date)).filter(
         si.posting_date >= (anchor - timedelta(weeks=12)).date()
     )
     weekly_df = (
@@ -357,9 +368,12 @@ def analyze_sales_reps(
     directly, mirroring the `uncosted_revenue` transparency pattern in
     `analyze_margins` below.
     """
+    # Credit notes stay in: they carry a negative Sales Team allocation, and the
+    # Revenue total is net of them, so the reps only add up to that total when
+    # both sides are net. Orders and customers below count sales, not returns.
     si = company_filter(t("Sales Invoice"), company or default_company()).filter(
         t("Sales Invoice").docstatus == 1
-    ).filter(t("Sales Invoice").is_return == 0)
+    )
     start, end = parse_date_filter(date_filter)
     if start is not None:
         si = si.filter(si.posting_date >= start.date())
@@ -368,7 +382,10 @@ def analyze_sales_reps(
 
     total_invoice_revenue = float(si.base_net_total.sum().execute() or 0)
 
-    si_p = si.select(invoice=si["name"], customer=si.customer)
+    si_p = si.select(
+        invoice=si["name"], customer=si.customer, is_return=si.is_return,
+        period=si.posting_date.strftime("%Y-%m"),
+    )
 
     team = t("Sales Team")
     team_p = team.filter(team.parenttype == "Sales Invoice").select(
@@ -384,10 +401,10 @@ def analyze_sales_reps(
         .aggregate(
             total_revenue=team_p.allocated_amount.sum(),
             total_incentives=team_p.incentives.sum(),
-            total_orders=si_p.invoice.nunique(),
-            unique_customers=si_p.customer.nunique(),
+            total_orders=si_p.invoice.nunique(where=si_p.is_return == 0),
+            unique_customers=si_p.customer.nunique(where=si_p.is_return == 0),
         )
-        .order_by(ibis.desc("total_revenue"))
+        .order_by(ibis.desc("total_revenue"), "sales_person")
     )
     df = expr.execute()
 
@@ -409,6 +426,8 @@ def analyze_sales_reps(
             "top_performer": None,
             "total_reps": 0,
             "total_team_revenue": 0,
+            "total_revenue": round(total_invoice_revenue, 2),
+            "revenue_basis": "Net of credit notes: reps + unattributed = the Revenue total",
             "unattributed_revenue": round(total_invoice_revenue, 2),
             "unattributed_revenue_pct": 100.0 if total_invoice_revenue > 0 else 0,
             "unattributed_gross_profit": round(total_gp, 2),
@@ -421,6 +440,22 @@ def analyze_sales_reps(
         frac = (m["allocated_amount"].astype(float) / nt).where(nt != 0, 0.0)
         m["rep_gp"] = m["invoice_gp"].astype(float).fillna(0.0) * frac
         gp_by_rep = m.groupby("sales_person")["rep_gp"].sum().to_dict()
+
+    monthly = (
+        si_p.inner_join(team_p, team_p.parent == si_p.invoice)
+        .group_by(team_p.sales_person, si_p.period)
+        .aggregate(revenue=team_p.allocated_amount.sum())
+        .execute()
+    )
+    import pandas as pd
+
+    first_month = start.strftime("%Y-%m") if start else monthly["period"].min()
+    last_month = end.strftime("%Y-%m") if end else monthly["period"].max()
+    months = [str(month) for month in pd.period_range(first_month, last_month, freq="M")]
+    trends = {
+        str(name): dict(zip(group["period"], group["revenue"]))
+        for name, group in monthly.groupby("sales_person")
+    }
 
     reps: list[dict[str, Any]] = []
     for idx, (_, r) in enumerate(df.iterrows(), start=1):
@@ -443,7 +478,10 @@ def analyze_sales_reps(
                 "total_incentives": float(r["total_incentives"] or 0),
                 "gross_profit": round(gp, 2),
                 "margin_pct": margin,
-                "trend": [],
+                "trend": [
+                    {"period": month, "revenue": float(trends.get(name, {}).get(month, 0) or 0)}
+                    for month in months
+                ],
             }
         )
 
@@ -454,12 +492,42 @@ def analyze_sales_reps(
         "top_performer": reps[0] if reps else None,
         "total_reps": len(reps),
         "total_team_revenue": round(total_team_revenue, 2),
+        "total_revenue": round(total_invoice_revenue, 2),
+        "revenue_basis": "Net of credit notes: reps + unattributed = the Revenue total",
         "unattributed_revenue": round(unattributed, 2),
         "unattributed_revenue_pct": (
             round(unattributed / total_invoice_revenue * 100, 1) if total_invoice_revenue > 0 else 0
         ),
         "unattributed_gross_profit": round(total_gp - sum(gp_by_rep.values()), 2),
     }
+
+
+def _years_back(d: date) -> date:
+    """`d` one calendar year earlier (29 Feb falls back to 28 Feb)."""
+    try:
+        return d.replace(year=d.year - 1)
+    except ValueError:
+        return d.replace(year=d.year - 1, day=28)
+
+
+def _prior_year_period(period: str) -> str:
+    """`YYYY-MM` -> the same month one year earlier."""
+    return f"{int(period[:4]) - 1}{period[4:]}"
+
+
+def _top_drivers(rows: list[dict[str, Any]], totals: dict[str, float]) -> dict[str, dict[str, Any]]:
+    """Per period, the row with the largest positive revenue and its share of the
+    period total (`totals`). `rows`: {period, name, revenue}."""
+    best: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        rev = float(r["revenue"] or 0)
+        cur = best.get(r["period"])
+        if rev > 0 and (cur is None or rev > cur["revenue"]):
+            best[r["period"]] = {"name": r["name"], "revenue": round(rev, 2)}
+    for period, d in best.items():
+        total = totals.get(period, 0)
+        d["share_pct"] = round(d["revenue"] / total * 100, 1) if total > 0 else None
+    return best
 
 
 def calculate_comparisons(
@@ -502,6 +570,7 @@ def calculate_comparisons(
     # month from reporting -100% MoM/YoY growth against a populated one.
     import pandas as pd
     today = datetime.now().date()
+    window_end = min(today, end.date()) if end is not None else today
     max_posting = si.aggregate(m=si.posting_date.max()).execute().iloc[0]["m"]
     if max_posting is not None and not pd.isna(max_posting):
         anchor = pd.Timestamp(max_posting).date()
@@ -582,6 +651,21 @@ def calculate_comparisons(
         if last_year_full_revenue > 0 else None
     )
 
+    # Trailing 12 months vs the 12 before, ending at the same anchor: the
+    # window-level growth figure, so a reader is not left with only a
+    # latest-(partial)-month YoY beside the 12-month revenue total.
+    # Ends with the dashboard's own window (calendar today), not the lagging
+    # anchor, so it covers the same 12 months as the Revenue headline.
+    t12_start = window_end - timedelta(days=364)
+    t12_prior_start = window_end - timedelta(days=729)
+    t12_window = base.filter(base.posting_date.between(t12_prior_start, window_end))
+    in_current = t12_window.posting_date >= t12_start
+    t12 = t12_window.aggregate(
+        current=t12_window.base_net_total.sum(where=in_current),
+        prior=t12_window.base_net_total.sum(where=~in_current),
+    ).execute().iloc[0].fillna(0)
+    t12_current, t12_prior = float(t12["current"] or 0), float(t12["prior"] or 0)
+
     # Monthly trend (last 13 months for MoM).
     si_monthly = si.mutate(period=si.posting_date.strftime("%Y-%m"))
     monthly_df = (
@@ -604,6 +688,34 @@ def calculate_comparisons(
         }
         monthly_trend.append(prev)
     monthly_trend = monthly_trend[-12:]
+
+    # PY series: the same months a year earlier over the same window shifted back one
+    # year, so a partial month is compared with the same days (not a whole PY month).
+    # A PY month with no invoices is None (no prior-year sales), never a fabricated 0.
+    py_si = base.filter(base.posting_date <= _years_back(window_end))
+    if start is not None:
+        py_si = py_si.filter(py_si.posting_date >= _years_back(start.date()))
+    py_si = py_si.mutate(period=py_si.posting_date.strftime("%Y-%m"))
+    py_df = py_si.group_by("period").aggregate(revenue=py_si.base_net_total.sum()).execute()
+    py_by_period = {r["period"]: float(r["revenue"] or 0) for r in py_df.to_dict(orient="records")}
+
+    # Top driver: the customer with the largest share of each month's net sales.
+    trend_periods = [m["period"] for m in monthly_trend]
+    cust = si_monthly.filter(si_monthly.period.isin(trend_periods))
+    cust_df = (
+        cust.group_by(["period", "customer"])
+        .aggregate(revenue=cust.base_net_total.sum(), name=cust.customer_name.max())
+        .execute()
+    )
+    cust_rows = [
+        {"period": r["period"], "name": r["name"] or r["customer"], "revenue": r["revenue"]}
+        for r in cust_df.to_dict(orient="records")
+    ]
+    drivers = _top_drivers(cust_rows, {m["period"]: m["revenue"] for m in monthly_trend})
+    for m in monthly_trend:
+        py = py_by_period.get(_prior_year_period(m["period"]))
+        m["py_revenue"] = round(py, 2) if py is not None else None
+        m["top_driver"] = drivers.get(m["period"])
 
     return {
         "current_month": {
@@ -645,6 +757,24 @@ def calculate_comparisons(
         "yoy_growth_full": yoy_growth_full,
         "mom_txn_growth": mom_txn_growth,
         "yoy_txn_growth": yoy_txn_growth,
+        # What each growth figure compares, for the label beside it. The month
+        # figures cover the latest (often partial) month, not the 12-month total.
+        "mom_basis": f"{current_month_start:%Y-%m-01} to {today:%Y-%m-%d} vs {last_month_start:%Y-%m-01} to {last_month_start.replace(day=last_month_end.day):%Y-%m-%d}",
+        "mom_full_basis": f"{current_month_start:%Y-%m-01} to {today:%Y-%m-%d} vs all of {last_month_start:%Y-%m}",
+        "yoy_basis": f"{current_month_start:%Y-%m-01} to {today:%Y-%m-%d} vs {last_year_month_start:%Y-%m-01} to {last_year_month_start.replace(day=last_year_month_end.day):%Y-%m-%d}",
+        "yoy_full_basis": f"{current_month_start:%Y-%m-01} to {today:%Y-%m-%d} vs all of {last_year_month_start:%Y-%m}",
+        "trailing_12m": {
+            "revenue": round(t12_current, 2),
+            "prior_revenue": round(t12_prior, 2),
+            "growth_pct": round((t12_current - t12_prior) / t12_prior * 100, 1) if t12_prior > 0 else None,
+            "basis": (
+                f"{t12_start:%Y-%m-%d} to {window_end:%Y-%m-%d} vs "
+                f"{t12_prior_start:%Y-%m-%d} to {(t12_start - timedelta(days=1)):%Y-%m-%d}"
+            ),
+            # True when the selected window is (within 2 days of) this same trailing 12 months, so
+            # the window's net sales and this growth figure cover the same period.
+            "same_window": start is not None and abs((start.date() - t12_start).days) <= 2,
+        },
         "monthly_trend": monthly_trend,
     }
 
@@ -679,7 +809,7 @@ def analyze_by_dimensions(
             transactions=si.count(where=si.is_return == 0),
             unique_customers=si.customer.nunique(where=si.is_return == 0),
         )
-        .order_by(ibis.desc("revenue"))
+        .order_by(ibis.desc("revenue"), "customer_group")
         .execute()
     )
     terr_df = (
@@ -689,7 +819,7 @@ def analyze_by_dimensions(
             transactions=si.count(where=si.is_return == 0),
             unique_customers=si.customer.nunique(where=si.is_return == 0),
         )
-        .order_by(ibis.desc("revenue"))
+        .order_by(ibis.desc("revenue"), "territory")
         .execute()
     )
     if seg_df.empty:
@@ -737,7 +867,7 @@ def analyze_by_dimensions(
             qty_sold=sii.qty.sum(),
             transactions=si.name.nunique(where=si.is_return == 0),
         )
-        .order_by(ibis.desc("revenue"))
+        .order_by(ibis.desc("revenue"), "item_group")
         .execute()
     )
     by_product_group = [
@@ -817,7 +947,7 @@ def analyze_margins(
             unique_items=("item_code", "nunique"),
             uncosted_revenue=("_uncosted_rev", "sum"),
         )
-        .sort_values("revenue", ascending=False)
+        .sort_values("revenue", ascending=False, kind="stable")
         .reset_index()
     )
     by_product_group: list[dict[str, Any]] = []
@@ -849,7 +979,7 @@ def analyze_margins(
             gross_profit=("gross_profit", "sum"),
             qty_sold=("qty", "sum"),
         )
-        .sort_values("revenue", ascending=False)
+        .sort_values("revenue", ascending=False, kind="stable")
         .head(500)
         .reset_index()
     )
@@ -863,8 +993,10 @@ def analyze_margins(
         uncosted_items_excluded = int(uncosted_mask.sum())
         uncosted_revenue = round(float(significant.loc[uncosted_mask, "revenue"].sum()), 2)
         costed = significant[~uncosted_mask]
-        top_margin = costed.nlargest(10, "margin_pct")
-        low_margin = significant[significant["revenue"] > 0].nsmallest(10, "margin_pct")
+        # Margin ties are common (round(.., 1)); the item keys make top/low 10 engine-independent.
+        keys = ["item_code", "item_name", "item_group"]
+        top_margin = costed.sort_values(["margin_pct", *keys], ascending=[False, True, True, True]).head(10)
+        low_margin = significant[significant["revenue"] > 0].sort_values(["margin_pct", *keys]).head(10)
         top_margin_items = [
             {
                 "item_code": str(r["item_code"]),
@@ -1005,32 +1137,19 @@ def analyze_fulfillment(
     else:
         backlog_value = 0.0
 
-    # DSO = total_receivables / avg_daily_sales (last 90 days).
-    si = company_filter(t("Sales Invoice"), company or default_company()).filter(
-        t("Sales Invoice").docstatus == 1
-    ).filter(t("Sales Invoice").is_return == 0)
-    # DSO stays tax-inclusive on both sides: outstanding_amount includes tax,
-    # so the daily-sales divisor must too.
-    # Anchor on the last invoice, not the wall clock: with a data lag a
-    # today-90 window holds fewer days of sales than the /90 divisor assumes
-    # and inflates DSO (same pattern as the daily series above).
-    _last = si.aggregate(last=si.posting_date.max()).execute().iloc[0]["last"]
-    import pandas as _pd
-    anchor = datetime.now().date() if _pd.isna(_last) else min(_pd.Timestamp(_last).date(), datetime.now().date())
-    cutoff_90 = anchor - timedelta(days=90)
-    receivables_df = si.aggregate(total=si.outstanding_amount.sum()).execute().iloc[0]
-    total_receivables = float(receivables_df["total"] or 0)
-    last_90_df = (
-        si.filter(si.posting_date >= cutoff_90)
-        .aggregate(
-            total=si.grand_total.sum(),
-            days=ibis.literal(90),
-        )
-        .execute()
-    )
-    last_90_total = float(last_90_df["total"].iloc[0] or 0) if not last_90_df.empty else 0
-    avg_daily_sales = last_90_total / 90 if last_90_total > 0 else 0
-    dso = round(total_receivables / avg_daily_sales, 1) if avg_daily_sales > 0 else 0
+    # Receivables, DSO and the daily-billing divisor come from `finance_days`,
+    # the one definition Finance and Planning also read (open invoices only, base
+    # currency, billing over the selected window), so the pages cannot disagree.
+    dso_detail = shared_dso(company or default_company())
+    if dso_detail["days"] is not None:
+        total_receivables = dso_detail["balance"]
+        avg_daily_sales = dso_detail["avg_daily_billing"]
+        dso = dso_detail["days"]
+        dso_basis = dso_detail["basis"]
+    else:
+        total_receivables = open_invoice_balances(company or default_company(), "Sales Invoice", [None])[0]
+        avg_daily_sales = dso = 0
+        dso_basis = "No billing in the selected window"
 
     return {
         "fulfillment_rate": fulfillment_rate,
@@ -1043,6 +1162,8 @@ def analyze_fulfillment(
         "pending": pending,
         "total_receivables": round(total_receivables, 2),
         "avg_daily_sales": round(avg_daily_sales, 2),
+        "dso_basis": dso_basis,
+        "receivables_basis": "Open invoices today, base currency, credit notes excluded",
     }
 
 
@@ -1092,15 +1213,12 @@ def _compute_verdict_headline(
     forecast projection into a single readable headline for the Overview tab card.
     """
     def _fmt(v: float) -> str:
-        if v >= 1e9: return f"{v / 1e9:.1f}B"
-        if v >= 1e6: return f"{v / 1e6:.1f}M"
-        if v >= 1e3: return f"{v / 1e3:.0f}K"
-        return f"{v:.0f}"
+        return money(v, base_currency)
 
     total_rev = float(summary.get("total_revenue") or 0)
     yoy = summary.get("yoy_growth")
     yoy_full = summary.get("yoy_growth_full")
-    cur = f"{base_currency} {_fmt(total_rev)}"
+    cur = _fmt(total_rev)
 
     # The YoY figures compare only the latest (often partial) month, not the
     # 12-month total, so say so and show both bases instead of a bare adjective.
@@ -1121,18 +1239,18 @@ def _compute_verdict_headline(
 
     if softest:
         mon = datetime.strptime(softest["period"], "%Y-%m").strftime("%B")
-        parts.append(f"{mon} at {base_currency} {_fmt(softest['revenue'])} is the softest month in the window")
+        parts.append(f"{mon} at {_fmt(softest['revenue'])} is the softest month in the window")
 
     dso = float(fulfillment.get("dso") or 0)
     if dso > 30:
-        parts.append(f"DSO {dso:.0f} days is {dso - 30:.0f} days above the 30-day target")
+        parts.append(f"DSO {dso:.1f} days is {dso - 30:.1f} days above the 30-day target")
 
     fs = (forecasts.get("sales_forecast") or {}).get("forecast_summary") or {}
     fc_total = fs.get("total_forecast")
     fc_days = fs.get("days")
     stale = int(fs.get("stale_days") or 0)
     if fc_total and fc_days and stale < 90:
-        parts.append(f"The {fc_days}-day forecast projects {base_currency} {_fmt(float(fc_total))}")
+        parts.append(f"The {fc_days}-day forecast projects {_fmt(float(fc_total))}")
 
     return ". ".join(parts) + "."
 
@@ -1157,12 +1275,17 @@ def run_sales_intelligence(
         "total_transactions": revenue_metrics["total_transactions"],
         "avg_order_value": revenue_metrics["avg_order_value"],
         "unique_customers": revenue_metrics["unique_customers"],
+        "customers_active_label": customers_active_label(*date_filter_bounds(date_filter)),
         "cash_ratio": payment_mix["cash_ratio"],
         "credit_ratio": payment_mix["credit_ratio"],
         "mom_growth": comparisons["mom_growth"],
         "mom_growth_full": comparisons["mom_growth_full"],
         "yoy_growth": comparisons["yoy_growth"],
         "yoy_growth_full": comparisons["yoy_growth_full"],
+        "mom_basis": comparisons["mom_basis"],
+        "yoy_basis": comparisons["yoy_basis"],
+        "trailing_12m": comparisons["trailing_12m"],
+        "revenue_growth": revenue_growth({"comparisons": comparisons}),
         "overall_margin": margins["overall_margin"],
         "fulfillment_rate": fulfillment["fulfillment_rate"],
         "dso": fulfillment["dso"],
@@ -1178,6 +1301,7 @@ def run_sales_intelligence(
         "revenue_basis": REVENUE_BASIS,
         "date_filter": date_filter,
         "summary": summary,
+        "revenue_growth": summary["revenue_growth"],
         "verdict_headline": verdict_headline,
         "revenue_metrics": revenue_metrics,
         "payment_mix": payment_mix,

@@ -99,7 +99,7 @@ def get_source_attributed_sales(period_start: str, period_end: str) -> List[Dict
     return [
         {"source": src, **vals}
         for src, vals in sorted(
-            source_data.items(), key=lambda x: x[1]["revenue"], reverse=True
+            source_data.items(), key=lambda x: (-x[1]["revenue"], x[0])
         )
     ]
 
@@ -226,5 +226,5 @@ def get_territory_performance(period_start: str, period_end: str) -> List[Dict]:
                 "gross_profit": gp_map.get(territory, 0.0),
             }
         )
-    out.sort(key=lambda x: x["revenue"], reverse=True)
+    out.sort(key=lambda x: (-x["revenue"], x["territory"]))
     return out

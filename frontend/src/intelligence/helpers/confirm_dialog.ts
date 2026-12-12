@@ -1,6 +1,6 @@
 import { dialog } from 'frappe-ui'
 
-type Theme = 'yellow' | 'blue' | 'red' | 'green'
+type Theme = 'amber' | 'blue' | 'red' | 'green'
 
 /**
  * Same call shape the dashboards were written against, delegated to frappe-ui's

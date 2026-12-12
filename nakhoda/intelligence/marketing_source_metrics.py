@@ -51,12 +51,12 @@ def get_leads_by_source(period_start: str, period_end: str) -> List[Dict]:
     # makes the downstream aggregations resolve to the same projection.
     lead_in_window = lead.filter(
         (lead["docstatus"] < 2)
-        & lead["creation"].between(period_start, period_end)
+        & lead["creation"].date().between(period_start, period_end)
     )
     expr = (
         lead_in_window.group_by(source_label)
         .aggregate(leads=lead_in_window.count())
-        .order_by(ibis.desc("leads"))
+        .order_by([ibis.desc("leads"), "source"])
     )
     return _rows(expr)
 
@@ -75,12 +75,12 @@ def get_hot_leads_by_source(period_start: str, period_end: str) -> List[Dict]:
     lead_in_window = lead.filter(
         (lead["docstatus"] < 2)
         & hot
-        & lead["creation"].between(period_start, period_end)
+        & lead["creation"].date().between(period_start, period_end)
     )
     expr = (
         lead_in_window.group_by(source_label)
         .aggregate(hot_leads=lead_in_window.count())
-        .order_by(ibis.desc("hot_leads"))
+        .order_by([ibis.desc("hot_leads"), "source"])
     )
     return _rows(expr)
 
@@ -115,11 +115,8 @@ def get_cost_per_lead(period_start: str, period_end: str) -> List[Dict]:
     """Cost per lead for each source.
 
     Combines :func:`get_leads_by_source` (which provides the lead count) and
-    :func:`get_source_costs` (which provides the spend). When a source has
-    leads but no tracked spend the cost is reported as 0, not "unknown",
-    because that is what the UI labels: the column is "cost" and the panel
-    is "what we spent on ads tagged with this source", not "what leads
-    actually cost us".
+    :func:`get_source_costs` (which provides the spend). Missing source
+    bookkeeping is unknown, not zero spend.
     """
     leads = get_leads_by_source(period_start, period_end)
     costs = get_source_costs(period_start, period_end)
@@ -128,13 +125,13 @@ def get_cost_per_lead(period_start: str, period_end: str) -> List[Dict]:
     for row in leads:
         source = row.get("source") or "Unattributed"
         n_leads = int(row.get("leads") or 0)
-        cost = float(costs.get(source, 0) or 0)
+        cost = float(costs[source]) if source in costs else None
         result.append(
             {
                 "source": source,
                 "leads": n_leads,
                 "cost": cost,
-                "cost_per_lead": round(cost / n_leads, 2) if n_leads else 0,
+                "cost_per_lead": round(cost / n_leads, 2) if cost is not None and n_leads else None,
             }
         )
     return result
@@ -153,20 +150,15 @@ def get_territory_leads(period_start: str, period_end: str) -> List[Dict]:
     # See `get_leads_by_source` -- same single-table filter+aggregate fix.
     lead_in_window = lead.filter(
         (lead["docstatus"] < 2)
-        & lead["creation"].between(period_start, period_end)
+        & lead["creation"].date().between(period_start, period_end)
     )
     expr = (
         lead_in_window.group_by(territory_label)
         .aggregate(
             leads=lead_in_window.count(),
-            converted=lead_in_window["status"]
-            .case()
-            .when("Converted", 1)
-            .else_(0)
-            .end()
-            .sum(),
+            converted=(lead_in_window["status"] == "Converted").cast("int").sum(),
         )
-        .order_by(ibis.desc("leads"))
+        .order_by([ibis.desc("leads"), "territory"])
         .limit(20)
     )
     rows = _rows(expr)

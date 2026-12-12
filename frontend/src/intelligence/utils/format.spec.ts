@@ -10,25 +10,25 @@ describe('formatMoney', () => {
 	it('formats negative money instead of dropping through every branch', () => {
 		// The old helpers tested `value >= 1_000_000` without Math.abs, so any
 		// negative amount matched no branch and fell out raw and ungrouped.
-		expect(formatMoney(-5_000_000, 'INR', { compact: true })).toBe('-₹5M')
+		expect(formatMoney(-5_000_000, 'INR', { compact: true })).toBe('-₹50L')
 		expect(formatMoney(-1234.56, 'INR', { compact: true })).toBe('-₹1.2K')
-		expect(formatMoney(-5_000_000, 'INR')).toBe('-₹5,000,000')
+		expect(formatMoney(-5_000_000, 'INR')).toBe('-₹50,00,000')
 	})
 
 	it('treats exactly one million as compact', () => {
 		// ExecutiveReports used `>` not `>=`, so 1000000 skipped the compact branch.
-		expect(formatMoney(1_000_000, 'INR', { compact: true })).toBe('₹1M')
+		expect(formatMoney(1_000_000, 'INR', { compact: true })).toBe('₹10L')
 	})
 
 	it('uses the currency it is given and never a hardcoded default', () => {
 		// Three helpers defaulted to 'KES' and one hardcoded '$', which is how
 		// `Ksh 713,447,224` and `$`-prefixed figures reached an INR company.
 		//
-		// The \u00a0 is deliberate: Intl separates a symbol-less code from its
-		// number with a non-breaking space so the two never wrap apart. Symbol
-		// currencies get no separator at all.
+		// Money is the currency's standard format: INR groups in lakh and crore,
+		// a code with no symbol is separated from its number by a no-break space
+		// so the two never wrap apart.
 		expect(formatMoney(1_500, 'INR')).toBe('₹1,500')
-		expect(formatMoney(1_500, 'KES')).toBe('KES\u00a01,500')
+		expect(formatMoney(1_500, 'KES')).toBe('Ksh\u00a01,500')
 		expect(formatMoney(1_500, 'USD')).toBe('$1,500')
 	})
 
@@ -67,8 +67,9 @@ describe('formatMoney', () => {
 	})
 
 	it('is compact only when asked, since exact is the desktop default', () => {
-		expect(formatMoney(316_871_197, 'INR')).toBe('₹316,871,197')
-		expect(formatMoney(316_871_197, 'INR', { compact: true })).toBe('₹316.9M')
+		expect(formatMoney(316_871_197, 'INR')).toBe('₹31,68,71,197')
+		expect(formatMoney(316_871_197, 'INR', { compact: true })).toBe('₹31.7Cr')
+		expect(formatMoney(316_871_197, 'USD', { compact: true })).toBe('$316.9M')
 	})
 
 	it('shortens enough to fit a phone KPI track', () => {
@@ -91,7 +92,7 @@ describe('formatCount', () => {
 	})
 
 	it('compacts on request', () => {
-		expect(formatCount(13_500, { compact: true })).toBe('13.5K')
+		expect(formatCount(13_500, { compact: true })).toBe('13.5k')
 	})
 
 	it('reports an absent count as absent, but keeps a real zero', () => {
@@ -131,8 +132,8 @@ describe('formatPercent', () => {
 
 describe('formatMonth', () => {
 	it('labels a YYYY-MM key without rolling back a month', () => {
-		expect(formatMonth('2026-04')).toBe('Apr 2026')
-		expect(formatMonth('2026-01')).toBe('Jan 2026')
+		expect(formatMonth('2026-04')).toBe('2026-04')
+		expect(formatMonth('2026-01')).toBe('2026-01')
 	})
 
 	it('shows the placeholder for missing or invalid input', () => {

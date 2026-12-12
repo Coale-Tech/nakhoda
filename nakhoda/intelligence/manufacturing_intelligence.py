@@ -93,6 +93,10 @@ class ManufacturingIntelligence:
             insights = {
                 "period": period,
                 "generated_at": datetime.now().isoformat(),
+                # The window as ISO dates and the companies it covers, for the page's who/when line.
+                "period_start": str(from_date),
+                "period_end": str(to_date),
+                "companies": list(collector.companies),
                 
                 "production_metrics": self._analyze_production(production_data),
                 "oee_analysis": self._calculate_oee(production_data),
@@ -494,24 +498,26 @@ class ManufacturingIntelligence:
                 return {"message": _("No quantity data available")}
             
             avg_monthly_production = np.mean(quantities)
-            if len(quantities) >= 2:
-                growth_rate = (quantities[-1] - quantities[0]) / len(quantities)
-            else:
-                growth_rate = 0
-            
+            # Units per month between the first and last of the window: n points span n - 1 months.
+            monthly_change = (quantities[-1] - quantities[0]) / (len(quantities) - 1) if len(quantities) >= 2 else 0
+            last_month = str(monthly_trend[-1].get("month") or "")
+
             forecasts = []
             for i in range(1, 4):
-                forecast_qty = avg_monthly_production + (growth_rate * i)
+                # Extrapolate from the latest month, not the window average, so the line continues the actuals.
+                forecast_qty = quantities[-1] + (monthly_change * i)
                 forecasts.append({
-                    "month": i,
+                    # ISO month (YYYY-MM) the figure is for; the offset keeps ordering if the last month is unknown.
+                    "month": add_months(f"{last_month}-01", i).strftime("%Y-%m") if last_month else i,
                     "forecasted_quantity": max(0, round(forecast_qty, 0)),
-                    "confidence": "medium" if abs(growth_rate) < avg_monthly_production * 0.1 else "low"
+                    "confidence": "medium" if abs(monthly_change) < avg_monthly_production * 0.1 else "low"
                 })
-            
+
             return {
                 "current_monthly_avg": round(avg_monthly_production, 0),
-                "trend_direction": "increasing" if growth_rate > 0 else "decreasing" if growth_rate < 0 else "stable",
-                "monthly_growth_rate": round(growth_rate, 1),
+                "trend_direction": "increasing" if monthly_change > 0 else "decreasing" if monthly_change < 0 else "stable",
+                # Units per month, not a percentage: the production metric of the same old name was a % change.
+                "monthly_change_qty": round(monthly_change, 1),
                 "quarterly_forecast": forecasts,
                 "forecast_reliability": "medium"
             }

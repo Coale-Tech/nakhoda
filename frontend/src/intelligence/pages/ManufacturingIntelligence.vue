@@ -1,25 +1,31 @@
 <script setup lang="ts">
 defineOptions({ name: 'ManufacturingIntelligence' })
-import { ref, computed, onMounted } from 'vue'
-import { Badge, Button, ListView, Tabs } from 'frappe-ui'
+import { ref, computed, onMounted, watch } from 'vue'
+import { Tabs } from 'frappe-ui'
+import { Factory } from 'lucide-vue-next'
+import { useRoute } from 'vue-router'
+import { List, ListCell, ListHeader, ListHeaderCell, ListRow, ListRows } from 'frappe-ui/list'
 import { apiCall } from '../helpers/api'
 import { useIntelligenceDashboard } from '../composables/useIntelligenceDashboard'
-import {
-  severityBadge, severityFill, severityAria, severityTint, scoreSeverity, ragSeverity,
-  prioritySeverity, normaliseSeverity, type Severity,
-} from '../utils/status'
-import { formatCount, formatPercent, formatDateTime, NO_VALUE } from '../utils/format'
+import { scoreSeverity, prioritySeverity, type Severity } from '../utils/status'
+import { formatCount, formatPercent, fmtSigned, NO_VALUE } from '../utils/format'
+import { dashboardTitle } from '../helpers/dashboards'
 import { useDrillDown } from '../composables/useDrillDown'
 import IntelligenceDrillDown from '../components/IntelligenceDrillDown.vue'
 import KpiCard from '../components/KpiCard.vue'
 import IntelligenceDashboardShell from '../components/IntelligenceDashboardShell.vue'
+import RefreshButton from '../components/RefreshButton.vue'
 import SectionHeader from '../components/SectionHeader.vue'
-import TabBrief, { type Brief } from '../components/TabBrief.vue'
+import type { Brief } from '../components/TabBrief.vue'
+import InsightBanner from '../components/InsightBanner.vue'
+import type { AttentionItem } from '../components/AttentionList.vue'
+import type { StatItem } from '../components/StatStrip.vue'
+import StatusDot from '../components/StatusDot.vue'
+import OverviewEmptyState from '../components/OverviewEmptyState.vue'
+import OverviewTemplate from '../components/OverviewTemplate.vue'
 import TabActions from '../components/TabActions.vue'
-import StatStrip, { type StatItem } from '../components/StatStrip.vue'
 import IntelligenceChart from '../components/IntelligenceChart.vue'
-import { themeColor } from '../utils/chartTheme'
-import type { AxisChartConfig } from 'frappe-ui/src/components/Charts/types'
+import type { AxisChartConfig } from '../utils/chartConfig'
 
 // ─── Payload interfaces (confirmed against insights/ml/manufacturing_intelligence.py) ───
 
@@ -45,6 +51,7 @@ interface ProductionMetrics {
   total_production_qty?: number
   planned_production_qty?: number
   quantity_achievement_pct?: number
+  /** Latest month against the month before, in percent. */
   monthly_growth_rate?: number
   production_health?: string
   production_health_severity?: string
@@ -123,6 +130,11 @@ interface ManufacturingRecommendation {
 /** Top-level payload for nakhoda.api.intelligence.manufacturing.get_manufacturing_overview */
 interface ManufacturingPayload {
   period?: string
+  /** Window the figures cover, as ISO dates. */
+  period_start?: string
+  period_end?: string
+  /** Companies the figures cover. */
+  companies?: string[]
   generated_at?: string
   production_metrics?: ProductionMetrics
   oee_analysis?: OeeAnalysis
@@ -139,21 +151,35 @@ interface ManufacturingPayload {
   tab_briefs?: Record<string, Brief>
 }
 
+/** One forecast month from `_forecast_production`: `month` is an ISO month, or the offset 1..3 when the last actual month is unknown. */
+interface ForecastPoint {
+  month?: string | number
+  forecasted_quantity?: number
+  confidence?: string
+}
+
 /** Payload for nakhoda.api.intelligence.manufacturing.get_production_forecast (returns _forecast_production() dict). */
 interface ProductionForecastData {
   current_monthly_avg?: number
   trend_direction?: string
-  monthly_growth_rate?: number
-  quarterly_forecast?: unknown[]
+  /** Units per month (not a percentage). */
+  monthly_change_qty?: number
+  quarterly_forecast?: ForecastPoint[]
   forecast_reliability?: string
   message?: string
   error?: string
 }
 
+/** OEE benchmark. It judges OEE only: completion, efficiency and capacity have their own references. */
+const OEE_BENCHMARK_PCT = 85
+const OEE_WARN_PCT = 65
+/** Utilization at or above this is overload; below it is the normal operating range. */
+const OVERLOAD_PCT = 90
+
+const route = useRoute()
 const drillDown = useDrillDown()
 const MFG_ENDPOINT = 'nakhoda.api.intelligence.manufacturing.get_manufacturing_detail'
 
-const lastUpdated = ref('')
 const productionForecast = ref<ProductionForecastData>({})
 
 const {
@@ -175,50 +201,37 @@ const {
   })
 
 const tabIndex = ref(0)
-// The four mock tabs always exist. With no Work Orders each one renders the
-// payload's own note about what is missing instead of zero-filled gauges.
-const tabs = [
+const ALL_TABS = [
   { id: 'overview', label: 'Overview' },
-  { id: 'oee', label: 'OEE Analysis' },
+  { id: 'oee', label: 'OEE analysis' },
   { id: 'capacity', label: 'Capacity' },
-  { id: 'forecast', label: 'Production Forecast' },
+  { id: 'forecast', label: 'Production forecast' },
   { id: 'recommendations', label: 'Recommendations' },
 ]
 const noWorkOrders = computed(() => data.value?.production_metrics?.total_work_orders === 0)
-const activeTab = computed(() => tabs[tabIndex.value]?.id ?? 'overview')
+// With no Work Orders the OEE, capacity and forecast tabs have nothing to show but
+// "not measured", which the Overview already says once. Recommendations stay while there are any.
+const tabs = computed(() =>
+  ALL_TABS.filter((t) =>
+    noWorkOrders.value
+      ? t.id === 'overview' || (t.id === 'recommendations' && (data.value?.recommendations?.length ?? 0) > 0)
+      : true,
+  ).map((t, value) => ({ ...t, value })),
+)
+watch(() => tabs.value.length, (n) => { if (tabIndex.value >= n) tabIndex.value = 0 })
+const activeTab = computed(() => tabs.value[tabIndex.value]?.id ?? 'overview')
 const tabBriefs = computed(() => data.value?.tab_briefs ?? {})
 const noteOf = (section: unknown) => (section as { message?: string } | undefined)?.message
-const oeeStrip = computed<StatItem[]>(() => [
-  { label: 'OEE Score', percent: data.value?.oee_analysis?.oee_score_pct ?? null, sublabel: 'Not measured' },
-  { label: 'Availability', percent: data.value?.oee_analysis?.availability_pct ?? null },
-  { label: 'Performance', percent: data.value?.oee_analysis?.performance_pct ?? null },
-  { label: 'Quality', percent: data.value?.oee_analysis?.quality_pct ?? null },
-])
-const capacityStrip = computed<StatItem[]>(() => [
-  { label: 'Utilization', percent: data.value?.capacity_utilization?.overall_utilization_pct ?? null, sublabel: 'Not measured' },
-  { label: 'Bottlenecks', value: data.value?.bottleneck_analysis?.bottleneck_count ?? null },
-  { label: 'Work Orders', value: data.value?.production_metrics?.total_work_orders ?? null },
-])
-const forecastStrip = computed<StatItem[]>(() => [
-  { label: 'Work Orders', value: data.value?.production_metrics?.total_work_orders ?? null },
-  { label: 'Produced Qty', value: data.value?.production_metrics?.total_production_qty ?? null },
-  { label: 'Monthly Growth Rate', percent: noWorkOrders.value ? null : (data.value?.production_metrics?.monthly_growth_rate ?? null) },
-])
-const recommendationsStrip = computed<StatItem[]>(() => [
-  { label: 'Active Alerts', value: data.value?.recommendations?.length ?? null },
-  { label: 'Pending Material Requests', value: data.value?.production_metrics?.pending_material_requests ?? null },
-])
 const productionGaps = computed(() =>
   [
     { title: 'OEE', note: noteOf(data.value?.oee_analysis) },
     { title: 'Capacity', note: noteOf(data.value?.capacity_utilization) },
     { title: 'Bottlenecks', note: noteOf(data.value?.bottleneck_analysis) },
-    { title: 'Production Forecast', note: noteOf(data.value?.production_forecast) },
+    { title: 'Production forecast', note: noteOf(data.value?.production_forecast) },
     { title: 'Quality', note: (data.value?.quality_metrics as { quality_data_note?: string } | undefined)?.quality_data_note },
     { title: 'Recommendations', note: data.value?.recommendations?.length ? undefined : 'No recommendations generated yet.' },
   ].filter((s): s is { title: string; note: string } => !!s.note),
 )
-const gapsFor = (...titles: string[]) => productionGaps.value.filter((g) => titles.includes(g.title))
 
 const oeeAnalysis = computed(() => data.value?.oee_analysis ?? ({} as OeeAnalysis))
 const productionMetrics = computed(() => data.value?.production_metrics ?? ({} as ProductionMetrics))
@@ -230,7 +243,7 @@ const workstationPerformance = computed(
 )
 const recommendations = computed(() => data.value?.recommendations ?? ([] as ManufacturingRecommendation[]))
 
-/** Recommendations rows with derived stable keys for ListView. */
+/** Recommendations rows with derived stable keys for the list rows. */
 const mfgRecRows = computed(() =>
   recommendations.value.map((rec, index) => ({ ...rec, key: `r${index}` }))
 )
@@ -274,114 +287,161 @@ const mfgRecsColumns = [
   },
 ]
 
-/** Recommendations ListView height: header row plus data rows, 40px each, plus 12px padding. */
-const mfgRecsListHeight = computed(() => `${(mfgRecRows.value.length + 1) * 40 + 12}px`)
+/** One shrinkable `fr` track per column, weighted by its `width`. */
+const mfgRecsTracks = mfgRecsColumns.map((c) => `minmax(0,${c.width}fr)`)
 
 interface MonthlyTrendRow { month: string; planned_qty: number; produced_qty: number }
 
-interface AttentionItem {
-  severity: Severity
-  title: string
-  body: string
-  consequence: string
-  action?: { label: string; metric: string }
-}
-
-/** Severity for the verdict banner, derived from the server-supplied code. */
-const productionHealthSeverity = computed(() =>
-  normaliseSeverity(productionMetrics.value.production_health_severity)
-)
-
-
-/** Monthly trend rows from raw_data (planned/produced per month). */
+/** Monthly trend rows from raw_data (planned/produced per month; `month` is ISO `YYYY-MM`). */
 const monthlyTrend = computed<MonthlyTrendRow[]>(() =>
   (data.value?.raw_data?.monthly_trend as MonthlyTrendRow[] | undefined) ?? []
 )
 
-/** Production volume bar chart (planned vs produced per month). */
-const productionChartConfig = computed<AxisChartConfig>(() => ({
-  data: monthlyTrend.value,
-  title: '',
-  xAxis: { key: 'month', type: 'category' },
-  yAxis: { title: '', yMin: 0 },
-  colors: [themeColor('--app-muted-fill'), themeColor('--app-accent')],
-  series: [
-    { name: 'Planned Qty', type: 'bar' },
-    { name: 'Produced Qty', type: 'bar' },
-  ],
-}))
+// ─── Page descriptor (who, what, when) and sources ───
 
-/** Metric rows for the attention-rail Key Metrics list. */
-const keyMetrics = computed(() => [
-  { label: 'OEE Score',           value: formatPercent(oeeAnalysis.value.oee_score_pct) },
-  { label: 'Completion Rate',     value: formatPercent(productionMetrics.value.completion_rate_pct) },
-  { label: 'Capacity Utilization',value: formatPercent(capacityUtilization.value.overall_utilization_pct) },
-  { label: 'Avg Efficiency',      value: formatPercent(efficiencyMetrics.value.average_efficiency_pct) },
-  {
-    label: 'Monthly Growth',
-    value: productionMetrics.value.monthly_growth_rate != null
-      ? formatPercent(productionMetrics.value.monthly_growth_rate)
-      : NO_VALUE,
-  },
-  { label: 'Bottlenecks',         value: formatCount(bottleneckAnalysis.value.bottleneck_count) },
-])
+const unitLabel = computed(() => data.value?.companies?.join(', ') || undefined)
+const periodLabel = computed(() => {
+  const d = data.value
+  return d?.period_start && d?.period_end ? `${d.period_start}..${d.period_end} PL and AC` : `${d?.period ?? 'YTD'} PL and AC`
+})
+const SOURCES = ['ERPNext Work Order', 'ERPNext Job Card', 'ERPNext Workstation', 'ERPNext Material Request']
+const FOOTNOTE =
+  `Quantities are in Work Order units. OEE = availability x performance x quality. Utilization = worked hours / available hours; ${OVERLOAD_PCT}% and above is overload.`
+const retrieved = computed(() => data.value?.generated_at?.slice(0, 10) ?? '')
 
-/** Attention items derived from live payload signals for the right rail. */
-const attentionItems = computed<AttentionItem[]>(() => {
-  const items: AttentionItem[] = []
-  const pend = productionMetrics.value.pending_material_requests ?? 0
-  if (pend > 0) {
-    items.push({
-      severity: 'medium',
-      title: `${pend} Pending Material Request${pend !== 1 ? 's' : ''}`,
-      body: 'Pending MRs block work order starts. Review and fulfil before scheduling production.',
-      consequence: 'Delayed production initiation',
-      action: { label: 'View Material Requests', metric: 'material_requests' },
-    })
-  }
-  if ((productionMetrics.value.total_work_orders ?? 0) === 0) {
+// ─── Overview: strip, quantity chart, variance chart ───
+
+/** OEE is judged against its own benchmark; no other measure borrows it. */
+function oeeSeverity(score: number | undefined): Severity {
+  return scoreSeverity(score, { good: OEE_BENCHMARK_PCT, warn: OEE_WARN_PCT, higherIsBetter: true })
+}
+
+function oeeTone(score: number | undefined): StatItem['tone'] {
+  const sev = oeeSeverity(score)
+  return sev === 'high' || sev === 'critical' ? 'neg' : sev === 'medium' ? 'warn' : sev === 'low' ? 'pos' : undefined
+}
+
+/** Red only for overload. The operating range and headroom are not good or bad, so they carry no colour. */
+function utilizationSeverity(pct: number | null | undefined): Severity {
+  return pct !== undefined && pct !== null && !Number.isNaN(pct) && pct >= OVERLOAD_PCT ? 'critical' : 'none'
+}
+
+function utilizationLabel(pct: number | null | undefined): string {
+  if (pct === undefined || pct === null || Number.isNaN(pct)) return 'Not measured'
+  return pct >= OVERLOAD_PCT ? 'Overloaded' : 'Within capacity'
+}
+
+const kpis = computed<StatItem[]>(() => {
+  const pm = productionMetrics.value
+  const util = capacityUtilization.value.overall_utilization_pct
+  return [
+    {
+      label: 'OEE',
+      percent: oeeAnalysis.value.oee_score_pct,
+      sublabel: oeeAnalysis.value.oee_rating || undefined,
+      tone: oeeTone(oeeAnalysis.value.oee_score_pct),
+      target: OEE_BENCHMARK_PCT,
+    },
+    { label: 'Quantity produced vs plan', percent: pm.quantity_achievement_pct, target: 100 },
+    {
+      label: 'Work orders completed',
+      percent: pm.completion_rate_pct,
+      sublabel: pm.total_work_orders != null ? `${formatCount(pm.completed_orders)} of ${formatCount(pm.total_work_orders)}` : undefined,
+      target: 100,
+    },
+    {
+      label: 'Capacity utilization',
+      percent: util,
+      tone: utilizationSeverity(util) === 'critical' ? 'neg' : undefined,
+      target: OVERLOAD_PCT,
+      sublabel: 'Overload limit',
+    },
+  ]
+})
+
+/** What the payload says is not measured yet, once, instead of on every tab. */
+const setupItems = computed<AttentionItem[]>(() => {
+  const items: AttentionItem[] = productionGaps.value
+    .filter((g) => g.title !== 'Recommendations')
+    .map((g) => ({ severity: 'none', text: g.title, consequence: g.note }))
+  if (!items.length && oeeAnalysis.value.oee_score_pct == null) {
     items.push({
       severity: 'none',
-      title: 'Work Order logging inactive',
-      body: '0 Work Orders recorded in the selected period. Enabling Work Order logging activates OEE, capacity, and efficiency metrics.',
-      consequence: 'Dashboard metrics remain inactive until resolved',
+      text: 'Workstation capacity not configured',
+      consequence: 'OEE, utilization and efficiency need available hours set for each workstation.',
     })
   }
-  if (oeeAnalysis.value.oee_score_pct == null) {
-    items.push({
-      severity: 'none',
-      title: 'Workstation capacity not configured',
-      body: 'OEE, utilization, and efficiency require available-hours configuration per workstation.',
-      consequence: 'OEE and capacity tabs show no data',
-    })
+  if (!monthlyTrend.value.length) {
+    items.push({ severity: 'none', text: 'No monthly production quantities recorded in this period' })
   }
   return items
 })
 
-/** OEE / availability / performance / quality: higher is better. */
-function oeeSeverity(score: number | undefined): Severity {
-  return scoreSeverity(score, { good: 85, warn: 65, higherIsBetter: true })
-}
+/** The server's one-sentence production verdict. */
+const verdict = computed<Brief | null>(() =>
+  productionMetrics.value.production_health
+    ? { severity: productionMetrics.value.production_health_severity ?? 'none', headline: productionMetrics.value.production_health }
+    : null,
+)
 
-/**
- * Capacity utilization: model as higher-is-better up to 89%,
- * then critical above 90% (overloaded). We treat < 70% as low (good -- headroom),
- * 70-89% as medium (operating range), >= 90% as critical (overloaded).
- */
-function utilizationSeverity(pct: number | null | undefined): Severity {
-  if (pct === undefined || pct === null || Number.isNaN(pct)) return 'none'
-  if (pct >= 90) return 'critical'
-  if (pct >= 70) return 'medium'
-  return 'low'
-}
+/** Plan (PL) as an outline behind actual (AC), one bar per month. */
+const productionChartConfig = computed<AxisChartConfig>(() => ({
+  data: monthlyTrend.value.map((r) => ({ month: r.month, Plan: r.planned_qty, Actual: r.produced_qty })),
+  title: '',
+  xAxis: { key: 'month', type: 'category' },
+  yAxis: { title: 'Quantity, units', yMin: 0 },
+  series: [
+    { name: 'Plan', type: 'bar', scenario: 'PL', echartOptions: { barGap: '-100%' } },
+    { name: 'Actual', type: 'bar', scenario: 'AC', echartOptions: { barGap: '-100%' } },
+  ],
+}))
+
+/** dPL: actual minus plan on the same scale, over-production desirable. */
+const planVarianceChartConfig = computed<AxisChartConfig>(() => ({
+  data: monthlyTrend.value.map((r) => ({ month: r.month, dPL: r.produced_qty - r.planned_qty })),
+  title: '',
+  xAxis: { key: 'month', type: 'category' },
+  yAxis: { title: 'dPL, units' },
+  series: [{ name: 'dPL', type: 'bar', variance: 'up-good', showDataLabels: true }],
+}))
+
+const signedUnits = (v: number) => fmtSigned(v, { unit: '', digits: 0 })
+
+// ─── OEE tab ───
+
+const oeeNotes = [
+  { label: 'Availability', note: 'Actual run time vs planned production time' },
+  { label: 'Performance', note: 'Actual speed vs ideal speed' },
+  { label: 'Quality', note: 'Good units vs total units produced' },
+]
+
+/** Availability, performance, quality and OEE on one 0-100 scale. */
+const oeeChartConfig = computed<AxisChartConfig>(() => {
+  const o = oeeAnalysis.value
+  const rows = [
+    { measure: 'Availability', Actual: o.availability_pct },
+    { measure: 'Performance', Actual: o.performance_pct },
+    { measure: 'Quality', Actual: o.quality_pct },
+    { measure: 'OEE', Actual: o.oee_score_pct },
+  ].filter((r) => r.Actual != null)
+  return {
+    data: rows,
+    title: '',
+    xAxis: { key: 'measure', type: 'category' },
+    yAxis: { title: '%', yMin: 0, yMax: 100 },
+    swapXY: true,
+    reference: [{ value: OEE_BENCHMARK_PCT, label: `OEE benchmark ${OEE_BENCHMARK_PCT}%` }],
+    series: [{ name: 'Actual', type: 'bar', scenario: 'AC', showDataLabels: true }],
+  }
+})
+const hasOeeParts = computed(() => (oeeChartConfig.value.data as unknown[]).length > 0)
 
 /** OEE rating string ('World Class' / 'Good' / etc.) to Severity.
  *  `oee_rating` is null whenever the backend can't compute it (this site:
  *  always, since availability/quality aren't sourced yet -- see
- *  manufacturing_intelligence.py `_calculate_oee`). Null must map to 'none',
- *  matching every other severity helper in this file (scoreSeverity,
- *  utilizationSeverity): defaulting to 'high' painted an honest "not
- *  measured" stub as a red "Not Rated" alert on every load. */
+ *  manufacturing_intelligence.py `_calculate_oee`). Null must map to 'none':
+ *  defaulting to 'high' painted an honest "not measured" stub as a red
+ *  "Not Rated" alert on every load. */
 function oeeRatingSeverity(rating: string | undefined): Severity {
   if (!rating) return 'none'
   if (['World Class', 'Excellent'].includes(rating)) return 'low'
@@ -389,7 +449,82 @@ function oeeRatingSeverity(rating: string | undefined): Severity {
   return 'high'
 }
 
+/** Worked hours per workstation, longest first. Utilization is never measured, so it is not drawn. */
+const workstationRows = computed(() =>
+  [...workstationPerformance.value]
+    .filter((ws) => ws.worked_hours != null)
+    .sort((a, b) => (b.worked_hours ?? 0) - (a.worked_hours ?? 0))
+    .slice(0, 15),
+)
+const workstationJobs = computed(() => workstationPerformance.value.reduce((n, ws) => n + (ws.job_count ?? 0), 0))
+const workstationChartConfig = computed<AxisChartConfig>(() => ({
+  data: workstationRows.value.map((ws) => ({ workstation: ws.workstation, 'Worked hours': ws.worked_hours })),
+  title: '',
+  xAxis: { key: 'workstation', type: 'category' },
+  yAxis: { title: 'Worked hours', yMin: 0 },
+  swapXY: true,
+  series: [{ name: 'Worked hours', type: 'bar', scenario: 'AC', showDataLabels: true }],
+}))
 
+// ─── Capacity tab ───
+
+/** Bottleneck rows that carry a load figure, heaviest first. */
+const bottleneckRows = computed(() =>
+  (bottleneckAnalysis.value.bottlenecks ?? [])
+    .map((b) => ({ workstation: b.workstation || b.name || NO_VALUE, load: b.utilization_pct ?? b.load_pct }))
+    .sort((a, b) => (b.load ?? 0) - (a.load ?? 0)),
+)
+const bottleneckChartConfig = computed<AxisChartConfig>(() => ({
+  data: bottleneckRows.value.filter((b) => b.load != null).map((b) => ({ workstation: b.workstation, Load: b.load })),
+  title: '',
+  xAxis: { key: 'workstation', type: 'category' },
+  yAxis: { title: 'Load, % of capacity', yMin: 0, yMax: 100 },
+  swapXY: true,
+  reference: [{ value: OVERLOAD_PCT, label: `Overload limit ${OVERLOAD_PCT}%` }],
+  series: [{ name: 'Load', type: 'bar', scenario: 'AC', showDataLabels: true }],
+}))
+const hasBottleneckLoad = computed(() => bottleneckRows.value.some((b) => b.load != null))
+const utilizationPct = computed(() => capacityUtilization.value.overall_utilization_pct)
+
+// ─── Forecast tab ───
+
+const capitalise = (s: string | undefined) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : NO_VALUE)
+
+const forecastFacts = computed(() => {
+  const f = productionForecast.value
+  if (f.current_monthly_avg == null) return []
+  return [
+    { label: 'Average monthly output', value: `${formatCount(f.current_monthly_avg)} units` },
+    { label: 'Trend', value: capitalise(f.trend_direction) },
+    { label: 'Change per month', value: `${fmtSigned(f.monthly_change_qty, { unit: '', digits: 1 })} units` },
+    { label: 'Reliability', value: capitalise(f.forecast_reliability) },
+  ]
+})
+
+const forecastPoints = computed<ForecastPoint[]>(() =>
+  Array.isArray(productionForecast.value.quarterly_forecast)
+    ? productionForecast.value.quarterly_forecast.filter((p) => p && typeof p.forecasted_quantity === 'number')
+    : [],
+)
+
+/** Last six actual months (AC) followed by the forecast months (FC), one bar per month. */
+const forecastChartConfig = computed<AxisChartConfig>(() => ({
+  data: [
+    ...monthlyTrend.value.slice(-6).map((r) => ({ month: r.month, Actual: r.produced_qty })),
+    ...forecastPoints.value.map((p, i) => ({
+      month: typeof p.month === 'string' ? p.month : `FC +${p.month ?? i + 1}`,
+      Forecast: p.forecasted_quantity,
+    })),
+  ],
+  title: '',
+  xAxis: { key: 'month', type: 'category' },
+  yAxis: { title: 'Quantity, units', yMin: 0 },
+  stacked: true,
+  series: [
+    { name: 'Actual', type: 'bar', scenario: 'AC', showDataLabels: true },
+    { name: 'Forecast', type: 'bar', scenario: 'FC', showDataLabels: true },
+  ],
+}))
 
 async function loadForecast() {
   try {
@@ -402,18 +537,9 @@ async function loadForecast() {
 }
 
 function refreshAll() {
-  lastUpdated.value = new Date().toISOString()
   reload()
   loadForecast()
 }
-
-
-
-const formatKey = (key: string) =>
-  key.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
-
-const formatValue = (value: unknown) =>
-  typeof value === 'number' ? formatCount(value) : String(value ?? '')
 
 onMounted(() => {
   loadForecast()
@@ -421,25 +547,13 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="ink-fix flex flex-col h-full bg-surface-gray-1">
-    <header class="bg-surface-white border-b px-6 py-4 flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
-      <div>
-        <h1 class="text-2xl font-bold text-ink-gray-9">Manufacturing Intelligence</h1>
-        <p class="text-sm text-ink-gray-6 mt-1">
-          Production efficiency, OEE analysis, and capacity planning
-        </p>
-      </div>
-      <div class="flex flex-wrap items-center gap-3">
-        <span v-if="lastUpdated" class="text-sm text-ink-gray-6">
-          Updated: {{ formatDateTime(lastUpdated) }}
-        </span>
-        <Button variant="subtle" :loading="refreshing" @click="refreshAll">
-          Refresh
-        </Button>
-      </div>
-    </header>
-
+  <div class="flex min-h-0 flex-1 flex-col">
     <IntelligenceDashboardShell
+      :title="dashboardTitle(route.name)"
+      :unit="unitLabel"
+      measure="Production quantity in units, OEE and capacity utilization in %"
+      :period="periodLabel"
+      :updated-at="data?.generated_at"
       :loading="loading"
       :refreshing="refreshing"
       :error="error"
@@ -450,550 +564,296 @@ onMounted(() => {
       :has-data="hasData"
       subject="manufacturing data"
       permission-hint="Ask an administrator for Work Order and BOM read access."
-      :kpi-count="6"
+      :kpi-count="4"
       @retry="retry"
     >
-      <div
-        v-if="hasData && productionMetrics.production_health"
-        class="mx-6 mt-6 px-4 py-2.5 rounded-lg flex items-center gap-3 text-ink-gray-9"
-        :class="severityTint(productionHealthSeverity)"
-      >
-        <span class="text-sm font-medium flex-1">{{ productionMetrics.production_health }}</span>
-        <Badge v-bind="severityBadge(productionHealthSeverity)" size="sm" />
-      </div>
-      <div class="p-6 grid grid-cols-2 md:grid-cols-3 wide:grid-cols-6 gap-4">
-        <KpiCard
-          label="OEE Score"
-          :percent="oeeAnalysis.oee_score_pct"
-          :severity="oeeSeverity(oeeAnalysis.oee_score_pct)"
-          :loading="!hasData"
-          :sublabel="oeeAnalysis.oee_rating || undefined"
-        />
-        <KpiCard
-          label="Completion Rate"
-          :percent="productionMetrics.completion_rate_pct"
-          :severity="oeeSeverity(productionMetrics.completion_rate_pct)"
-          :loading="!hasData"
-          sublabel="Work orders"
-        />
-        <KpiCard
-          label="Capacity Utilization"
-          :percent="capacityUtilization.overall_utilization_pct"
-          :severity="utilizationSeverity(capacityUtilization.overall_utilization_pct)"
-          :loading="!hasData"
-          sublabel="Overall"
-        />
-        <KpiCard
-          label="Efficiency"
-          :percent="efficiencyMetrics.average_efficiency_pct"
-          :severity="oeeSeverity(efficiencyMetrics.average_efficiency_pct)"
-          :loading="!hasData"
-          :sublabel="efficiencyMetrics.consistency_rating || undefined"
-        />
-        <KpiCard
-          label="Work Orders"
-          :value="productionMetrics.completed_orders"
-          :loading="!hasData"
-          :sublabel="hasData ? `of ${formatCount(productionMetrics.total_work_orders)} total` : undefined"
-          :clickable="true"
-          @click="drillDown.open(MFG_ENDPOINT, 'Work Orders', { metric: 'completed_work_orders' })"
-        />
-        <KpiCard
-          label="Pending MRs"
-          :value="productionMetrics.pending_material_requests"
-          :severity="(productionMetrics.pending_material_requests ?? 0) > 0 ? 'medium' : undefined"
-          :loading="!hasData"
-          :sublabel="hasData ? 'needs action' : undefined"
-          :clickable="true"
-          @click="drillDown.open(MFG_ENDPOINT, 'Pending Material Requests', { metric: 'material_requests' })"
-        />
-      </div>
+      <template #actions>
+        <RefreshButton :loading="refreshing" @click="refreshAll" />
+      </template>
 
-      <div class="mx-6">
-        <Tabs v-model="tabIndex" :tabs="tabs" />
-      </div>
+      <div class="flex min-w-0 flex-col gap-6 p-4 md:p-6">
+        <Tabs v-if="tabs.length > 1" v-model="tabIndex" :tabs="tabs" />
 
-      <div class="flex-1 p-6 overflow-auto">
-
-        <div v-if="activeTab === 'overview'" class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-
-          <div class="lg:col-span-2 space-y-6">
-
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader
-                title="Production Volume"
-                :hint="`${data?.period ?? 'YTD'} · planned → produced → completed`"
-                :level="3"
-              />
-              <div v-if="monthlyTrend.length > 0" class="mt-4">
-                <IntelligenceChart class="h-80" :config="productionChartConfig" />
-              </div>
-              <div
-                v-else
-                class="mt-4 flex flex-col items-center justify-center py-14 rounded-lg bg-surface-gray-1 text-center gap-2"
-              >
-                <p class="text-sm font-medium text-ink-gray-7">No production data recorded this period</p>
-                <p class="text-sm text-ink-gray-6">Work Orders not yet logged; chart populates when production begins</p>
-                <p class="text-xs text-ink-gray-5 mt-2">
-                  Tracks: Work Order completions · produced vs planned quantities · monthly trend
-                </p>
-              </div>
-
-              <div class="grid grid-cols-3 gap-4 mt-5">
+        <!-- One key message per tab: the overview hero, or the tab's own brief (the production verdict when it has none). -->
+        <OverviewTemplate
+          v-if="activeTab === 'overview'"
+          :brief="verdict"
+          :as-of="data?.generated_at"
+          :kpis="kpis"
+          :exceptions="setupItems"
+          exceptions-title="Not measured yet"
+          chart-title="Production quantity by month"
+          :chart-hint="`Quantity in units, PL and AC, ${periodLabel}`"
+          :empty="noWorkOrders"
+          :sources="SOURCES"
+          :footnote="FOOTNOTE"
+          :retrieved="retrieved"
+        >
+          <!-- No Work Orders: the hero states the zero once; the empty state says what fills this page and how to get there. -->
+          <template #empty>
+            <OverviewEmptyState
+              :icon="Factory"
+              title="No production to measure yet"
+              text="OEE, capacity, efficiency and the production forecast are calculated from Work Orders and workstation Job Cards. There are none on this site, so no figure is shown."
+              :steps="[
+                'Create a BOM for an item you make',
+                'Create and submit a Work Order for it',
+                'Complete it with a Manufacture stock entry',
+                'Set available hours on each workstation',
+              ]"
+              :action="{ label: 'Open Work Orders in ERPNext', href: '/app/work-order' }"
+            />
+          </template>
+          <template v-if="monthlyTrend.length > 0" #chart>
+            <IntelligenceChart class="h-72" :config="productionChartConfig" />
+            <p class="text-xs text-ink-gray-7">Actual minus plan, dPL in units</p>
+            <IntelligenceChart class="h-40" :config="planVarianceChartConfig" :value-format="signedUnits" />
+          </template>
+          <template #panels>
+            <section class="min-w-0 space-y-3 lg:col-span-2">
+              <SectionHeader title="Work orders and requests" hint="Counts. Open a figure for its records." :level="2" />
+              <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <KpiCard
+                  label="Completed work orders"
                   variant="tile"
-                  label="Total Work Orders"
-                  :value="productionMetrics.total_work_orders"
-                  :loading="!hasData"
+                  :value="productionMetrics.completed_orders"
+                  :sublabel="`of ${formatCount(productionMetrics.total_work_orders)}`"
                   :clickable="true"
-                  @click="drillDown.open(MFG_ENDPOINT, 'Open Work Orders', { metric: 'open_work_orders' })"
+                  @click="drillDown.open(MFG_ENDPOINT, 'Work Orders', { metric: 'completed_work_orders' })"
                 />
                 <KpiCard
+                  label="Pending material requests"
                   variant="tile"
-                  label="Total Produced Qty"
-                  :value="productionMetrics.total_production_qty"
-                  :loading="!hasData"
-                />
-                <KpiCard
-                  variant="tile"
-                  label="Pending Material Requests"
                   :value="productionMetrics.pending_material_requests"
                   :severity="(productionMetrics.pending_material_requests ?? 0) > 0 ? 'medium' : undefined"
-                  :loading="!hasData"
+                  sublabel="Awaiting action"
                   :clickable="true"
                   @click="drillDown.open(MFG_ENDPOINT, 'Pending Material Requests', { metric: 'material_requests' })"
                 />
-              </div>
-            </div>
-
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader variant="caption" title="OEE Decomposition" :level="3" />
-              <template v-if="oeeAnalysis.message">
-                <p class="mt-4 py-6 text-sm text-ink-gray-6 text-center">{{ oeeAnalysis.message }}</p>
-                <p class="text-xs text-ink-gray-5 text-center pb-2">
-                  OEE = Availability × Performance × Quality. World class ≥ 85%.
-                </p>
-              </template>
-              <template v-else>
-                <div class="space-y-4 mt-4">
-                  <div>
-                    <div class="flex justify-between text-sm mb-1">
-                      <span class="text-ink-gray-6">Availability</span>
-                      <span class="font-medium text-ink-gray-8">{{ formatPercent(oeeAnalysis.availability_pct) }}</span>
-                    </div>
-                    <div class="w-full bg-surface-gray-2 rounded-full h-2">
-                      <div
-                        class="h-2 rounded-full"
-                        :class="severityFill(oeeSeverity(oeeAnalysis.availability_pct))"
-                        :style="{ width: (oeeAnalysis.availability_pct ?? 0) + '%' }"
-                        role="img"
-                        :aria-label="severityAria('Availability', oeeSeverity(oeeAnalysis.availability_pct), formatPercent(oeeAnalysis.availability_pct))"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <div class="flex justify-between text-sm mb-1">
-                      <span class="text-ink-gray-6">Performance</span>
-                      <span class="font-medium text-ink-gray-8">{{ formatPercent(oeeAnalysis.performance_pct) }}</span>
-                    </div>
-                    <div class="w-full bg-surface-gray-2 rounded-full h-2">
-                      <div
-                        class="h-2 rounded-full"
-                        :class="severityFill(oeeSeverity(oeeAnalysis.performance_pct))"
-                        :style="{ width: (oeeAnalysis.performance_pct ?? 0) + '%' }"
-                        role="img"
-                        :aria-label="severityAria('Performance', oeeSeverity(oeeAnalysis.performance_pct), formatPercent(oeeAnalysis.performance_pct))"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <div class="flex justify-between text-sm mb-1">
-                      <span class="text-ink-gray-6">Quality</span>
-                      <span class="font-medium text-ink-gray-8">{{ formatPercent(oeeAnalysis.quality_pct) }}</span>
-                    </div>
-                    <div class="w-full bg-surface-gray-2 rounded-full h-2">
-                      <div
-                        class="h-2 rounded-full"
-                        :class="severityFill(oeeSeverity(oeeAnalysis.quality_pct))"
-                        :style="{ width: (oeeAnalysis.quality_pct ?? 0) + '%' }"
-                        role="img"
-                        :aria-label="severityAria('Quality', oeeSeverity(oeeAnalysis.quality_pct), formatPercent(oeeAnalysis.quality_pct))"
-                      />
-                    </div>
-                  </div>
-                  <div class="pt-3 border-t border-outline-gray-1">
-                    <div class="flex justify-between text-sm mb-1">
-                      <span class="font-medium text-ink-gray-7">Overall OEE</span>
-                      <span class="font-bold text-ink-gray-9">{{ formatPercent(oeeAnalysis.oee_score_pct) }}</span>
-                    </div>
-                    <div class="w-full bg-surface-gray-2 rounded-full h-3">
-                      <div
-                        class="h-3 rounded-full motion-reduce:transition-none transition-all"
-                        :class="severityFill(oeeSeverity(oeeAnalysis.oee_score_pct))"
-                        :style="{ width: (oeeAnalysis.oee_score_pct ?? 0) + '%' }"
-                        role="img"
-                        :aria-label="severityAria('Overall OEE', oeeSeverity(oeeAnalysis.oee_score_pct), formatPercent(oeeAnalysis.oee_score_pct))"
-                      />
-                    </div>
-                  </div>
-                </div>
-                <p v-if="oeeAnalysis.oee_data_note" class="mt-3 text-xs text-ink-gray-5">
-                  {{ oeeAnalysis.oee_data_note }}
-                </p>
-              </template>
-            </div>
-          </div>
-
-          <div class="lg:col-span-1 space-y-6">
-
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader variant="caption" title="Key Metrics" :level="3" />
-              <div class="mt-3">
-                <div
-                  v-for="m in keyMetrics"
-                  :key="m.label"
-                  class="flex justify-between items-center py-2 border-b border-outline-gray-1 last:border-0"
-                >
-                  <span class="text-sm text-ink-gray-6">{{ m.label }}</span>
-                  <span class="text-sm font-semibold text-ink-gray-8">{{ m.value }}</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader variant="caption" title="Needs Attention" :level="3" />
-              <div v-if="attentionItems.length > 0" class="mt-4 space-y-5">
-                <div v-for="(item, idx) in attentionItems" :key="idx" class="space-y-1">
-                  <div class="flex items-start gap-2">
-                    <span
-                      class="mt-1.5 h-2 w-2 rounded-full flex-shrink-0"
-                      :class="item.severity === 'none' ? 'bg-surface-gray-4' : severityFill(item.severity)"
-                      aria-hidden="true"
-                    />
-                    <div class="flex items-center gap-2 flex-wrap">
-                      <p class="text-sm font-medium text-ink-gray-8">{{ item.title }}</p>
-                      <Badge
-                        v-if="item.severity !== 'none'"
-                        v-bind="severityBadge(item.severity)"
-                        size="sm"
-                      />
-                    </div>
-                  </div>
-                  <p class="text-xs text-ink-gray-6 pl-4">{{ item.body }}</p>
-                  <p class="text-xs text-ink-gray-5 pl-4">Consequence: {{ item.consequence }}</p>
-                  <button
-                    v-if="item.action"
-                    class="pl-4 text-xs text-ink-gray-7 underline hover:text-ink-gray-9 cursor-pointer"
-                    @click="drillDown.open(MFG_ENDPOINT, item.action!.label, { metric: item.action!.metric })"
-                  >
-                    ⤷ {{ item.action!.label }}
-                  </button>
-                </div>
-              </div>
-              <div v-else class="mt-4 py-8 text-center text-sm text-ink-gray-6">
-                No issues to report
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div v-if="activeTab === 'oee'" class="space-y-6">
-          <TabBrief :brief="tabBriefs.oee" />
-          <StatStrip :items="oeeStrip" />
-          <div v-if="!noWorkOrders" class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader variant="caption" title="OEE Score Breakdown" :level="3" />
-              <div class="flex items-center justify-center mt-4 mb-6">
-                <div class="text-center">
-                  <div class="text-6xl font-bold mb-2 text-ink-gray-9">
-                    {{ formatPercent(oeeAnalysis.oee_score_pct) }}
-                  </div>
-                  <div class="text-lg font-medium text-ink-gray-6">Overall OEE</div>
-                  <Badge
-                    class="mt-2"
-                    v-bind="severityBadge(oeeRatingSeverity(oeeAnalysis.oee_rating))"
-                    :label="oeeAnalysis.oee_rating || 'Not Rated'"
-                    size="sm"
-                  />
-                </div>
-              </div>
-              <div class="space-y-5">
-                <div>
-                  <div class="flex justify-between text-sm font-medium mb-2">
-                    <span class="text-ink-gray-7">Availability</span>
-                    <span class="text-ink-gray-8">{{ formatPercent(oeeAnalysis.availability_pct) }}</span>
-                  </div>
-                  <div class="w-full bg-surface-gray-2 rounded-full h-4">
-                    <div
-                      class="h-4 rounded-full motion-reduce:transition-none transition-all"
-                      :class="severityFill(oeeSeverity(oeeAnalysis.availability_pct))"
-                      :style="{ width: (oeeAnalysis.availability_pct || 0) + '%' }"
-                      role="img"
-                      :aria-label="severityAria('Availability', oeeSeverity(oeeAnalysis.availability_pct), oeeAnalysis.availability_pct + '%')"
-                    />
-                  </div>
-                  <p class="text-xs text-ink-gray-6 mt-1">Actual run time vs planned production time</p>
-                </div>
-                <div>
-                  <div class="flex justify-between text-sm font-medium mb-2">
-                    <span class="text-ink-gray-7">Performance</span>
-                    <span class="text-ink-gray-8">{{ formatPercent(oeeAnalysis.performance_pct) }}</span>
-                  </div>
-                  <div class="w-full bg-surface-gray-2 rounded-full h-4">
-                    <div
-                      class="h-4 rounded-full motion-reduce:transition-none transition-all"
-                      :class="severityFill(oeeSeverity(oeeAnalysis.performance_pct))"
-                      :style="{ width: (oeeAnalysis.performance_pct || 0) + '%' }"
-                      role="img"
-                      :aria-label="severityAria('Performance', oeeSeverity(oeeAnalysis.performance_pct), oeeAnalysis.performance_pct + '%')"
-                    />
-                  </div>
-                  <p class="text-xs text-ink-gray-6 mt-1">Actual speed vs ideal speed</p>
-                </div>
-                <div>
-                  <div class="flex justify-between text-sm font-medium mb-2">
-                    <span class="text-ink-gray-7">Quality</span>
-                    <span class="text-ink-gray-8">{{ formatPercent(oeeAnalysis.quality_pct) }}</span>
-                  </div>
-                  <div class="w-full bg-surface-gray-2 rounded-full h-4">
-                    <div
-                      class="h-4 rounded-full motion-reduce:transition-none transition-all"
-                      :class="severityFill(oeeSeverity(oeeAnalysis.quality_pct))"
-                      :style="{ width: (oeeAnalysis.quality_pct || 0) + '%' }"
-                      role="img"
-                      :aria-label="severityAria('Quality', oeeSeverity(oeeAnalysis.quality_pct), oeeAnalysis.quality_pct + '%')"
-                    />
-                  </div>
-                  <p class="text-xs text-ink-gray-6 mt-1">Good units vs total units produced</p>
-                </div>
-              </div>
-            </div>
-
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader variant="caption" title="Workstation Performance" :level="3" />
-              <div v-if="workstationPerformance.length > 0" class="space-y-3 max-h-96 overflow-y-auto mt-4">
-                <div
-                  v-for="ws in workstationPerformance"
-                  :key="ws.workstation"
-                  class="border border-outline-gray-1 rounded-lg p-3"
-                >
-                  <div class="flex justify-between items-center mb-2">
-                    <span class="font-medium text-ink-gray-8 text-sm">{{ ws.workstation }}</span>
-                    <Badge
-                      v-bind="severityBadge(utilizationSeverity(ws.utilization_pct))"
-                      :label="`${formatPercent(ws.utilization_pct)} ${ws.status ? `\u00b7 ${ws.status}` : ''}`"
-                      size="sm"
-                    />
-                  </div>
-                  <div class="w-full bg-surface-gray-2 rounded-full h-2">
-                    <div
-                      class="h-2 rounded-full"
-                      :class="severityFill(utilizationSeverity(ws.utilization_pct))"
-                      :style="{ width: Math.min(ws.utilization_pct ?? 0, 100) + '%' }"
-                      role="img"
-                      :aria-label="severityAria('Workstation utilization', utilizationSeverity(ws.utilization_pct), ws.utilization_pct)"
-                    />
-                  </div>
-                  <div class="flex justify-between text-xs text-ink-gray-6 mt-1">
-                    <span>Jobs: {{ formatCount(ws.job_count) }}</span>
-                    <span>Worked: {{ formatCount(ws.worked_hours) }}h</span>
-                  </div>
-                </div>
-              </div>
-              <div v-else class="text-center py-12 text-ink-gray-6 mt-4">
-                <p class="text-sm">No workstation data available</p>
-              </div>
-            </div>
-          </div>
-          <div v-else class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div
-              v-for="gap in gapsFor('OEE', 'Quality')"
-              :key="gap.title"
-              class="bg-surface-white rounded-lg border border-outline-gray-1 p-6"
-            >
-              <SectionHeader variant="caption" :title="gap.title" :level="3" />
-              <p class="mt-3 text-sm text-ink-gray-7">{{ gap.note }}</p>
-            </div>
-          </div>
-          <TabActions class="mt-6" :actions="tabBriefs.oee?.actions" />
-        </div>
-
-        <div v-if="activeTab === 'capacity'" class="space-y-6">
-          <TabBrief :brief="tabBriefs.capacity" />
-          <StatStrip :items="capacityStrip" />
-          <div v-if="!noWorkOrders" class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader variant="caption" title="Capacity Utilization" :level="3" />
-              <div class="space-y-6 mt-4">
-                <div class="text-center py-4">
-                  <div class="text-5xl font-bold mb-2 text-ink-gray-9">
-                    {{ formatPercent(capacityUtilization.overall_utilization_pct) }}
-                  </div>
-                  <div class="text-ink-gray-6">Overall Utilization</div>
-                  <Badge
-                    class="mt-2"
-                    v-bind="severityBadge(utilizationSeverity(capacityUtilization.overall_utilization_pct))"
-                    :label="severityBadge(utilizationSeverity(capacityUtilization.overall_utilization_pct)).label"
-                    size="sm"
-                  />
-                </div>
-                <div class="space-y-3">
-                  <div>
-                    <div class="flex justify-between text-sm font-medium mb-2">
-                      <span class="text-ink-gray-7">Used Capacity</span>
-                      <span class="text-ink-gray-8">{{ formatPercent(capacityUtilization.overall_utilization_pct) }}</span>
-                    </div>
-                    <div class="w-full bg-surface-gray-2 rounded-full h-5">
-                      <div
-                        class="h-5 rounded-full motion-reduce:transition-none transition-all"
-                        :class="severityFill(utilizationSeverity(capacityUtilization.overall_utilization_pct))"
-                        :style="{ width: (capacityUtilization.overall_utilization_pct || 0) + '%' }"
-                        role="img"
-                        :aria-label="severityAria('Used capacity', utilizationSeverity(capacityUtilization.overall_utilization_pct), capacityUtilization.overall_utilization_pct + '%')"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <div class="flex justify-between text-sm font-medium mb-2">
-                      <span class="text-ink-gray-7">Available Capacity</span>
-                      <span class="text-ink-gray-8">{{ formatPercent(capacityUtilization.available_capacity_pct) }}</span>
-                    </div>
-                    <div class="w-full bg-surface-gray-2 rounded-full h-5">
-                      <div
-                        class="bg-surface-gray-4 h-5 rounded-full motion-reduce:transition-none transition-all"
-                        :style="{ width: (capacityUtilization.available_capacity_pct || 0) + '%' }"
-                        role="img"
-                        :aria-label="`Available capacity: ${formatPercent(capacityUtilization.available_capacity_pct)}`"
-                      />
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader variant="caption" title="Bottleneck Analysis" :level="3" />
-              <div
-                class="text-center py-6 border border-outline-gray-1 rounded-lg mb-4 mt-4"
-                :class="(bottleneckAnalysis.bottleneck_count ?? 0) > 0 ? 'bg-surface-gray-2' : 'bg-surface-gray-1'"
-              >
-                <div class="text-5xl font-bold mb-2 text-ink-gray-9">
-                  {{ formatCount(bottleneckAnalysis.bottleneck_count) }}
-                </div>
-                <Badge
-                  v-bind="severityBadge((bottleneckAnalysis.bottleneck_count ?? 0) > 0 ? 'critical' : bottleneckAnalysis.bottleneck_count == null ? 'none' : 'low')"
-                  :label="(bottleneckAnalysis.bottleneck_count ?? 0) > 0 ? 'Bottlenecks Identified' : bottleneckAnalysis.bottleneck_count == null ? 'No Data' : 'No Bottlenecks'"
-                  size="sm"
+                <KpiCard
+                  label="Efficiency"
+                  variant="tile"
+                  :percent="efficiencyMetrics.average_efficiency_pct"
+                  :sublabel="efficiencyMetrics.consistency_rating || undefined"
                 />
               </div>
-              <div v-if="(bottleneckAnalysis.bottlenecks?.length ?? 0) > 0" class="space-y-2">
-                <h4 class="text-sm font-medium text-ink-gray-7 mb-2">Affected Workstations</h4>
-                <div
-                  v-for="b in bottleneckAnalysis.bottlenecks"
-                  :key="b.workstation || b.name"
-                  class="flex justify-between items-center p-2 bg-surface-gray-2 rounded border border-outline-gray-1"
-                >
-                  <span class="text-sm text-ink-gray-8">{{ b.workstation || b.name }}</span>
-                  <span class="text-xs text-ink-gray-6">{{ formatPercent(b.utilization_pct ?? b.load_pct) }} load</span>
+            </section>
+          </template>
+        </OverviewTemplate>
+
+        <div v-if="activeTab === 'oee'" class="flex min-w-0 flex-col gap-6">
+          <InsightBanner :brief="tabBriefs.oee ?? verdict" />
+          <TabActions :actions="tabBriefs.oee?.actions" />
+          <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4">
+              <SectionHeader
+                title="OEE and its components"
+                :hint="`%, one scale, benchmark ${OEE_BENCHMARK_PCT}%, ${periodLabel}`"
+                variant="caption"
+                :level="2"
+              />
+              <StatusDot
+                v-if="oeeAnalysis.oee_rating"
+                class="mt-2"
+                :severity="oeeRatingSeverity(oeeAnalysis.oee_rating)"
+                :label="oeeAnalysis.oee_rating"
+              />
+              <IntelligenceChart
+                v-if="hasOeeParts"
+                class="mt-4 h-64"
+                :config="oeeChartConfig"
+                :value-format="(v) => formatPercent(v)"
+              />
+              <p v-else class="mt-4 text-sm text-ink-gray-7">{{ oeeAnalysis.message ?? 'OEE is not measured yet.' }}</p>
+              <dl class="mt-4 space-y-1 text-sm text-ink-gray-7">
+                <div v-for="row in oeeNotes" :key="row.label">
+                  <dt class="inline font-semibold text-ink-gray-9">{{ row.label }}: </dt>
+                  <dd class="inline">{{ row.note }}</dd>
                 </div>
-              </div>
-            </div>
+              </dl>
+              <p v-if="oeeAnalysis.oee_data_note" class="mt-3 text-sm text-ink-gray-7">{{ oeeAnalysis.oee_data_note }}</p>
+            </section>
+
+            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4">
+              <SectionHeader
+                title="Worked hours by workstation"
+                :hint="`Hours, longest first, ${formatCount(workstationJobs)} jobs, ${periodLabel}`"
+                variant="caption"
+                :level="2"
+              />
+              <IntelligenceChart
+                v-if="workstationRows.length > 0"
+                class="mt-4"
+                :style="{ height: `${Math.max(12, workstationRows.length * 2.25)}rem` }"
+                :config="workstationChartConfig"
+                :value-format="(v) => formatCount(v, { decimals: 1 })"
+              />
+              <p v-else class="mt-4 text-sm text-ink-gray-7">No workstation data available.</p>
+              <p class="mt-3 text-sm text-ink-gray-7">
+                Utilization per workstation is not measured: it needs available hours set on each workstation.
+              </p>
+            </section>
           </div>
-          <div v-else class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div
-              v-for="gap in gapsFor('Capacity', 'Bottlenecks')"
-              :key="gap.title"
-              class="bg-surface-white rounded-lg border border-outline-gray-1 p-6"
-            >
-              <SectionHeader variant="caption" :title="gap.title" :level="3" />
-              <p class="mt-3 text-sm text-ink-gray-7">{{ gap.note }}</p>
-            </div>
-          </div>
-          <TabActions class="mt-6" :actions="tabBriefs.capacity?.actions" />
         </div>
 
-        <div v-if="activeTab === 'forecast'" class="space-y-6">
-          <TabBrief :brief="tabBriefs.forecast" />
-          <StatStrip :items="forecastStrip" />
-          <div v-if="!noWorkOrders" class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader variant="caption" title="Production Forecast" :level="3" />
-              <div v-if="productionForecast && Object.keys(productionForecast).length > 0" class="space-y-3 mt-4">
-                <div
-                  v-for="(value, key) in productionForecast"
-                  :key="key"
-                  class="flex justify-between items-center py-2 border-b border-outline-gray-1"
-                >
-                  <span class="text-sm text-ink-gray-6">{{ formatKey(String(key)) }}</span>
-                  <span class="font-semibold text-ink-gray-8">{{ formatValue(value) }}</span>
+        <div v-if="activeTab === 'capacity'" class="flex min-w-0 flex-col gap-6">
+          <InsightBanner :brief="tabBriefs.capacity ?? verdict" />
+          <TabActions :actions="tabBriefs.capacity?.actions" />
+          <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4">
+              <SectionHeader
+                title="Capacity used"
+                :hint="`%, overload limit ${OVERLOAD_PCT}%, ${periodLabel}`"
+                variant="caption"
+                :level="2"
+              />
+              <div class="mt-4 space-y-3">
+                <div class="flex items-baseline justify-between gap-3">
+                  <span class="tnum text-2xl font-semibold text-ink-gray-9">{{ formatPercent(utilizationPct) }}</span>
+                  <StatusDot :severity="utilizationSeverity(utilizationPct)" :label="utilizationLabel(utilizationPct)" />
                 </div>
+                <!-- One thin bar: used capacity from 0 to 100, the overload limit marked. -->
+                <div
+                  class="relative h-1.5 w-full rounded-full bg-surface-gray-2"
+                  role="img"
+                  :aria-label="`Capacity used ${formatPercent(utilizationPct)}, overload limit ${OVERLOAD_PCT}%`"
+                >
+                  <div
+                    class="h-1.5 rounded-full bg-ink-gray-8"
+                    :style="{ width: Math.min(Math.max(utilizationPct ?? 0, 0), 100) + '%' }"
+                  />
+                  <div
+                    class="absolute -top-1 h-3.5 w-px bg-ink-gray-9"
+                    :style="{ left: OVERLOAD_PCT + '%' }"
+                    aria-hidden="true"
+                  />
+                </div>
+                <div class="tnum relative h-4 text-xs text-ink-gray-7">
+                  <span class="absolute left-0">0%</span>
+                  <span class="absolute -translate-x-1/2" :style="{ left: OVERLOAD_PCT + '%' }">{{ OVERLOAD_PCT }}%</span>
+                  <span class="absolute right-0">100%</span>
+                </div>
+                <p v-if="capacityUtilization.available_capacity_hours != null" class="tnum text-sm text-ink-gray-7">
+                  Available capacity: {{ formatCount(capacityUtilization.available_capacity_hours) }} h
+                </p>
               </div>
-              <div v-else class="text-center py-12 text-ink-gray-6 mt-4">
-                <p class="text-sm">Forecast data will appear after generating an analysis.</p>
-              </div>
-            </div>
+            </section>
 
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader variant="caption" title="Growth Indicators" :level="3" />
-              <div class="mt-4 grid grid-cols-1 gap-4">
+            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4">
+              <SectionHeader
+                title="Bottlenecks by workstation"
+                :hint="`Load in % of capacity, heaviest first, overload limit ${OVERLOAD_PCT}%`"
+                variant="caption"
+                :level="2"
+              />
+              <p class="tnum mt-4 text-sm text-ink-gray-7">
+                <span class="text-2xl font-semibold text-ink-gray-9">{{ formatCount(bottleneckAnalysis.bottleneck_count) }}</span>
+                {{ bottleneckAnalysis.bottleneck_count == null ? 'Not measured' : bottleneckAnalysis.bottleneck_count === 1 ? 'bottleneck' : 'bottlenecks' }}
+              </p>
+              <IntelligenceChart
+                v-if="hasBottleneckLoad"
+                class="mt-4"
+                :style="{ height: `${Math.max(12, bottleneckRows.length * 2.25)}rem` }"
+                :config="bottleneckChartConfig"
+                :value-format="(v) => formatPercent(v)"
+              />
+              <ul v-else-if="bottleneckRows.length > 0" class="mt-4 space-y-1 text-sm text-ink-gray-9">
+                <li v-for="b in bottleneckRows" :key="b.workstation">{{ b.workstation }}</li>
+              </ul>
+            </section>
+          </div>
+        </div>
+
+        <div v-if="activeTab === 'forecast'" class="flex min-w-0 flex-col gap-6">
+          <InsightBanner :brief="tabBriefs.forecast ?? verdict" />
+          <TabActions :actions="tabBriefs.forecast?.actions" />
+          <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4">
+              <SectionHeader
+                title="Production quantity by month"
+                hint="Quantity in units, AC last six months and FC next three"
+                variant="caption"
+                :level="2"
+              />
+              <IntelligenceChart
+                v-if="forecastPoints.length > 0"
+                class="mt-4 h-72"
+                :config="forecastChartConfig"
+                :value-format="(v) => formatCount(v)"
+              />
+              <p v-else class="mt-4 text-sm text-ink-gray-7">
+                {{ productionForecast.message ?? (productionForecast.error ? 'The forecast could not be computed.' : 'The forecast appears once an analysis has run.') }}
+              </p>
+            </section>
+
+            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4">
+              <SectionHeader title="Forecast basis" hint="Linear trend over the last six months" variant="caption" :level="2" />
+              <dl v-if="forecastFacts.length" class="mt-4">
+                <div
+                  v-for="fact in forecastFacts"
+                  :key="fact.label"
+                  class="flex items-center justify-between gap-4 border-b border-outline-gray-1 py-2 last:border-0"
+                >
+                  <dt class="text-sm text-ink-gray-7">{{ fact.label }}</dt>
+                  <dd class="tnum text-sm font-semibold text-ink-gray-9">{{ fact.value }}</dd>
+                </div>
+              </dl>
+              <div class="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <KpiCard
-                  label="Monthly Growth Rate"
-                  :value="productionMetrics.monthly_growth_rate == null ? undefined : (productionMetrics.monthly_growth_rate >= 0 ? `+${productionMetrics.monthly_growth_rate}` : String(productionMetrics.monthly_growth_rate))"
-                  unit="%"
+                  label="Latest month vs previous"
+                  :value="fmtSigned(productionMetrics.monthly_growth_rate, { unit: '%' })"
                   variant="tile"
                 />
                 <KpiCard
-                  label="Total Production Qty"
+                  label="Produced in period"
                   :value="formatCount(productionMetrics.total_production_qty)"
+                  sublabel="Units"
                   variant="tile"
                   :clickable="true"
                   @click="drillDown.open(MFG_ENDPOINT, 'Total Production Qty', { metric: 'completed_work_orders' })"
                 />
               </div>
-            </div>
+            </section>
           </div>
-          <div v-else class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div
-              v-for="gap in gapsFor('Production Forecast')"
-              :key="gap.title"
-              class="bg-surface-white rounded-lg border border-outline-gray-1 p-6"
-            >
-              <SectionHeader variant="caption" :title="gap.title" :level="3" />
-              <p class="mt-3 text-sm text-ink-gray-7">{{ gap.note }}</p>
-            </div>
-          </div>
-          <TabActions class="mt-6" :actions="tabBriefs.forecast?.actions" />
         </div>
 
-        <div v-if="activeTab === 'recommendations'" class="space-y-6">
-          <TabBrief :brief="tabBriefs.recommendations" />
-          <StatStrip :items="recommendationsStrip" />
-          <div v-if="recommendations.length > 0">
-            <ListView
-              class="mt-4 list-ink-fix"
-              :style="{ height: mfgRecsListHeight }"
-              :columns="mfgRecsColumns"
-              :rows="mfgRecRows"
-              row-key="key"
-              :options="{ selectable: false, showTooltip: true, rowHeight: 40 }"
+        <div v-if="activeTab === 'recommendations'" class="flex min-w-0 flex-col gap-6">
+          <InsightBanner :brief="tabBriefs.recommendations ?? verdict" />
+          <TabActions :actions="tabBriefs.recommendations?.actions" />
+          <div v-if="recommendations.length > 0" class="overflow-x-auto">
+            <List
+              class="list-row-px-3 min-w-[48rem] rounded-lg border border-outline-gray-1 bg-card text-sm"
+              :columns="mfgRecsTracks"
             >
-              <template #cell="{ column, row, item }">
-                <Badge
-                  v-if="column.key === 'priority' && row.priority"
-                  v-bind="severityBadge(prioritySeverity(row.priority))"
-                  size="sm"
-                />
-                <span v-else class="truncate">{{ column.getLabel ? column.getLabel({ row }) : item }}</span>
-              </template>
-            </ListView>
+              <ListHeader class="[&>*]:text-ink-gray-7">
+                <ListHeaderCell v-for="column in mfgRecsColumns" :key="column.key">{{ column.label }}</ListHeaderCell>
+              </ListHeader>
+              <ListRows :items="mfgRecRows" row-key="key">
+                <template #default="{ item: row }">
+                  <ListRow class="h-10">
+                    <ListCell v-for="column in mfgRecsColumns" :key="column.key" class="text-ink-gray-8">
+                      <StatusDot
+                        v-if="column.key === 'priority' && row.priority"
+                        :severity="prioritySeverity(row.priority)"
+                        :label="row.priority"
+                      />
+                      <span
+                        v-else
+                        class="truncate"
+                        :title="column.getLabel ? column.getLabel({ row }) : String(row[column.key as keyof typeof row] ?? '')"
+                      >{{ column.getLabel ? column.getLabel({ row }) : row[column.key as keyof typeof row] }}</span>
+                    </ListCell>
+                  </ListRow>
+                </template>
+              </ListRows>
+            </List>
           </div>
-          <div v-else class="bg-surface-white rounded-lg border border-outline-gray-1 p-12 text-center text-ink-gray-6">
-            <p class="text-sm">No recommendations available. Refresh to generate insights.</p>
-          </div>
-          <TabActions class="mt-6" :actions="tabBriefs.recommendations?.actions" />
+          <p v-else class="text-sm text-ink-gray-7">No recommendations available. Refresh to generate insights.</p>
         </div>
 
-
+        <p v-if="activeTab !== 'overview'" class="tnum text-xs text-ink-gray-7">
+          Source: {{ SOURCES.join('; ') }}. {{ FOOTNOTE }}<template v-if="retrieved"> Retrieved {{ retrieved }}.</template>
+        </p>
       </div>
     </IntelligenceDashboardShell>
 

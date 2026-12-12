@@ -36,7 +36,7 @@ def financial_intelligence(refresh: bool = False, date_filter: str = "12m") -> D
             lambda: FinancialIntelligence(date_filter=date_filter).train(),
             "financial_intelligence",
         ),
-        cache_key=f"insights_ml_financial_intelligence:{date_filter}",
+        cache_key=f"insights_ml_financial_intelligence:v2:{date_filter}",
     )
 
 

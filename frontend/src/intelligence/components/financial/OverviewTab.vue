@@ -1,30 +1,54 @@
+<!--
+  The Finance overview, on the shared overview template: the server's verdict,
+  five KPIs that each carry a comparison, the monthly net profit chart, at most
+  three exceptions, then the aging and expense panels. One home per figure: the
+  verdict names the state in words, the strip holds the numbers, and the
+  exception list only carries what neither says.
+
+  Keep this comment outside <template>: a comment before the root element makes
+  the component multi-root, which silently drops inherited class and attrs.
+-->
 <template>
-	<div class="space-y-6">
-		<!-- ── Hero row: 2/3 waterfall + 1/3 attention rail ───────────────────── -->
-		<div class="grid grid-cols-1 lg:grid-cols-[2fr_1fr] gap-6">
+	<div class="flex min-w-0 flex-col gap-6" :class="{ 'opacity-60': refreshing }" :aria-busy="refreshing">
+		<p v-if="error" role="alert" class="text-sm text-ink-gray-7">{{ error }}</p>
 
-			<!-- LEFT: Monthly net-profit waterfall + P&L KPI tiles -->
-			<div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6 space-y-4">
-				<div>
-					<SectionHeader
-						:title="windowLabel ? `Monthly Net Profit · ${windowLabel}` : 'Monthly Net Profit'"
-						:hint="heroHint"
-						:level="2"
+		<OverviewTemplate
+			:brief="brief"
+			:as-of="asOf"
+			:kpis="kpis"
+			:currency="currency"
+			:chart-title="chartTitle"
+			:chart-hint="heroHint"
+			:exceptions="attentionItems"
+			exceptions-title="Needs attention"
+			:sources="['ERPNext General Ledger', 'Sales Invoice', 'Purchase Invoice']"
+			footnote="Change is against the preceding period of equal length (receivables, payables and liquid cash: against 30 days earlier). Aging counts days past due date."
+			:retrieved="retrievedLabel"
+		>
+			<template #chart>
+				<div v-if="trend.length" class="grid min-w-0 grid-cols-1 gap-6" :class="{ 'xl:grid-cols-2': hasPy }">
+					<IntelligenceChart
+						class="h-80 min-w-0"
+						:hide-legend="!hasPy"
+						label="Monthly net profit"
+						:config="profitChartConfig"
+						:value-format="(v) => fmtMoney(v, currency, { compact: true })"
 					/>
+					<div v-if="hasPy" class="flex min-w-0 flex-col gap-2">
+						<p class="subhead">Net profit against the same month a year earlier, {{ currency }}</p>
+						<IntelligenceChart
+							class="h-72 min-w-0"
+							hide-legend
+							label="Net profit change against the same month a year earlier"
+							:config="profitVarianceConfig"
+							:value-format="(v) => fmtMoney(v, currency, { compact: true })"
+						/>
+					</div>
 				</div>
-
-				<!-- Dual-series bar chart: Profit (green series) + Loss (red series) -->
-				<IntelligenceChart
-					v-if="trend.length"
-					class="h-80"
-					:config="profitChartConfig"
-					:value-format="(v) => formatMoney(v, props.currency)"
-				/>
-				<div v-else class="h-56 flex items-center justify-center text-ink-gray-6 text-sm">
+				<p v-else class="flex h-56 items-center justify-center text-sm text-ink-gray-7">
 					No postings in the selected date window
-				</div>
+				</p>
 
-				<!-- Accessible table for screen readers -->
 				<table v-if="trend.length" class="sr-only">
 					<caption>Monthly net profit</caption>
 					<thead>
@@ -33,318 +57,108 @@
 					<tbody>
 						<tr v-for="m in trend" :key="m.period">
 							<th scope="row">{{ formatPeriod(m.period) }}</th>
-							<td>{{ formatMoney(m.revenue, props.currency) }}</td>
-							<td>{{ formatMoney(m.profit, props.currency) }}</td>
+							<td>{{ fmtMoney(m.revenue, currency) }}</td>
+							<td>{{ fmtMoney(m.profit, currency) }}</td>
 						</tr>
 					</tbody>
 				</table>
+			</template>
 
-				<!-- P&L KPI tile strip (4 tiles, variant="tile"), over the selected date window -->
-				<div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 wide:grid-cols-4 gap-3 pt-2 border-t border-outline-gray-1">
-					<KpiCard
-						variant="tile"
-						label="Revenue"
-						:amount="period?.revenue"
-						:currency="props.currency"
-						:delta="revenueGrowth ?? undefined"
-						:delta-higher-is-better="true"
-						:sublabel="revenueGrowthLabel"
-					/>
-					<KpiCard
-						variant="tile"
-						label="Gross Profit"
-						:amount="period?.gross_profit ?? undefined"
-						:currency="props.currency"
-						:sublabel="grossMarginLabel"
-					/>
-					<KpiCard
-						variant="tile"
-						label="Net Profit"
-						:amount="period?.profit"
-						:currency="props.currency"
-						:sublabel="netMarginLabel"
-					/>
-					<KpiCard
-						variant="tile"
-						label="EBITDA"
-						:amount="period?.ebitda ?? undefined"
-						:currency="props.currency"
-						:sublabel="ebitdaMarginLabel"
-					/>
-				</div>
-			</div>
-
-			<!-- RIGHT: Attention rail (key positions + needs attention) -->
-			<div class="space-y-4">
-
-				<!-- KEY POSITIONS -->
-				<div class="bg-surface-white rounded-lg border border-outline-gray-1 p-5 space-y-3">
-					<SectionHeader variant="caption" title="Key Positions" :level="3" />
-
-					<!-- Cash -->
-					<div class="flex items-start justify-between gap-2 py-2 border-b border-outline-gray-1">
-						<div class="min-w-0">
-							<p class="text-xs text-ink-gray-6 uppercase tracking-wide">Cash Position</p>
-							<p class="text-sm font-semibold" :class="totalCashClass">
-								{{ totalCash != null ? formatMoney(totalCash, props.currency, { compact: true }) : NO_VALUE }}
-							</p>
-							<p v-if="cashSublabel" class="text-xs text-ink-gray-6 mt-0.5">{{ cashSublabel }}</p>
+			<template #panels>
+				<section class="min-w-0 space-y-5 rounded-lg border border-outline-gray-1 bg-card p-5">
+					<SectionHeader variant="caption" title="Receivables and payables outstanding by age" hint="Share of amount owed, %" :level="2" />
+					<div v-for="block in agingBlocks" :key="block.title" class="space-y-2">
+						<div class="flex items-baseline justify-between gap-3">
+							<h3 class="text-sm font-medium text-ink-gray-9">{{ block.title }}</h3>
+							<button
+								type="button"
+								class="text-sm font-medium text-accent-strong underline underline-offset-2"
+								@click="drillDown.open(finEndpoint, block.drillTitle, { metric: block.metric })"
+							>View invoices<span class="sr-only"> for {{ block.title.toLowerCase() }}</span></button>
 						</div>
-						<button
-							class="text-xs text-ink-gray-6 hover:text-ink-blue-3 shrink-0 py-1.5 -mt-0.5 -mb-1.5"
-							type="button"
-							@click="drillDown.open(finEndpoint, 'Cash Accounts', { metric: 'cash_accounts' })"
-						>View →</button>
-					</div>
-
-					<!-- Outstanding AR -->
-					<div class="flex items-start justify-between gap-2 py-2 border-b border-outline-gray-1">
-						<div class="min-w-0">
-							<p class="text-xs text-ink-gray-6 uppercase tracking-wide">Outstanding AR</p>
-							<p class="text-sm font-semibold text-ink-gray-9">
-								{{ receivables.total_outstanding != null ? formatMoney(receivables.total_outstanding, props.currency, { compact: true }) : NO_VALUE }}
-							</p>
-							<p class="text-xs text-ink-gray-6 mt-0.5">
-								<template v-if="receivables.invoice_count">{{ receivables.invoice_count }} invoices</template>
-								<template v-if="receivables.current_dso != null"> · DSO {{ Math.round(receivables.current_dso) }} days</template>
-							</p>
-						</div>
-						<button
-							class="text-xs text-ink-gray-6 hover:text-ink-blue-3 shrink-0 py-1.5 -mt-0.5 -mb-1.5"
-							type="button"
-							@click="drillDown.open(finEndpoint, 'Outstanding AR', { metric: 'outstanding_ar' })"
-						>View →</button>
-					</div>
-
-					<!-- 90+ Overdue AR -->
-					<div
-						v-if="overdueAR90Bucket"
-						class="flex items-start justify-between gap-2 py-2 border-b border-outline-gray-1"
-					>
-						<div class="min-w-0">
-							<p class="text-xs text-ink-gray-6 uppercase tracking-wide">90+ Days Overdue</p>
-							<p class="text-sm font-semibold text-ink-red-4">
-								{{ formatMoney(overdueAR90Bucket.amount, props.currency, { compact: true }) }}
-							</p>
-							<p v-if="overdueAR90Bucket.count" class="text-xs text-ink-gray-6 mt-0.5">
-								{{ overdueAR90Bucket.count }} invoices
-							</p>
-						</div>
-						<button
-							class="text-xs text-ink-gray-6 hover:text-ink-blue-3 shrink-0 py-1.5 -mt-0.5 -mb-1.5"
-							type="button"
-							@click="drillDown.open(finEndpoint, '90+ Days Overdue AR', { metric: 'overdue_ar_90' })"
-						>View →</button>
-					</div>
-
-					<!-- Outstanding AP -->
-					<div class="flex items-start justify-between gap-2 py-2">
-						<div class="min-w-0">
-							<p class="text-xs text-ink-gray-6 uppercase tracking-wide">Outstanding AP</p>
-							<p class="text-sm font-semibold text-ink-gray-9">
-								{{ payables.total_outstanding != null ? formatMoney(payables.total_outstanding, props.currency, { compact: true }) : NO_VALUE }}
-							</p>
-							<p class="text-xs text-ink-gray-6 mt-0.5">
-								<template v-if="payables.invoice_count">{{ payables.invoice_count }} invoices</template>
-								<template v-if="payables.current_dpo != null"> · DPO {{ Math.round(payables.current_dpo) }} days</template>
-							</p>
-						</div>
-						<button
-							class="text-xs text-ink-gray-6 hover:text-ink-blue-3 shrink-0 py-1.5 -mt-0.5 -mb-1.5"
-							type="button"
-							@click="drillDown.open(finEndpoint, 'Outstanding AP', { metric: 'outstanding_ap' })"
-						>View →</button>
-					</div>
-				</div>
-
-				<!-- NEEDS ATTENTION -->
-				<div
-					v-if="attentionItems.length"
-					class="bg-surface-white rounded-lg border border-outline-gray-1 p-5 space-y-4"
-				>
-					<SectionHeader variant="caption" title="Needs Attention" :level="3" />
-					<div
-						v-for="item in attentionItems"
-						:key="item.title"
-						class="space-y-1"
-					>
-						<div class="flex items-center justify-between gap-2">
-							<p class="text-sm font-semibold text-ink-gray-9 leading-snug">{{ item.title }}</p>
-							<Badge v-bind="severityBadge(item.severity)" :label="item.badge" size="sm" class="shrink-0" />
-						</div>
-						<p class="text-xs text-ink-gray-6 leading-relaxed">{{ item.description }}</p>
-						<p v-if="item.action" class="text-xs text-ink-blue-3">→ {{ item.action }}</p>
-					</div>
-				</div>
-			</div>
-		</div>
-
-		<!-- ── Evidence row: AR/AP aging + Expenses + Health ──────────────────── -->
-		<div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-
-			<!-- AR & AP aging -->
-			<div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6 space-y-5">
-				<SectionHeader variant="caption" title="Receivables & Payables Aging" :level="3" />
-
-				<!-- AR aging -->
-				<div class="space-y-2">
-					<div class="flex items-center justify-between">
-						<span class="text-sm font-medium text-ink-gray-9">
-							AR {{ receivables.total_outstanding != null ? formatMoney(receivables.total_outstanding, props.currency, { compact: true }) : NO_VALUE }}
-							<span v-if="receivables.invoice_count" class="text-ink-gray-6 font-normal">
-								· {{ receivables.invoice_count }} inv
-							</span>
-						</span>
-						<button
-							class="text-xs text-ink-gray-6 hover:text-ink-blue-3 py-1.5 -my-1.5"
-							type="button"
-							@click="drillDown.open(finEndpoint, 'Outstanding AR', { metric: 'outstanding_ar' })"
-						>↗ Receivables</button>
-					</div>
-					<!-- Horizontal aging bar -->
-					<div
-						class="flex rounded-full overflow-hidden h-3 w-full"
-						role="img"
-						:aria-label="arAgingLabel"
-					>
-						<div
-							v-for="seg in arSegments"
-							:key="seg.bucket"
-							:class="seg.colorClass"
-							:style="{ width: seg.pct + '%' }"
-						></div>
-					</div>
-					<div class="flex flex-wrap gap-x-3 gap-y-1 mt-1">
-						<span
-							v-for="seg in arSegments"
-							:key="seg.bucket"
-							class="flex items-center gap-1 text-xs text-ink-gray-6"
-						>
-							<span class="inline-block w-2 h-2 rounded-full" :class="seg.colorClass" aria-hidden="true"></span>
-							{{ seg.bucket }} {{ seg.pct }}%
-						</span>
-					</div>
-				</div>
-
-				<!-- AP aging -->
-				<div class="space-y-2">
-					<div class="flex items-center justify-between">
-						<span class="text-sm font-medium text-ink-gray-9">
-							AP {{ payables.total_outstanding != null ? formatMoney(payables.total_outstanding, props.currency, { compact: true }) : NO_VALUE }}
-							<span v-if="payables.invoice_count" class="text-ink-gray-6 font-normal">
-								· {{ payables.invoice_count }} inv
-							</span>
-						</span>
-						<button
-							class="text-xs text-ink-gray-6 hover:text-ink-blue-3 py-1.5 -my-1.5"
-							type="button"
-							@click="drillDown.open(finEndpoint, 'Outstanding AP', { metric: 'outstanding_ap' })"
-						>↗ Payables</button>
-					</div>
-					<div
-						class="flex rounded-full overflow-hidden h-3 w-full"
-						role="img"
-						:aria-label="apAgingLabel"
-					>
-						<div
-							v-for="seg in apSegments"
-							:key="seg.bucket"
-							:class="seg.colorClass"
-							:style="{ width: seg.pct + '%' }"
-						></div>
-					</div>
-					<div class="flex flex-wrap gap-x-3 gap-y-1 mt-1">
-						<span
-							v-for="seg in apSegments"
-							:key="seg.bucket"
-							class="flex items-center gap-1 text-xs text-ink-gray-6"
-						>
-							<span class="inline-block w-2 h-2 rounded-full" :class="seg.colorClass" aria-hidden="true"></span>
-							{{ seg.bucket }} {{ seg.pct }}%
-						</span>
-					</div>
-				</div>
-			</div>
-
-			<!-- Expense breakdown + Financial health -->
-			<div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6 space-y-5">
-
-				<!-- Expense breakdown (ranked bar list) -->
-				<div>
-					<SectionHeader
-						variant="caption"
-						:title="`Expense Breakdown · ${period?.expenses != null ? formatMoney(period.expenses, props.currency, { compact: true }) : NO_VALUE}`"
-						:level="3"
-					/>
-					<div v-if="expenseSplit.length" class="mt-3 grid grid-cols-2 gap-3">
-						<div v-for="s in expenseSplit" :key="s.label" class="rounded-lg bg-surface-gray-1 p-3">
-							<p class="text-xs text-ink-gray-6">{{ s.label }}</p>
-							<p class="text-sm font-semibold text-ink-gray-9">{{ formatMoney(s.amount, props.currency) }}</p>
-							<p class="text-xs text-ink-gray-6">{{ s.pct }}% of expenses</p>
-						</div>
-					</div>
-					<div class="mt-3 space-y-2">
-						<div
-							v-for="row in topExpenses"
-							:key="row.category"
-							class="flex items-center gap-3"
-						>
-							<span class="text-xs text-ink-gray-6 w-28 truncate shrink-0" :title="row.category.replace(/ - JKM$/, '')">
-								{{ row.category.replace(/ - JKM$/, '') }}
-							</span>
+						<div class="flex h-3 w-full overflow-hidden rounded-full bg-surface-gray-2" role="img" :aria-label="block.label">
 							<div
-								class="flex-1 bg-surface-gray-2 rounded-full h-2 overflow-hidden"
-								aria-hidden="true"
-							>
-								<div
-									class="bg-surface-red-2 h-full rounded-full"
-									:style="{ width: row.pct + '%' }"
-								></div>
-							</div>
-							<span class="text-xs font-medium text-ink-gray-9 shrink-0 w-14 text-right">
-								{{ formatMoney(row.amount, props.currency, { compact: true }) }}
-							</span>
-							<span class="text-xs text-ink-gray-6 shrink-0 w-8 text-right">{{ row.pct }}%</span>
+								v-for="seg in block.segments"
+								:key="seg.bucket"
+								:class="seg.colorClass"
+								:style="{ width: seg.pct + '%' }"
+							></div>
 						</div>
+						<ul class="flex flex-wrap gap-x-4 gap-y-1">
+							<li v-for="seg in block.segments" :key="seg.bucket" class="tnum flex items-center gap-1.5 text-sm text-ink-gray-7">
+								<span class="inline-block size-2 shrink-0 rounded-full" :class="seg.colorClass" aria-hidden="true"></span>
+								{{ seg.bucket }} {{ seg.pct }}%
+							</li>
+						</ul>
 					</div>
-				</div>
 
-				<!-- Financial health scores -->
-				<div v-if="healthScoreItems.length">
-					<SectionHeader variant="caption" title="Financial Health" :level="3" />
-					<div class="mt-3 grid grid-cols-3 gap-3">
-						<div
-							v-for="score in healthScoreItems"
-							:key="score.label"
-							class="rounded-lg p-3 text-center"
-							:class="score.bgClass"
-						>
-							<p class="text-xl font-bold text-ink-gray-9">{{ score.value }}</p>
-							<p class="text-xs text-ink-gray-7 mt-0.5">{{ score.label }}</p>
-							<p class="text-xs font-medium mt-0.5" :class="score.textClass">{{ score.status }}</p>
+					<div v-if="healthScoreItems.length" class="space-y-3 border-t border-outline-gray-1 pt-5">
+						<SectionHeader variant="caption" title="Financial health" hint="Score out of 100" :level="2" />
+						<div class="grid grid-cols-3 gap-3">
+							<div v-for="score in healthScoreItems" :key="score.label">
+								<p class="tnum text-xl font-semibold text-ink-gray-9">{{ fmtInt(score.value) }}</p>
+								<p class="text-sm text-ink-gray-7">{{ score.label }}</p>
+								<StatusDot class="mt-1 text-sm" :severity="score.severity" :label="score.status" />
+							</div>
 						</div>
 					</div>
-				</div>
-			</div>
-		</div>
+				</section>
+
+				<section class="min-w-0 space-y-6 rounded-lg border border-outline-gray-1 bg-card p-5">
+					<div class="space-y-3">
+						<SectionHeader
+							variant="caption"
+							title="Expenses by category"
+							:hint="period?.expenses != null ? `${currency}; total ${fmtMoney(period.expenses, currency, { compact: true })}` : currency"
+							:level="2"
+						/>
+						<div v-if="expenseSplit.length" class="grid grid-cols-2 gap-3">
+							<div v-for="s in expenseSplit" :key="s.label">
+								<p class="text-sm text-ink-gray-7">{{ s.label }}</p>
+								<p class="tnum text-sm font-semibold text-ink-gray-9">{{ fmtMoney(s.amount, currency, { compact: true }) }}</p>
+								<p class="tnum text-sm text-ink-gray-7">{{ fmtPct(s.pct) }} of expenses</p>
+							</div>
+						</div>
+						<ul v-if="topExpenses.length" class="space-y-2">
+							<li
+								v-for="row in topExpenses"
+								:key="row.category"
+								class="grid grid-cols-[minmax(5rem,9rem)_minmax(0,1fr)_4.5rem_3.5rem] items-center gap-3"
+							>
+								<span class="break-words text-sm text-ink-gray-7">{{ categoryName(row.category) }}</span>
+								<div class="h-2 overflow-hidden rounded-full bg-surface-gray-2" aria-hidden="true">
+									<div class="h-full rounded-full bg-accent" :style="{ width: row.pct + '%' }"></div>
+								</div>
+								<span class="tnum text-right text-sm font-medium text-ink-gray-9">{{ fmtMoney(row.amount, currency, { compact: true }) }}</span>
+								<span class="tnum text-right text-sm text-ink-gray-7">{{ fmtPct(row.pct) }}</span>
+							</li>
+						</ul>
+						<p v-else class="text-sm text-ink-gray-7">No expenses posted in the selected date window</p>
+					</div>
+				</section>
+			</template>
+		</OverviewTemplate>
 	</div>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Badge } from 'frappe-ui'
+import type { AttentionItem } from '../AttentionList.vue'
 import IntelligenceChart from '../IntelligenceChart.vue'
-import KpiCard from '../KpiCard.vue'
+import OverviewTemplate from '../OverviewTemplate.vue'
 import SectionHeader from '../SectionHeader.vue'
-import { signedPalette } from '../../utils/chartTheme'
-import { formatMoney, formatPeriodRange, NO_VALUE } from '../../utils/format'
-import { severityBadge } from '../../utils/status'
-import { formatPeriod } from './format'
+import type { StatItem } from '../StatStrip.vue'
+import StatusDot from '../StatusDot.vue'
+import type { Brief } from '../TabBrief.vue'
+import { themeColor } from '../../utils/chartTheme'
+import { fmtDays, fmtInt, fmtMoney, fmtPct, formatCount, formatDate, formatPeriodRange } from '../../utils/format'
+import { HEALTH_SCORE_THRESHOLDS, scoreSeverity } from '../../utils/status'
+import { formatPeriod, hasPriorYear, withPriorYear } from './format'
 import type { OverviewData, CashFlowData, ReceivablesData, PayablesData, AgingBucket } from './types'
 import type { ExecutiveSummaryData } from '../strategic-finance/types'
 import type { DrillDownState } from '../../composables/useDrillDown'
 
-// ── Aging bar colour per bucket (whole literal strings for Tailwind scanner) ──
+// Whole literal strings for the Tailwind scanner. Age runs green to red, as in Coale Insights.
 function agingColor(bucket: string): string {
 	switch (bucket) {
 		case 'Current':    return 'bg-surface-green-2'
@@ -365,14 +179,6 @@ function toAgingSegments(buckets: AgingBucket[]): Array<{ bucket: string; pct: n
 	}))
 }
 
-interface AttentionItem {
-	title: string
-	badge: string
-	severity: string
-	description: string
-	action?: string
-}
-
 const props = defineProps<{
 	data: OverviewData
 	currency: string
@@ -381,11 +187,97 @@ const props = defineProps<{
 	payables: PayablesData
 	executiveSummary?: ExecutiveSummaryData | null
 	overdueAR90Bucket?: { amount: number; count: number } | null
+	brief?: Brief | null
+	asOf?: string
 	finEndpoint: string
 	drillDown: DrillDownState
 	refreshing?: boolean
 	error?: string
 }>()
+
+const plural = (n: number | null | undefined, noun: string) => `${fmtInt(n)} ${n === 1 ? noun : `${noun}s`}`
+const categoryName = (c: string) => c.replace(/ - JKM$/, '')
+const money = (v: number) => fmtMoney(v, props.currency, { compact: true })
+
+/** Signed percentage change against a real prior figure; none when the prior is missing or zero. */
+function pctChange(now: number | null | undefined, prior: number | null | undefined): number | undefined {
+	if (now == null || prior == null || prior === 0) return undefined
+	return ((now - prior) / Math.abs(prior)) * 100
+}
+
+/** "12 invoices, DSO 39 days"; each part only when it exists. */
+function countAndDays(count: number | null | undefined, term: string, days: number | null | undefined): string | undefined {
+	const parts = [count ? plural(count, 'invoice') : '', days != null ? `${term} ${fmtDays(days, 1)}` : '']
+	return parts.filter(Boolean).join(', ') || undefined
+}
+
+const period = computed(() => props.data.period)
+const periodLabel = computed(() => formatPeriodRange(period.value))
+
+// ── KPI strip: every figure carries a real comparison, or the template drops it ──
+const kpis = computed<StatItem[]>(() => {
+	const p = period.value
+	const prior = p?.prior
+	const cf = props.cashFlow
+	const rec = props.receivables
+	const pay = props.payables
+	return [
+		{
+			label: 'Net profit',
+			amount: p?.profit,
+			tone: (p?.profit ?? 0) < 0 ? 'neg' : undefined,
+			delta: pctChange(p?.profit, prior?.profit),
+			deltaLabel: 'vs prior period',
+			sublabel: p?.net_margin != null ? `${fmtPct(p.net_margin)} net margin` : undefined,
+		},
+		{
+			label: 'Revenue',
+			amount: p?.revenue,
+			delta: pctChange(p?.revenue, prior?.revenue),
+			deltaLabel: 'vs prior period',
+		},
+		{
+			label: 'Liquid cash',
+			amount: cf.liquid_cash,
+			tone: toneOf(cf.runway_severity),
+			delta: pctChange(cf.liquid_cash, cf.prior?.liquid_cash),
+			deltaLabel: cf.prior ? `vs ${cf.prior.days} days ago` : undefined,
+			sublabel: cashSublabel.value,
+		},
+		{
+			label: 'Receivables',
+			amount: rec.total_outstanding,
+			delta: pctChange(rec.total_outstanding, rec.prior?.total),
+			deltaLabel: rec.prior ? `vs ${rec.prior.days} days ago` : undefined,
+			higherIsBetter: false,
+			sublabel: countAndDays(rec.invoice_count, 'DSO', rec.current_dso),
+		},
+		{
+			label: 'Payables',
+			amount: pay.total_outstanding,
+			delta: pctChange(pay.total_outstanding, pay.prior?.total),
+			deltaLabel: pay.prior ? `vs ${pay.prior.days} days ago` : undefined,
+			higherIsBetter: false,
+			sublabel: countAndDays(pay.invoice_count, 'DPO', pay.current_dpo),
+		},
+	]
+})
+
+const toneOf = (s: string | undefined): StatItem['tone'] =>
+	s === 'critical' || s === 'high' ? 'neg' : s === 'medium' ? 'warn' : undefined
+
+// Overdrawn cash has no meaningful runway, so say what the cash figure leaves out instead.
+// The server sends `null` runway when cash is positive and nothing is consumed, and 999 as a "no net burn" flag.
+const cashSublabel = computed((): string | undefined => {
+	const cf = props.cashFlow
+	if (cf.liquid_cash != null && cf.liquid_cash <= 0) {
+		return cf.fd_balance && cf.fd_balance > 0 ? `${money(cf.fd_balance)} more in fixed deposits` : undefined
+	}
+	const m = cf.runway_months
+	if (m === undefined) return undefined
+	if (m === null || m >= 999) return 'Not burning cash'
+	return `Runway ${formatCount(m, { decimals: 1 })} months`
+})
 
 // ── Trend (future-dated posts excluded) ─────────────────────────────────────
 const now = new Date()
@@ -396,102 +288,75 @@ const windowLabel = computed(() => {
 	if (!trend.value.length) return ''
 	const first = trend.value[0].period
 	const last  = trend.value[trend.value.length - 1].period
-	return first === last ? formatPeriod(first) : `${formatPeriod(first)} – ${formatPeriod(last)}`
+	return first === last ? formatPeriod(first) : `${formatPeriod(first)}..${formatPeriod(last)}`
 })
+const chartTitle = 'Net profit by month'
+const retrievedLabel = computed(() => (props.asOf ? formatDate(props.asOf) : undefined))
 
-// A window longer than a year repeats month names, so keep the year there ("Mar 25").
 const lossMonths = computed(() =>
-	trend.value
-		.filter(m => (m.profit ?? 0) < 0)
-		.map(m => (trend.value.length > 12 ? formatPeriod(m.period) : formatPeriod(m.period).split(' ')[0])),
+	trend.value.filter(m => (m.profit ?? 0) < 0).map(m => formatPeriod(m.period)),
 )
 
-const heroHint = computed((): string => {
-	const parts: string[] = []
-	const p = period.value
-	if (p?.revenue != null && p.profit != null)
-		parts.push(`${periodLabel.value}: ${formatMoney(p.profit, props.currency, { compact: true })} profit on ${formatMoney(p.revenue, props.currency, { compact: true })} revenue`)
-	if (p?.net_margin != null)
-		parts.push(`${p.net_margin.toFixed(1)}% margin`)
-	if (lossMonths.value.length)
-		parts.push(`${lossMonths.value.length} loss month${lossMonths.value.length > 1 ? 's' : ''} in the chart: ${lossMonths.value.join(', ')}`)
-	return parts.join(' · ')
-})
+// The chart labels its own peak, low and latest; the hint names unit, window and the months below zero.
+const heroHint = computed(() =>
+	[
+		props.currency,
+		windowLabel.value || periodLabel.value,
+		lossMonths.value.length
+			? `${lossMonths.value.length} ${lossMonths.value.length > 1 ? 'months' : 'month'} below zero: ${lossMonths.value.join(', ')}`
+			: '',
+		hasPy.value ? 'PY is the same month a year earlier' : '',
+	].filter(Boolean).join('; '),
+)
 
-// ── Chart: signed bar chart – positive bars green, negative bars red ─────────
-// Two series per month (only one non-null per row); stacked so they share the axis.
+// ── Chart: actual (AC) net profit on a zero baseline, the same month a year earlier (PY) beside it;
+// profit months are green and loss months red, as in Coale Insights. ΔPY is AC less PY in its own panel.
+const profitRows = computed(() =>
+	withPriorYear(trend.value, props.data.monthly_trend_prior_year, m => m.profit ?? 0, m => m.profit),
+)
+const hasPy = computed(() => hasPriorYear(profitRows.value))
 const profitChartConfig = computed(() => ({
 	title: '',
-	data: trend.value.map(m => ({
-		period: formatPeriod(m.period),
-		Profit: (m.profit ?? 0) > 0 ? (m.profit as number) : null,
-		Loss:   (m.profit ?? 0) <= 0 ? (m.profit as number) : null,
-	})),
+	data: profitRows.value.map(r => ({ period: r.period, 'Net profit': r.AC, 'Net profit PY': r.PY })),
 	xAxis: { key: 'period', type: 'category' as const },
 	yAxis: { title: '' as const },
-	colors: signedPalette(),
 	series: [
-		{ name: 'Profit', type: 'bar' as const, showDataLabels: true },
-		{ name: 'Loss',   type: 'bar' as const, showDataLabels: true },
+		...(hasPy.value ? [{ name: 'Net profit PY', type: 'bar' as const, scenario: 'PY' as const }] : []),
+		{
+			name: 'Net profit',
+			type: 'bar' as const,
+			color: themeColor('--app-pos-fill'), // the key swatch; the bars colour per sign below
+			echartOptions: {
+				itemStyle: { color: (p: { value: number }) => themeColor(p.value < 0 ? '--app-neg-fill' : '--app-pos-fill') },
+			},
+			annotate: ['peak', 'low', 'latest'] as ('peak' | 'low' | 'latest')[],
+		},
 	],
-	stacked: true,
+}))
+const profitVarianceConfig = computed(() => ({
+	title: '',
+	data: profitRows.value.map(r => ({ period: r.period, 'ΔPY': r['ΔPY'] })),
+	xAxis: { key: 'period', type: 'category' as const },
+	yAxis: { title: '' as const },
+	// More profit than a year earlier is the good direction.
+	series: [{ name: 'ΔPY', type: 'bar' as const, variance: 'up-good' as const }],
 }))
 
-// ── KPI tile sublabels ───────────────────────────────────────────────────────
-const period = computed(() => props.data.period)
-const periodLabel = computed(() => formatPeriodRange(period.value))
-const grossMargin  = computed(() => period.value?.gross_margin ?? null)
-// The growth figure compares the fiscal year to date with the same span last year,
-// so it describes the revenue tile only while the window is that fiscal year.
-const revenueGrowth = computed(() =>
-	period.value?.fiscal_ytd
-		? (props.executiveSummary?.revenue_growth ?? props.executiveSummary?.revenue_growth_yoy ?? null)
-		: null,
-)
-
-const revenueGrowthLabel = computed((): string | undefined => {
-	const g = revenueGrowth.value
-	if (g == null) return undefined
-	return `${g > 0 ? '+' : ''}${g.toFixed(1)}% YoY`
-})
-const grossMarginLabel = computed((): string | undefined =>
-	grossMargin.value != null ? `${grossMargin.value.toFixed(1)}% gross margin` : undefined,
-)
-const netMarginLabel = computed((): string | undefined =>
-	period.value?.net_margin != null ? `${period.value.net_margin.toFixed(1)}% net margin` : undefined,
-)
-const ebitdaMarginLabel = computed((): string | undefined => {
-	const m = period.value?.ebitda_margin
-	if (m == null) return undefined
-	const a = period.value?.ebitda_addbacks
-	return `${m.toFixed(1)}% margin${a && !a.interest && !a.depreciation ? ', no interest or depreciation' : ''}`
-})
-
-// ── Cash position display ────────────────────────────────────────────────────
-const totalCash = computed(() => props.cashFlow.total_cash ?? props.cashFlow.liquid_cash ?? null)
-const totalCashClass = computed(() =>
-	(props.cashFlow.liquid_cash ?? 0) < 0 ? 'text-ink-red-4' : 'text-ink-gray-9',
-)
-const cashSublabel = computed((): string | undefined => {
-	const fd  = props.cashFlow.fd_balance
-	const liq = props.cashFlow.liquid_cash
-	if (fd != null && fd > 0 && liq != null) {
-		return `incl. ${formatMoney(fd, props.currency, { compact: true })} FDs; liquid ${formatMoney(liq, props.currency, { compact: true })}`
-	}
-	const runway = props.cashFlow.runway_months
-	if (runway == null) return undefined
-	return runway === 0 ? 'Overdrawn' : `${runway.toFixed(1)} months runway`
-})
-
-// ── Aging segments ───────────────────────────────────────────────────────────
-const arSegments = computed(() => toAgingSegments(props.receivables.aging_buckets ?? []))
-const apSegments = computed(() => toAgingSegments(props.payables.aging_buckets ?? []))
-
-const arAgingLabel = computed(() =>
-	arSegments.value.map(s => `${s.bucket} ${s.pct}%`).join(', ') || 'No AR aging data',
-)
-const apAgingLabel = computed(() =>
-	apSegments.value.map(s => `${s.bucket} ${s.pct}%`).join(', ') || 'No AP aging data',
+// ── Aging ────────────────────────────────────────────────────────────────────
+const agingBlocks = computed(() =>
+	([
+		{ title: 'Receivables', buckets: props.receivables.aging_buckets, metric: 'outstanding_ar', drillTitle: 'Outstanding receivables' },
+		{ title: 'Payables', buckets: props.payables.aging_buckets, metric: 'outstanding_ap', drillTitle: 'Outstanding payables' },
+	]).map(({ title, buckets, metric, drillTitle }) => {
+		const segments = toAgingSegments(buckets ?? [])
+		return {
+			title,
+			metric,
+			drillTitle,
+			segments,
+			label: `${title} aging: ${segments.map(s => `${s.bucket} ${s.pct}%`).join(', ') || 'no data'}`,
+		}
+	}),
 )
 
 // ── Expense breakdown ────────────────────────────────────────────────────────
@@ -509,106 +374,56 @@ const expenseSplit = computed(() => {
 	].map(r => ({ ...r, pct: Math.round((r.amount / total) * 1000) / 10 }))
 })
 
-// ── Financial health ─────────────────────────────────────────────────────────
+// ── Financial health: neutral tiles, the rating is a dot and the server's word ──
 const healthScoreItems = computed(() => {
 	const hs = props.executiveSummary?.health_scores
 	if (!hs) return []
-	function cls(score: number): { bgClass: string; textClass: string } {
-		if (score >= 60) return { bgClass: 'bg-surface-green-2', textClass: 'text-ink-green-3' }
-		if (score >= 40) return { bgClass: 'bg-surface-amber-2', textClass: 'text-warn' }
-		return { bgClass: 'bg-surface-red-2', textClass: 'text-ink-red-4' }
-	}
 	return [
-		{ label: 'Liquidity',     value: hs.liquidity,     status: hs.liquidity_status,     ...cls(hs.liquidity) },
-		{ label: 'Profitability', value: hs.profitability, status: hs.profitability_status, ...cls(hs.profitability) },
-		{ label: 'Efficiency',    value: hs.efficiency,    status: hs.efficiency_status,    ...cls(hs.efficiency) },
-	]
+		{ label: 'Liquidity',     value: hs.liquidity,     status: hs.liquidity_status },
+		{ label: 'Profitability', value: hs.profitability, status: hs.profitability_status },
+		{ label: 'Efficiency',    value: hs.efficiency,    status: hs.efficiency_status },
+	].map(s => ({ ...s, severity: scoreSeverity(s.value, HEALTH_SCORE_THRESHOLDS) }))
 })
 
-// ── Attention rail — computed from live payload fields ───────────────────────
+// ── Needs attention: only what the verdict and the strip do not already say.
+// Cash and runway (verdict, cash tile) and the revenue and profit trend (tile deltas) are left out.
 const attentionItems = computed((): AttentionItem[] => {
-	const items: Array<AttentionItem & { _order: number }> = []
-	const cf  = props.cashFlow
-	const es  = props.executiveSummary
-	const rec = props.receivables
+	const items: AttentionItem[] = []
+	const open = (title: string, metric: string) => () => props.drillDown.open(props.finEndpoint, title, { metric })
 
-	// 1. Cash runway — overdrawn or very short liquid position
-	const liq  = cf.liquid_cash
-	const fd   = cf.fd_balance
-	const burn = cf.net_burn_rate
-	if (liq != null && liq <= 0) {
-		const fdPart   = (fd != null && fd > 0)
-			? ` FDs ${formatMoney(fd, props.currency, { compact: true })} buffer but not immediately liquid.`
-			: ''
-		const burnPart = burn != null && burn > 0
-			? ` Burn ${formatMoney(burn, props.currency, { compact: true })}/month.`
-			: ''
+	const over90 = props.overdueAR90Bucket
+	if (over90 && over90.amount > 0) {
 		items.push({
-			title: 'Critical Cash Runway',
-			badge: 'High', severity: 'high',
-			description: `Liquid cash ${formatMoney(liq, props.currency, { compact: true })}.${fdPart}${burnPart}`,
-			action: 'Accelerate collections; review FD drawdown',
-			_order: 0,
-		})
-	} else if (cf.runway_months != null && cf.runway_months < 3 && cf.runway_months > 0) {
-		items.push({
-			title: 'Low Cash Runway',
-			badge: 'High', severity: 'high',
-			description: `Only ${cf.runway_months.toFixed(1)} months of liquid runway.`,
-			action: 'Review cash forecast tab',
-			_order: 0,
+			severity: 'high',
+			text: `${money(over90.amount)} of receivables is over 90 days late`,
+			consequence: `${plural(over90.count, 'invoice')}. Collect or provide for them.`,
+			link: { label: 'View invoices', onClick: open('Receivables overdue 90+ days', 'overdue_ar_90') },
 		})
 	}
 
-	// 2. Revenue YoY decline
-	const growth = revenueGrowth.value
-	if (growth != null && growth < -10) {
-		const ytd   = period.value?.revenue
-		const prior = es?.prior_period_revenue
-		const parts: string[] = []
-		if (ytd != null && prior != null)
-			parts.push(`${formatMoney(ytd, props.currency, { compact: true })} vs ${formatMoney(prior, props.currency, { compact: true })} prior period.`)
-		const lastMonth = trend.value[trend.value.length - 1]
-		if (lastMonth)
-			parts.push(`${formatPeriod(lastMonth.period)} ${formatMoney(lastMonth.revenue, props.currency, { compact: true })}: lowest in 12 months.`)
-		items.push({
-			title: `Revenue ${growth > 0 ? '+' : ''}${growth.toFixed(1)}% YoY`,
-			badge: 'High', severity: 'high',
-			description: parts.join(' '),
-			action: 'Root cause analysis; recovery plan',
-			_order: 1,
-		})
-	}
-
-	// 3. AR 31-60d bucket
-	const ar3160 = rec.aging_buckets?.find(b => b.bucket === '31-60 Days')
+	const ar3160 = props.receivables.aging_buckets?.find(b => b.bucket === '31-60 Days')
 	if (ar3160 != null && ar3160.amount > 0) {
 		items.push({
-			title: `AR 31–60d ${formatMoney(ar3160.amount, props.currency, { compact: true })}`,
-			badge: 'Medium', severity: 'medium',
-			description: `${ar3160.count} invoice${ar3160.count !== 1 ? 's' : ''} in 31–60 day bucket.`,
-			action: 'Priority chase; Receivables tab',
-			_order: 2,
+			severity: 'medium',
+			text: `${money(ar3160.amount)} of receivables is 31 to 60 days old`,
+			consequence: `${plural(ar3160.count, 'invoice')}. Chase these before they age further.`,
+			link: { label: 'View invoices', onClick: open('Outstanding receivables', 'outstanding_ar') },
 		})
 	}
 
-	// 4. Thin gross margin
-	const gm = grossMargin.value
+	const gm = period.value?.gross_margin
 	const topExp = topExpenses.value[0]
 	if (gm != null && gm < 15) {
-		const expNote = topExp
-			? `${topExp.category.replace(/ - JKM$/, '')} ${topExp.pct}% of opex. `
-			: ''
-		const nm = period.value?.net_margin
 		items.push({
-			title: `Gross Margin ${gm.toFixed(1)}%`,
-			badge: 'Monitor', severity: 'none',
-			description: `${expNote}Thin buffer above EBITDA of ${nm != null ? nm.toFixed(1) : '–'}%.`,
-			action: 'Cost Structure tab',
-			_order: 3,
+			severity: 'none',
+			text: `Gross margin is ${fmtPct(gm)}`,
+			consequence: [
+				topExp ? `${categoryName(topExp.category)} is ${fmtPct(topExp.pct)} of operating expenses.` : '',
+				'See the cost structure tab.',
+			].filter(Boolean).join(' '),
 		})
 	}
 
-	return items.sort((a, b) => a._order - b._order)
+	return items
 })
 </script>

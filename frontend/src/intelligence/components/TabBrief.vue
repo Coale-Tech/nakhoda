@@ -15,7 +15,7 @@
     class="flex min-w-0 flex-col gap-2 rounded-lg border border-outline-gray-1 p-4"
     :class="severityTint(severity)"
   >
-    <p class="text-xs font-medium uppercase tracking-wide text-ink-gray-7">
+    <p class="subhead">
       {{ severityBadge(severity).label }}
     </p>
     <h2 class="max-w-3xl text-lg font-semibold leading-snug text-ink-gray-9">{{ brief.headline }}</h2>

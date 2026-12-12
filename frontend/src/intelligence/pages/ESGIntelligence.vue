@@ -1,22 +1,25 @@
 <script setup lang="ts">
 defineOptions({ name: 'ESGIntelligence' })
-import { ref, computed, onMounted } from 'vue'
-import { Badge, Button, ListView, Tabs } from 'frappe-ui'
-import { apiCall } from '../helpers/api'
-import { Leaf, Users, Scale } from 'lucide-vue-next'
-import { createInfoToast } from '../helpers/toasts'
+import { ref, computed } from 'vue'
+import { Tabs } from 'frappe-ui'
+import { Leaf } from 'lucide-vue-next'
+import { List, ListCell, ListHeader, ListHeaderCell, ListRow, ListRows } from 'frappe-ui/list'
+import { useRoute } from 'vue-router'
+import RefreshButton from '../components/RefreshButton.vue'
 import { useIntelligenceDashboard } from '../composables/useIntelligenceDashboard'
-import {
-  severityBadge, severityFill, severityAria, scoreSeverity, ragSeverity,
-  prioritySeverity, type Severity,
-} from '../utils/status'
-import { formatDate, formatDateTime, formatPercent, formatCount, NO_VALUE } from '../utils/format'
+import { prioritySeverity, type Severity } from '../utils/status'
+import { formatDate, formatPercent, formatCount, NO_VALUE } from '../utils/format'
+import { dashboardTitle } from '../helpers/dashboards'
 import { useDrillDown } from '../composables/useDrillDown'
 import IntelligenceDrillDown from '../components/IntelligenceDrillDown.vue'
-import KpiCard from '../components/KpiCard.vue'
 import IntelligenceDashboardShell from '../components/IntelligenceDashboardShell.vue'
+import InsightBanner from '../components/InsightBanner.vue'
+import AttentionList, { type AttentionItem } from '../components/AttentionList.vue'
 import SectionHeader from '../components/SectionHeader.vue'
-import StatStrip, { type StatItem } from '../components/StatStrip.vue'
+import StatusDot from '../components/StatusDot.vue'
+import type { Brief } from '../components/TabBrief.vue'
+import OverviewEmptyState from '../components/OverviewEmptyState.vue'
+import OverviewTemplate from '../components/OverviewTemplate.vue'
 
 interface EsgScore {
   overall_score?: number
@@ -27,69 +30,50 @@ interface EsgScore {
   rating_description?: string
 }
 
-interface CarbonFootprint {
-  total_emissions_tco2?: number
-}
-
-interface EnergyConsumption { renewable_energy_pct?: number }
-interface WaterUsage         { water_recycled_pct?: number }
-interface WasteManagement    { recycled_waste_pct?: number }
-
 interface GreenInitiativeRow {
   name: string
   status: string
   progress_pct?: number
   target_completion?: string
   expected_impact?: string
-  investment?: number
-  category?: string
 }
 
 interface EnvironmentalMetrics {
-  energy_consumption?: EnergyConsumption
-  waste_management?: WasteManagement
-  water_usage?: WaterUsage
+  energy_consumption?: { renewable_energy_pct?: number }
+  waste_management?: { recycled_waste_pct?: number }
+  water_usage?: { water_recycled_pct?: number }
   green_initiatives?: GreenInitiativeRow[]
 }
 
-interface EmployeeWellbeing {
-  employee_satisfaction_score?: number
-  work_life_balance_score?: number
-  wellness_program_enrollment?: number
-}
-
-interface DiversityInclusion {
-  inclusion_index?: number
-  diverse_hiring_pct?: number
-  diversity_training_completion?: number
-}
-interface CommunityInvolvement {
-  volunteer_participation_pct?: number
-  local_supplier_spend_pct?: number
-  community_partnerships?: number
-}
-interface HealthSafety {
-  safety_culture_index?: number
-  safety_training_completion_pct?: number
-  workplace_inspection_score?: number
-  lost_time_injury_rate?: number
-}
-
 interface SocialMetrics {
-  employee_wellbeing?: EmployeeWellbeing
-  diversity_inclusion?: DiversityInclusion
-  community_involvement?: CommunityInvolvement
-  health_safety?: HealthSafety
+  employee_wellbeing?: {
+    employee_satisfaction_score?: number
+    work_life_balance_score?: number
+    wellness_program_enrollment?: number
+  }
+  diversity_inclusion?: {
+    inclusion_index?: number
+    diverse_hiring_pct?: number
+    diversity_training_completion?: number
+  }
+  community_involvement?: {
+    volunteer_participation_pct?: number
+    local_supplier_spend_pct?: number
+    community_partnerships?: number
+  }
+  health_safety?: {
+    safety_culture_index?: number
+    safety_training_completion_pct?: number
+    workplace_inspection_score?: number
+    lost_time_injury_rate?: number
+  }
 }
 
 interface GovernanceScoreBlock {
-  overall_score?: number
   ethics_score?: number
   transparency_score?: number
   risk_score?: number
 }
-
-interface GovernanceMetrics { governance_score?: GovernanceScoreBlock }
 
 interface EsgRecommendationRow {
   recommendation?: string
@@ -104,20 +88,19 @@ interface EsgRecommendationRow {
 interface EsgPayload {
   environmental_metrics?: EnvironmentalMetrics
   social_metrics?: SocialMetrics
-  governance_metrics?: GovernanceMetrics
+  governance_metrics?: { governance_score?: GovernanceScoreBlock }
   esg_score?: EsgScore
-  carbon_footprint?: CarbonFootprint
+  carbon_footprint?: { total_emissions_tco2?: number }
   recommendations?: EsgRecommendationRow[]
   generated_at?: string
-  period?: string
-  currency?: string
+  company?: string
+  period_start?: string
+  period_end?: string
 }
 
+const route = useRoute()
 const ESG_ENDPOINT = 'nakhoda.api.intelligence.esg.get_esg_detail'
 const drillDown = useDrillDown()
-
-const exporting = ref(false)
-const lastUpdated = ref('')
 
 const {
   data,
@@ -131,785 +114,388 @@ const {
   hasData,
   reload,
   retry,
-} =
-  useIntelligenceDashboard<EsgPayload>({
-    url: 'nakhoda.api.intelligence.esg.get_esg_overview',
-    cache: 'esg-intelligence',
-  })
+} = useIntelligenceDashboard<EsgPayload>({
+  url: 'nakhoda.api.intelligence.esg.get_esg_overview',
+  cache: 'esg-intelligence',
+})
+
+/** The empty-state verdict: the backend's own words, never a score. */
+const unavailableBrief = computed<Brief>(() => ({
+  severity: 'none',
+  headline: 'ESG scoring is not connected to source records yet',
+  details: [{ label: 'Status', text: notImplementedMessage.value || 'ESG intelligence is not yet backed by real data.' }],
+}))
+
+// ─── Available: scores, pillars and recommendations ───
 
 const tabIndex = ref(0)
 const tabs = [
-  { label: 'Overview' },
-  { label: 'Environmental' },
-  { label: 'Social' },
-  { label: 'Governance' },
-  { label: 'Recommendations' },
+  { label: 'Overview', value: 0 },
+  { label: 'Environmental', value: 1 },
+  { label: 'Social', value: 2 },
+  { label: 'Governance', value: 3 },
+  { label: 'Recommendations', value: 4 },
 ]
 
-// The engine is not implemented, so every pillar tab is an honest empty state.
-// HR and Procurement context is read from those dashboards' own endpoints and
-// labelled as context; nothing here is an ESG score.
-interface HrContext {
-  headcount_metrics?: { total_employees?: number }
-  attrition_metrics?: { attrition_rate_pct?: number }
-  attendance_metrics?: { attendance_rate_pct?: number }
-  engagement_indicators?: { engagement_score?: number }
-}
-interface ProcContext {
-  base_currency?: string
-  spend_overview?: { total_spend?: number; supplier_count?: number; invoice_count?: number }
-}
-const gapTab = ref(0)
-const gapTabs = tabs
-const { data: hrCtx } = useIntelligenceDashboard<HrContext>({
-  url: 'nakhoda.api.intelligence.hr.get_hr_overview',
-  params: computed(() => ({ period: 'TTM' })),
-  cache: 'esg-hr-context',
-})
-const { data: procCtx } = useIntelligenceDashboard<ProcContext>({
-  url: 'nakhoda.api.intelligence.procurement.procurement_intelligence',
-  params: computed(() => ({ date_filter: '12m' })),
-  cache: 'esg-procurement-context',
-})
-const gapPanels = computed(() => [
-  {
-    headline: 'Environmental metrics are not tracked',
-    text: 'Carbon footprint, energy mix, waste recycled and water usage have no source data yet.',
-    context: 'Procurement context (12 months), not an ESG measure',
-    strip: [
-      { label: 'Procurement Spend', amount: procCtx.value?.spend_overview?.total_spend ?? null },
-      { label: 'Suppliers', value: procCtx.value?.spend_overview?.supplier_count ?? null },
-      { label: 'Purchase Invoices', value: procCtx.value?.spend_overview?.invoice_count ?? null },
-      { label: 'Emissions Category Coverage', value: null, sublabel: 'Not tracked' },
-    ] as StatItem[],
-    sources: ['Purchase Invoice items: Fuel, Grid, Renewable item groups', 'Stock Entry records: waste and material transfers'],
-  },
-  {
-    headline: 'Social metrics are not tracked by the ESG engine',
-    text: 'Diversity, health and safety incidents and wellbeing have no ESG source data yet. HR Intelligence carries workforce signals that are real but are not ESG scores.',
-    context: 'HR context (trailing 12 months), not an ESG measure',
-    strip: [
-      { label: 'Headcount', value: hrCtx.value?.headcount_metrics?.total_employees ?? null },
-      { label: 'Attrition', percent: hrCtx.value?.attrition_metrics?.attrition_rate_pct ?? null },
-      { label: 'Attendance', percent: hrCtx.value?.attendance_metrics?.attendance_rate_pct ?? null },
-      { label: 'Engagement Score', value: hrCtx.value?.engagement_indicators?.engagement_score ?? null },
-    ] as StatItem[],
-    sources: ['Employee records: gender and designation fields', 'HR Incident / Accident logs', 'Payroll and Leave Allocation data'],
-  },
-  {
-    headline: 'Governance scores are not computed',
-    text: 'Ethics, transparency and risk scores have no source data yet.',
-    context: 'Governance scores',
-    strip: ['Ethics', 'Transparency', 'Risk', 'Overall'].map((label) => ({ label, value: null, sublabel: 'Not computed' })) as StatItem[],
-    sources: ['Supplier records: country, type and group', 'Compliance and audit log entries'],
-  },
-  {
-    headline: 'No ESG recommendations',
-    text: 'The ESG engine returns no recommendations. Zero recommendations means the engine is inactive, not that every pillar is in good standing.',
-    context: '',
-    strip: [] as StatItem[],
-    sources: [] as string[],
-  },
+const esgScore = computed((): EsgScore => data.value?.esg_score ?? {})
+const emissions = computed(() => data.value?.carbon_footprint?.total_emissions_tco2)
+const env = computed((): EnvironmentalMetrics => data.value?.environmental_metrics ?? {})
+const social = computed((): SocialMetrics => data.value?.social_metrics ?? {})
+const governanceScore = computed((): GovernanceScoreBlock => data.value?.governance_metrics?.governance_score ?? {})
+const greenInitiatives = computed(() => env.value.green_initiatives ?? [])
+const recommendations = computed((): (EsgRecommendationRow & { key: string })[] =>
+  (data.value?.recommendations ?? []).map((rec, index) => ({ ...rec, key: `r${index}` })))
+
+/** A bar on a 0-100 scale; `target` is the threshold the page states, drawn as a tick instead of a status colour. */
+interface BarRow { label: string; value: number | undefined; text: string; target?: number }
+const bar = (label: string, value: number | undefined, target: number, text?: string): BarRow =>
+  ({ label, value, target, text: text ?? formatCount(value) })
+
+/** A score on its own scale, printed with that scale: 4.4 of 5, never rounded to 4/5. */
+const onScale = (value: number | undefined, max: number) =>
+  value == null ? NO_VALUE : `${formatCount(value, { decimals: 1 })} of ${max}`
+
+const pillarBars = computed<BarRow[]>(() => [
+  bar('Environmental', esgScore.value.environmental_score, 85),
+  bar('Social', esgScore.value.social_score, 85),
+  bar('Governance', esgScore.value.governance_score, 85),
 ])
-const gapPanel = computed(() => gapPanels.value[gapTab.value - 1])
 
-const esgScore = computed((): EsgScore =>
-  data.value?.esg_score ?? ({} as EsgScore))
-const carbonFootprint = computed((): CarbonFootprint =>
-  data.value?.carbon_footprint ?? ({} as CarbonFootprint))
-const greenInitiatives = computed((): GreenInitiativeRow[] =>
-  data.value?.environmental_metrics?.green_initiatives ?? [])
-const environmentalKpis = computed(() => {
-  const env = data.value?.environmental_metrics
-  return {
-    renewable_energy_pct: env?.energy_consumption?.renewable_energy_pct,
-    water_recycled_pct: env?.water_usage?.water_recycled_pct,
-    recycled_waste_pct: env?.waste_management?.recycled_waste_pct,
-  }
+const resourceBars = computed<BarRow[]>(() => {
+  const e = env.value
+  const pct = (label: string, v: number | undefined, target: number) => bar(label, v, target, formatPercent(v))
+  return [
+    pct('Renewable energy', e.energy_consumption?.renewable_energy_pct, 80),
+    pct('Water recycled', e.water_usage?.water_recycled_pct, 70),
+    pct('Waste recycled', e.waste_management?.recycled_waste_pct, 70),
+  ]
 })
-const employeeWellbeing = computed((): EmployeeWellbeing =>
-  data.value?.social_metrics?.employee_wellbeing ?? ({} as EmployeeWellbeing))
-const diversityMetrics = computed((): DiversityInclusion =>
-  data.value?.social_metrics?.diversity_inclusion ?? {})
-const communityMetrics = computed((): CommunityInvolvement =>
-  data.value?.social_metrics?.community_involvement ?? {})
-const safetyMetrics = computed((): HealthSafety =>
-  data.value?.social_metrics?.health_safety ?? {})
-const governanceScore = computed((): GovernanceScoreBlock =>
-  data.value?.governance_metrics?.governance_score ?? ({} as GovernanceScoreBlock))
-const recommendations = computed((): EsgRecommendationRow[] =>
-  data.value?.recommendations ?? [])
-const esgRecRows = computed((): (EsgRecommendationRow & { key: string })[] =>
-  recommendations.value.map((rec, index) => ({
-    ...rec,
-    key: `r${index}`,
-  })))
 
-const esgRecColumns = [
+const governanceBars = computed<BarRow[]>(() => {
+  const g = governanceScore.value
+  return [
+    bar('Ethics and compliance', g.ethics_score, 85, onScale(g.ethics_score, 100)),
+    bar('Risk-management maturity', g.risk_score, 85, onScale(g.risk_score, 100)),
+    bar('Transparency', g.transparency_score, 85, onScale(g.transparency_score, 100)),
+  ]
+})
+
+const shellPeriod = computed(() =>
+  data.value?.period_start && data.value?.period_end ? `${data.value.period_start}..${data.value.period_end} AC` : 'Current state, no period series',
+)
+const sourceNote = computed(
+  () => `Source: ERPNext source doctypes; the ESG scoring engine is not connected. Retrieved ${formatDate(data.value?.generated_at)}.`,
+)
+
+interface FactRow { label: string; value: string; severity?: Severity }
+interface FactCard {
+  title: string
+  drill: { title: string; metric: string; action: string }
+  groups: { title: string; rows: FactRow[] }[]
+}
+const socialCards = computed<FactCard[]>(() => {
+  const s = social.value
+  const w = s.employee_wellbeing
+  const d = s.diversity_inclusion
+  const c = s.community_involvement
+  const h = s.health_safety
+  const injuries = h?.lost_time_injury_rate
+  return [
+    {
+      title: 'People',
+      drill: { title: 'Employee and diversity', metric: 'employees_diversity', action: 'See employees' },
+      groups: [
+        {
+          title: 'Employee wellbeing',
+          rows: [
+            { label: 'Satisfaction score', value: onScale(w?.employee_satisfaction_score, 5) },
+            { label: 'Work-life balance', value: onScale(w?.work_life_balance_score, 5) },
+            { label: 'Wellness program enrollment', value: formatPercent(w?.wellness_program_enrollment) },
+          ],
+        },
+        {
+          title: 'Diversity and inclusion',
+          rows: [
+            { label: 'Inclusion index', value: onScale(d?.inclusion_index, 10) },
+            { label: 'Diverse hiring', value: formatPercent(d?.diverse_hiring_pct) },
+            { label: 'Diversity training completion', value: formatPercent(d?.diversity_training_completion) },
+          ],
+        },
+      ],
+    },
+    {
+      title: 'Community and safety',
+      drill: { title: 'Supplier count', metric: 'supplier_count', action: 'See suppliers' },
+      groups: [
+        {
+          title: 'Community impact',
+          rows: [
+            { label: 'Volunteer participation', value: formatPercent(c?.volunteer_participation_pct) },
+            { label: 'Local supplier spend', value: formatPercent(c?.local_supplier_spend_pct) },
+            { label: 'Community partnerships', value: formatCount(c?.community_partnerships) },
+          ],
+        },
+        {
+          title: 'Health and safety',
+          rows: [
+            { label: 'Safety culture index', value: onScale(h?.safety_culture_index, 10) },
+            { label: 'Safety training completion', value: formatPercent(h?.safety_training_completion_pct) },
+            { label: 'Workplace inspection score', value: onScale(h?.workplace_inspection_score, 10) },
+            {
+              label: 'Lost-time injury rate per 200,000 hours',
+              value: injuries == null ? NO_VALUE : formatCount(injuries, { decimals: 2 }),
+              // The dot follows the printed value: a rate that prints as 0.00 is not flagged.
+              severity: injuries == null ? undefined : Math.round(injuries * 100) === 0 ? 'low' : 'critical',
+            },
+          ],
+        },
+      ],
+    },
+  ]
+})
+
+const recColumns = [
   { label: 'Priority', key: 'priority', width: 0.9 },
-  {
-    label: 'Category',
-    key: 'category',
-    width: 1.2,
-    getLabel: ({ row }: { row: EsgRecommendationRow }) => row.category ?? NO_VALUE,
-  },
+  { label: 'Category', key: 'category', width: 1.2, getLabel: ({ row }: { row: EsgRecommendationRow }) => row.category ?? NO_VALUE },
   {
     label: 'Recommendation',
     key: 'recommendation',
     width: 2.8,
     // The payload uses either key depending on the detector that raised it.
-    getLabel: ({ row }: { row: EsgRecommendationRow }) =>
-      row.recommendation ?? row.title ?? NO_VALUE,
+    getLabel: ({ row }: { row: EsgRecommendationRow }) => row.recommendation ?? row.title ?? NO_VALUE,
   },
-  {
-    label: 'Impact',
-    key: 'impact',
-    width: 2.2,
-    getLabel: ({ row }: { row: EsgRecommendationRow }) => row.impact ?? NO_VALUE,
-  },
-  {
-    label: 'Timeline',
-    key: 'timeframe',
-    width: 1.2,
-    getLabel: ({ row }: { row: EsgRecommendationRow }) => row.timeframe ?? NO_VALUE,
-  },
+  { label: 'Impact', key: 'impact', width: 2.2, getLabel: ({ row }: { row: EsgRecommendationRow }) => row.impact ?? NO_VALUE },
+  { label: 'Timeline', key: 'timeframe', width: 1.2, getLabel: ({ row }: { row: EsgRecommendationRow }) => row.timeframe ?? NO_VALUE },
 ]
+const recTracks = recColumns.map((c) => `minmax(0,${c.width}fr)`)
 
-const esgRecListHeight = computed(() =>
-  `${(esgRecRows.value.length + 1) * 40 + 12}px`)
+/** The three most urgent recommendations, surfaced above the tabs instead of behind the last one. */
+const PRIORITY_RANK: Record<Severity, number> = { critical: 0, high: 1, medium: 2, low: 3, none: 4 }
+const attentionItems = computed<AttentionItem[]>(() => {
+  const top = [...recommendations.value]
+    .sort((a, b) => PRIORITY_RANK[prioritySeverity(a.priority)] - PRIORITY_RANK[prioritySeverity(b.priority)])
+    .slice(0, 3)
+  return top.map((r, i) => ({
+    severity: prioritySeverity(r.priority),
+    text: r.recommendation ?? r.title ?? NO_VALUE,
+    consequence: r.category,
+    link: i === 0 && recommendations.value.length > top.length
+      ? { label: `All ${recommendations.value.length} recommendations`, onClick: () => { tabIndex.value = 4 } }
+      : undefined,
+  }))
+})
 
-
-/** ESG letter ratings (AAA/AA/A/BBB/BB/B/CCC) mapped to a Severity for Badge. */
-function esgRatingSeverity(rating: string | undefined): Severity {
-  if (!rating) return 'none'
-  if (['AAA', 'AA', 'A'].includes(rating)) return 'low'
-  if (['BBB', 'BB'].includes(rating)) return 'medium'
-  if (['B', 'CCC'].includes(rating)) return 'high'
-  return 'none'
-}
-
-
-
-/** Initiative status (Completed / In Progress / Planning) to Severity. */
-function initiativeStatusSeverity(status: string): Severity {
-  if (status === 'Completed') return 'low'
-  if (status === 'In Progress') return 'none'
-  if (status === 'Planning') return 'medium'
-  return 'none'
-}
-
-/** Numeric ESG subscore (0-100, higher is better) to Severity. */
-function scoreSev(score: number | undefined): Severity {
-  return scoreSeverity(score, { good: 85, warn: 70, higherIsBetter: true })
-}
-
-async function refreshData() {
-  lastUpdated.value = ''
-  reload()
-  lastUpdated.value = new Date().toISOString()
-}
-
-async function exportReport() {
-  exporting.value = true
-  try {
-    // export_esg_report is currently an honest not_implemented stub (see
-    // insights/api/ml/esg.py) wrapped in a 200/success envelope, so apiCall
-    // never throws for it — say so instead of a silent no-op click.
-    const result = await apiCall<{ status?: string; message?: string }>(
-      'nakhoda.api.intelligence.esg.export_esg_report',
-      { format: 'pdf' },
-    )
-    if (result?.status === 'not_implemented') {
-      createInfoToast(result.message || 'ESG report export is not yet available.')
-    }
-  } catch (e) {
-    console.error('Error exporting ESG report:', e)
-  } finally {
-    exporting.value = false
+/** Overall rating plus the weakest pillar: the one sentence a reader needs. */
+const esgBrief = computed<Brief | null>(() => {
+  const s = esgScore.value
+  if (s.overall_score == null) return null
+  const pillars = pillarBars.value.filter((p): p is BarRow & { value: number } => p.value != null)
+  const weakest = pillars.reduce<(BarRow & { value: number }) | null>((min, p) => (!min || p.value < min.value ? p : min), null)
+  return {
+    severity: 'none',
+    headline: `ESG score ${formatCount(s.overall_score)}${s.rating ? `, rated ${s.rating}` : ''}.`
+      + (weakest ? ` Weakest pillar: ${weakest.label.toLowerCase()} at ${formatCount(weakest.value)}.` : ''),
+    details: s.rating_description ? [{ label: 'Rating', text: s.rating_description }] : undefined,
   }
-}
-
-
+})
 
 </script>
 
 <template>
-  <div class="ink-fix flex flex-col h-full bg-surface-gray-1">
-    <header class="bg-surface-white border-b px-6 py-4 flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
-      <div>
-        <h1 class="text-2xl font-bold text-ink-gray-9">ESG Intelligence</h1>
-        <p class="text-sm text-ink-gray-6 mt-1">
-          Environmental, Social &amp; Governance analytics
-        </p>
-      </div>
-      <div class="flex flex-wrap items-center gap-3">
-        <span v-if="lastUpdated" class="text-sm text-ink-gray-6">
-          Updated: {{ formatDateTime(lastUpdated) }}
-        </span>
-        <Button variant="outline" @click="exportReport" :loading="exporting">
-          ESG Report
-        </Button>
-        <Button variant="subtle" @click="refreshData" :loading="refreshing">
-          Refresh
-        </Button>
-      </div>
-    </header>
-
-    <!-- Not-implemented: honest rich "coming soon" layout showing pillar intent and intended ERPNext sources -->
-    <div v-if="notImplemented" class="flex-1 flex flex-col overflow-auto">
-      <div class="px-6 pt-5">
-        <div class="rounded-lg bg-surface-gray-2 border border-outline-gray-1 px-4 py-3">
-          <p class="text-sm font-medium text-ink-gray-8">Not yet available</p>
-          <p class="text-sm text-ink-gray-6 mt-0.5">
-            {{ notImplementedMessage || 'ESG data is not yet backed by real source data.' }}
-          </p>
-        </div>
-      </div>
-      <div class="mx-6 mt-5">
-        <Tabs v-model="gapTab" :tabs="gapTabs" />
-      </div>
-
-      <div class="flex-1 p-6">
-        <!-- Overview: pillar descriptions + intended ERPNext sources (no numbers) -->
-        <div v-if="gapTab === 0">
-          <p class="text-sm text-ink-gray-6 mb-5">
-            When operational, this dashboard will track the following pillars using data already in ERPNext:
-          </p>
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-5 flex flex-col gap-3">
-              <div class="flex items-center gap-2">
-                <Leaf class="h-5 w-5 text-ink-gray-5" aria-hidden="true" />
-                <span class="font-semibold text-ink-gray-9">Environmental</span>
-              </div>
-              <p class="text-sm text-ink-gray-6">
-                Carbon footprint, energy mix (diesel / grid / renewable),
-                waste recycled percentage, and water usage.
-              </p>
-              <div class="mt-auto pt-3 border-t border-outline-gray-1">
-                <p class="text-xs font-semibold text-ink-gray-5 uppercase tracking-wide mb-1.5">ERPNext sources</p>
-                <ul class="text-xs text-ink-gray-6 space-y-1 list-disc list-inside">
-                  <li>Purchase Invoice items: Fuel, Grid, Renewable item groups</li>
-                  <li>Stock Entry records: waste and material transfers</li>
-                </ul>
-              </div>
-            </div>
-
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-5 flex flex-col gap-3">
-              <div class="flex items-center gap-2">
-                <Users class="h-5 w-5 text-ink-gray-5" aria-hidden="true" />
-                <span class="font-semibold text-ink-gray-9">Social</span>
-              </div>
-              <p class="text-sm text-ink-gray-6">
-                Workforce diversity (gender and management ratio), health &amp; safety
-                incident rate, and employee wellbeing.
-              </p>
-              <div class="mt-auto pt-3 border-t border-outline-gray-1">
-                <p class="text-xs font-semibold text-ink-gray-5 uppercase tracking-wide mb-1.5">ERPNext sources</p>
-                <ul class="text-xs text-ink-gray-6 space-y-1 list-disc list-inside">
-                  <li>Employee records: gender and designation fields</li>
-                  <li>HR Incident / Accident logs</li>
-                  <li>Payroll and Leave Allocation data</li>
-                </ul>
-              </div>
-            </div>
-
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-5 flex flex-col gap-3">
-              <div class="flex items-center gap-2">
-                <Scale class="h-5 w-5 text-ink-gray-5" aria-hidden="true" />
-                <span class="font-semibold text-ink-gray-9">Governance</span>
-              </div>
-              <p class="text-sm text-ink-gray-6">
-                Ethics, transparency, and risk scores; supply chain oversight
-                and compliance audit coverage.
-              </p>
-              <div class="mt-auto pt-3 border-t border-outline-gray-1">
-                <p class="text-xs font-semibold text-ink-gray-5 uppercase tracking-wide mb-1.5">ERPNext sources</p>
-                <ul class="text-xs text-ink-gray-6 space-y-1 list-disc list-inside">
-                  <li>Supplier records: country, type, and group</li>
-                  <li>Compliance and audit log entries</li>
-                </ul>
-              </div>
-            </div>
-
-          </div>
-        </div>
-        <div v-else-if="gapPanel" class="space-y-6">
-          <div class="rounded-lg bg-surface-gray-2 border border-outline-gray-1 px-4 py-3">
-            <p class="text-sm font-medium text-ink-gray-8">{{ gapPanel.headline }}</p>
-            <p class="text-sm text-ink-gray-6 mt-0.5">{{ gapPanel.text }}</p>
-          </div>
-          <div v-if="gapPanel.strip.length" class="space-y-2">
-            <p class="text-xs font-semibold text-ink-gray-5 uppercase tracking-wide">{{ gapPanel.context }}</p>
-            <StatStrip :items="gapPanel.strip" :currency="procCtx?.base_currency" />
-          </div>
-          <div v-if="gapPanel.sources.length" class="bg-surface-white rounded-lg border border-outline-gray-1 p-5">
-            <p class="text-xs font-semibold text-ink-gray-5 uppercase tracking-wide mb-1.5">ERPNext sources</p>
-            <ul class="text-sm text-ink-gray-6 space-y-1 list-disc list-inside">
-              <li v-for="source in gapPanel.sources" :key="source">{{ source }}</li>
-            </ul>
-          </div>
-        </div>
-      </div>
-    </div>
-
+  <div class="flex min-h-0 flex-1 flex-col">
     <IntelligenceDashboardShell
-      v-else
+      :title="dashboardTitle(route.name)"
+      subtitle="Environmental, social and governance analytics"
+      :unit="data?.company ? `${data.company}, all sites` : 'All sites'"
+      measure="Scores on their stated scales, shares in %, emissions in tCO2e"
+      :period="shellPeriod"
+      :updated-at="data?.generated_at"
       :loading="loading"
       :refreshing="refreshing"
       :error="error"
       :is-permission-error="isPermissionError"
       :warming="warming"
-      :not-implemented="false"
-      :not-implemented-message="notImplementedMessage"
       :has-data="hasData"
       subject="ESG data"
       permission-hint="Ask an administrator for Sustainability read access."
-      :kpi-count="6"
+      :kpi-count="0"
       @retry="retry"
     >
-      <div class="p-6 grid grid-cols-2 md:grid-cols-3 wide:grid-cols-6 gap-4">
-        <KpiCard
-          label="ESG Score"
-          :value="esgScore.overall_score"
-          :severity="scoreSev(esgScore.overall_score)"
-          :loading="!hasData"
-          :sublabel="esgScore.rating || undefined"
-        />
-        <KpiCard
-          label="Environmental"
-          :value="esgScore.environmental_score"
-          :severity="scoreSev(esgScore.environmental_score)"
-          :loading="!hasData"
-          sublabel="E score"
-        />
-        <KpiCard
-          label="Social"
-          :value="esgScore.social_score"
-          :severity="scoreSev(esgScore.social_score)"
-          :loading="!hasData"
-          sublabel="S score"
-        />
-        <KpiCard
-          label="Governance"
-          :value="esgScore.governance_score"
-          :severity="scoreSev(esgScore.governance_score)"
-          :loading="!hasData"
-          sublabel="G score"
-        />
-        <KpiCard
-          label="Carbon Footprint"
-          :value="carbonFootprint.total_emissions_tco2"
-          :loading="!hasData"
-          sublabel="tCO2"
-        />
-        <KpiCard
-          label="Renewable Energy"
-          :percent="environmentalKpis.renewable_energy_pct"
-          :loading="!hasData"
-          sublabel="of total energy"
-        />
-      </div>
+      <template #actions>
+        <RefreshButton :loading="refreshing" @click="reload()" />
+      </template>
 
-      <div class="mx-6">
+      <div class="flex min-w-0 flex-col gap-6 p-4 md:p-6">
+        <InsightBanner :brief="esgBrief" />
+
+        <AttentionList
+          v-if="attentionItems.length"
+          title="Needs attention first"
+          :level="2"
+          :items="attentionItems"
+        />
+
         <Tabs v-model="tabIndex" :tabs="tabs" />
-      </div>
-
-      <div class="flex-1 p-6">
 
         <div v-show="tabIndex === 0">
-          <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader variant="caption" title="ESG Score Breakdown" :level="3" />
-              <div class="flex items-center justify-center mt-6 mb-8">
-                <div class="text-center">
-                  <div class="text-6xl font-bold mb-2 text-ink-gray-9">
-                    {{ formatCount(esgScore.overall_score) }}
-                  </div>
-                  <div class="text-ink-gray-6 mb-2">Overall ESG Score</div>
-                  <Badge
-                    v-bind="severityBadge(esgRatingSeverity(esgScore.rating))"
-                    :label="esgScore.rating || 'Not Rated'"
-                    size="sm"
-                  />
-                  <p v-if="esgScore.rating_description" class="text-xs text-ink-gray-6 mt-2">
-                    {{ esgScore.rating_description }}
-                  </p>
+          <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4">
+            <SectionHeader variant="caption" title="Pillar score" hint="Score out of 100. The tick marks the 85-point threshold for a strong score." :level="2" />
+            <ul class="mt-4 space-y-4">
+              <li v-for="row in pillarBars" :key="row.label">
+                <div class="mb-1 flex justify-between text-sm font-medium">
+                  <span class="text-ink-gray-7">{{ row.label }}</span>
+                  <span class="tnum text-ink-gray-9">{{ row.text }}</span>
                 </div>
-              </div>
-              <div class="space-y-4">
-                <div>
-                  <div class="flex justify-between text-sm font-medium mb-2">
-                    <span class="text-ink-gray-7">Environmental</span>
-                    <span class="text-ink-gray-8">{{ formatCount(esgScore.environmental_score) }}</span>
-                  </div>
-                  <div class="w-full bg-surface-gray-2 rounded-full h-4">
-                    <div
-                      class="h-4 rounded-full motion-reduce:transition-none transition-all"
-                      :class="severityFill(scoreSev(esgScore.environmental_score))"
-                      :style="{ width: Math.min(esgScore.environmental_score || 0, 100) + '%' }"
-                      role="img"
-                      :aria-label="severityAria('Environmental score', scoreSev(esgScore.environmental_score), esgScore.environmental_score)"
-                    />
-                  </div>
+                <div class="relative h-1.5 w-full rounded-full bg-surface-gray-2" role="img" :aria-label="`${row.label}: ${row.text}`">
+                  <div class="h-1.5 rounded-full bg-accent" :style="{ width: Math.min(row.value || 0, 100) + '%' }"></div>
+                  <div v-if="row.target != null" class="absolute -top-0.5 h-2.5 w-px bg-surface-gray-9" :style="{ left: row.target + '%' }"></div>
                 </div>
-                <div>
-                  <div class="flex justify-between text-sm font-medium mb-2">
-                    <span class="text-ink-gray-7">Social</span>
-                    <span class="text-ink-gray-8">{{ formatCount(esgScore.social_score) }}</span>
-                  </div>
-                  <div class="w-full bg-surface-gray-2 rounded-full h-4">
-                    <div
-                      class="h-4 rounded-full motion-reduce:transition-none transition-all"
-                      :class="severityFill(scoreSev(esgScore.social_score))"
-                      :style="{ width: Math.min(esgScore.social_score || 0, 100) + '%' }"
-                      role="img"
-                      :aria-label="severityAria('Social score', scoreSev(esgScore.social_score), esgScore.social_score)"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <div class="flex justify-between text-sm font-medium mb-2">
-                    <span class="text-ink-gray-7">Governance</span>
-                    <span class="text-ink-gray-8">{{ formatCount(esgScore.governance_score) }}</span>
-                  </div>
-                  <div class="w-full bg-surface-gray-2 rounded-full h-4">
-                    <div
-                      class="h-4 rounded-full motion-reduce:transition-none transition-all"
-                      :class="severityFill(scoreSev(esgScore.governance_score))"
-                      :style="{ width: Math.min(esgScore.governance_score || 0, 100) + '%' }"
-                      role="img"
-                      :aria-label="severityAria('Governance score', scoreSev(esgScore.governance_score), esgScore.governance_score)"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader variant="caption" title="Key ESG Metrics" :level="3" />
-              <div class="space-y-3 mt-4">
-                <div class="flex justify-between items-center py-2 border-b border-outline-gray-1">
-                  <span class="text-sm text-ink-gray-6">Renewable Energy</span>
-                  <span class="font-semibold text-ink-gray-8">{{ formatPercent(environmentalKpis.renewable_energy_pct) }}</span>
-                </div>
-                <div class="flex justify-between items-center py-2 border-b border-outline-gray-1">
-                  <span class="text-sm text-ink-gray-6">Water Recycled</span>
-                  <span class="font-semibold text-ink-gray-8">{{ formatPercent(environmentalKpis.water_recycled_pct) }}</span>
-                </div>
-                <div class="flex justify-between items-center py-2 border-b border-outline-gray-1">
-                  <span class="text-sm text-ink-gray-6">Waste Recycled</span>
-                  <span class="font-semibold text-ink-gray-8">{{ formatPercent(environmentalKpis.recycled_waste_pct) }}</span>
-                </div>
-                <div class="flex justify-between items-center py-2 border-b border-outline-gray-1">
-                  <span class="text-sm text-ink-gray-6">Employee Satisfaction</span>
-                  <span class="font-semibold text-ink-gray-8">{{ formatCount(employeeWellbeing.employee_satisfaction_score) }}/5</span>
-                </div>
-                <div class="flex justify-between items-center py-2 border-b border-outline-gray-1">
-                  <span class="text-sm text-ink-gray-6">Ethics Score</span>
-                  <span class="font-semibold text-ink-gray-8">{{ formatCount(governanceScore.ethics_score) }}</span>
-                </div>
-                <div class="flex justify-between items-center py-2">
-                  <span class="text-sm text-ink-gray-6">Carbon Footprint</span>
-                  <span class="font-semibold text-ink-gray-8">{{ formatCount(carbonFootprint.total_emissions_tco2) }} tCO2</span>
-                </div>
-              </div>
-            </div>
-          </div>
+              </li>
+            </ul>
+          </section>
         </div>
 
-        <div v-show="tabIndex === 1">
-          <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader variant="caption" title="Energy &amp; Resources" :level="3" />
-              <div class="space-y-5 mt-4">
-                <div class="p-4 bg-surface-gray-1 rounded-lg">
-                  <div class="text-sm font-medium text-ink-gray-7 mb-1">Renewable Energy</div>
-                  <div class="text-3xl font-bold text-ink-gray-9">{{ formatPercent(environmentalKpis.renewable_energy_pct) }}</div>
-                  <div class="w-full bg-surface-gray-2 rounded-full h-3 mt-2">
-                    <div
-                      class="h-3 rounded-full"
-                      :class="severityFill(scoreSeverity(environmentalKpis.renewable_energy_pct, { good: 80, warn: 50, higherIsBetter: true }))"
-                      :style="{ width: (environmentalKpis.renewable_energy_pct || 0) + '%' }"
-                      role="img"
-                      :aria-label="severityAria('Renewable energy', scoreSeverity(environmentalKpis.renewable_energy_pct, { good: 80, warn: 50, higherIsBetter: true }), environmentalKpis.renewable_energy_pct + '%')"
-                    />
-                  </div>
+        <div v-show="tabIndex === 1" class="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+          <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4">
+            <SectionHeader variant="caption" title="Share of energy and materials, %" hint="The tick marks the threshold: 80% renewable energy, 70% water and waste recycled." :level="2" />
+            <ul class="mt-4 space-y-4">
+              <li v-for="row in resourceBars" :key="row.label">
+                <div class="mb-1 flex justify-between text-sm font-medium">
+                  <span class="text-ink-gray-7">{{ row.label }}</span>
+                  <span class="tnum text-ink-gray-9">{{ row.text }}</span>
                 </div>
-                <div class="p-4 bg-surface-gray-1 rounded-lg">
-                  <div class="text-sm font-medium text-ink-gray-7 mb-1">Water Recycled</div>
-                  <div class="text-3xl font-bold text-ink-gray-9">{{ formatPercent(environmentalKpis.water_recycled_pct) }}</div>
-                  <div class="w-full bg-surface-gray-2 rounded-full h-3 mt-2">
-                    <div
-                      class="h-3 rounded-full"
-                      :class="severityFill(scoreSeverity(environmentalKpis.water_recycled_pct, { good: 70, warn: 40, higherIsBetter: true }))"
-                      :style="{ width: (environmentalKpis.water_recycled_pct || 0) + '%' }"
-                      role="img"
-                      :aria-label="severityAria('Water recycled', scoreSeverity(environmentalKpis.water_recycled_pct, { good: 70, warn: 40, higherIsBetter: true }), environmentalKpis.water_recycled_pct + '%')"
-                    />
-                  </div>
+                <div class="relative h-1.5 w-full rounded-full bg-surface-gray-2" role="img" :aria-label="`${row.label}: ${row.text}`">
+                  <div class="h-1.5 rounded-full bg-accent" :style="{ width: Math.min(row.value || 0, 100) + '%' }"></div>
+                  <div v-if="row.target != null" class="absolute -top-0.5 h-2.5 w-px bg-surface-gray-9" :style="{ left: row.target + '%' }"></div>
                 </div>
-                <div class="p-4 bg-surface-gray-1 rounded-lg">
-                  <div class="text-sm font-medium text-ink-gray-7 mb-1">Waste Recycled</div>
-                  <div class="text-3xl font-bold text-ink-gray-9">{{ formatPercent(environmentalKpis.recycled_waste_pct) }}</div>
-                  <div class="w-full bg-surface-gray-2 rounded-full h-3 mt-2">
-                    <div
-                      class="h-3 rounded-full"
-                      :class="severityFill(scoreSeverity(environmentalKpis.recycled_waste_pct, { good: 70, warn: 40, higherIsBetter: true }))"
-                      :style="{ width: (environmentalKpis.recycled_waste_pct || 0) + '%' }"
-                      role="img"
-                      :aria-label="severityAria('Waste recycled', scoreSeverity(environmentalKpis.recycled_waste_pct, { good: 70, warn: 40, higherIsBetter: true }), environmentalKpis.recycled_waste_pct + '%')"
-                    />
-                  </div>
-                </div>
-                <div class="p-4 bg-surface-gray-1 rounded-lg">
-                  <div class="text-sm font-medium text-ink-gray-7 mb-1">Total Carbon Footprint</div>
-                  <div class="text-3xl font-bold text-ink-gray-9">{{ formatCount(carbonFootprint.total_emissions_tco2) }}</div>
-                  <div class="text-sm text-ink-gray-6">tCO2 equivalent</div>
-                </div>
-              </div>
-            </div>
+              </li>
+            </ul>
+            <p class="mt-6 text-sm text-ink-gray-7">Total carbon footprint</p>
+            <p class="tnum text-3xl font-semibold text-ink-gray-9">{{ formatCount(emissions) }} <span class="text-sm font-normal text-ink-gray-7">tCO2 equivalent</span></p>
+          </section>
 
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader variant="caption" title="Green Initiatives" :level="3" />
-              <div v-if="greenInitiatives.length > 0" class="space-y-3 max-h-[480px] overflow-y-auto mt-4">
-                <div
-                  v-for="initiative in greenInitiatives"
-                  :key="initiative.name"
-                  class="border border-outline-gray-1 rounded-lg p-4"
-                >
-                  <div class="flex items-center justify-between mb-2">
-                    <h4 class="font-medium text-ink-gray-8 text-sm">{{ initiative.name }}</h4>
-                    <Badge
-                      v-bind="severityBadge(initiativeStatusSeverity(initiative.status))"
-                      :label="initiative.status"
-                      size="sm"
-                    />
-                  </div>
-                  <div class="mb-2">
-                    <div class="flex justify-between text-xs text-ink-gray-6 mb-1">
-                      <span>Progress</span>
-                      <span>{{ formatPercent(initiative.progress_pct) }}</span>
-                    </div>
-                    <div class="w-full bg-surface-gray-2 rounded-full h-2">
-                      <div
-                        class="h-2 rounded-full"
-                        :class="severityFill(scoreSeverity(initiative.progress_pct, { good: 80, warn: 40, higherIsBetter: true }))"
-                        :style="{ width: (initiative.progress_pct || 0) + '%' }"
-                        role="img"
-                        :aria-label="severityAria('Initiative progress', scoreSeverity(initiative.progress_pct, { good: 80, warn: 40, higherIsBetter: true }), initiative.progress_pct + '%')"
-                      />
-                    </div>
-                  </div>
-                  <p v-if="initiative.expected_impact" class="text-xs text-ink-gray-6">{{ initiative.expected_impact }}</p>
-                  <p v-if="initiative.target_completion" class="text-xs text-ink-gray-6 mt-1">
-                    Target: {{ formatDate(initiative.target_completion) }}
-                  </p>
+          <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4">
+            <SectionHeader variant="caption" title="Green initiatives by progress" hint="Progress to completion, %" :level="2" />
+            <ul v-if="greenInitiatives.length" class="mt-4 max-h-[30rem] space-y-3 overflow-y-auto">
+              <li v-for="initiative in greenInitiatives" :key="initiative.name" class="rounded-lg border border-outline-gray-1 p-3">
+                <div class="mb-2 flex items-center justify-between gap-3">
+                  <h3 class="text-sm font-medium text-ink-gray-9">{{ initiative.name }}</h3>
+                  <span class="text-sm text-ink-gray-7">{{ initiative.status }}</span>
                 </div>
-              </div>
-              <div v-else class="text-center py-12 text-ink-gray-6 mt-4">
-                <p class="text-sm">No green initiatives tracked</p>
-              </div>
-            </div>
-          </div>
+                <div class="tnum mb-1 flex justify-between text-sm text-ink-gray-7">
+                  <span>Progress</span>
+                  <span class="font-medium text-ink-gray-9">{{ formatPercent(initiative.progress_pct) }}</span>
+                </div>
+                <div class="h-1.5 w-full rounded-full bg-surface-gray-2" role="img" :aria-label="`${initiative.name}: ${formatPercent(initiative.progress_pct)}`">
+                  <div class="h-1.5 rounded-full bg-accent" :style="{ width: Math.min(initiative.progress_pct || 0, 100) + '%' }"></div>
+                </div>
+                <p v-if="initiative.expected_impact" class="mt-2 text-sm text-ink-gray-7">{{ initiative.expected_impact }}</p>
+                <p v-if="initiative.target_completion" class="tnum mt-1 text-sm text-ink-gray-7">Target: {{ formatDate(initiative.target_completion) }}</p>
+              </li>
+            </ul>
+            <p v-else class="mt-4 text-sm text-ink-gray-7">No green initiatives are tracked.</p>
+          </section>
         </div>
 
-        <div v-show="tabIndex === 2">
-          <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <button
-              class="bg-surface-white rounded-lg border border-outline-gray-1 p-6 text-left w-full cursor-pointer hover:bg-surface-gray-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-3 motion-reduce:transition-none transition-colors"
-              @click="drillDown.open(ESG_ENDPOINT, 'Employee & Diversity', { metric: 'employees_diversity' })"
-            >
-              <SectionHeader variant="caption" title="Employee Wellbeing" :level="3" />
-              <div class="space-y-3 mt-4">
-                <div class="flex justify-between items-center py-2 border-b border-outline-gray-1">
-                  <span class="text-sm text-ink-gray-6">Satisfaction Score</span>
-                  <span class="font-semibold text-ink-gray-8">{{ formatCount(employeeWellbeing.employee_satisfaction_score) }}/5</span>
+        <div v-show="tabIndex === 2" class="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+          <section v-for="card in socialCards" :key="card.title" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4">
+            <SectionHeader variant="caption" :title="card.title" :level="2">
+              <template #actions>
+                <button
+                  type="button"
+                  class="text-sm font-medium text-accent-strong underline underline-offset-2"
+                  @click="drillDown.open(ESG_ENDPOINT, card.drill.title, { metric: card.drill.metric })"
+                >{{ card.drill.action }}</button>
+              </template>
+            </SectionHeader>
+            <div v-for="group in card.groups" :key="group.title" class="mt-4">
+              <h3 class="text-sm font-medium text-ink-gray-8">{{ group.title }}</h3>
+              <dl class="mt-1 divide-y divide-outline-gray-1">
+                <div v-for="row in group.rows" :key="row.label" class="flex items-center justify-between gap-4 py-2 text-sm">
+                  <dt class="text-ink-gray-7">{{ row.label }}</dt>
+                  <dd class="tnum font-semibold text-ink-gray-9">
+                    <StatusDot v-if="row.severity" :severity="row.severity" :label="row.value" />
+                    <template v-else>{{ row.value }}</template>
+                  </dd>
                 </div>
-                <div class="flex justify-between items-center py-2 border-b border-outline-gray-1">
-                  <span class="text-sm text-ink-gray-6">Work-Life Balance</span>
-                  <span class="font-semibold text-ink-gray-8">{{ formatCount(employeeWellbeing.work_life_balance_score) }}/5</span>
-                </div>
-                <div class="flex justify-between items-center py-2">
-                  <span class="text-sm text-ink-gray-6">Wellness Program Enrollment</span>
-                  <span class="font-semibold text-ink-gray-8">{{ formatPercent(employeeWellbeing.wellness_program_enrollment) }}</span>
-                </div>
-              </div>
-
-              <SectionHeader variant="caption" title="Diversity &amp; Inclusion" :level="3" class="mt-6" />
-              <div class="space-y-3 mt-4">
-                <div class="flex justify-between items-center py-2 border-b border-outline-gray-1">
-                  <span class="text-sm text-ink-gray-6">Inclusion Index</span>
-                  <span class="font-semibold text-ink-gray-8">{{ formatCount(diversityMetrics.inclusion_index) }}/10</span>
-                </div>
-                <div class="flex justify-between items-center py-2 border-b border-outline-gray-1">
-                  <span class="text-sm text-ink-gray-6">Diverse Hiring</span>
-                  <span class="font-semibold text-ink-gray-8">{{ formatPercent(diversityMetrics.diverse_hiring_pct) }}</span>
-                </div>
-                <div class="flex justify-between items-center py-2">
-                  <span class="text-sm text-ink-gray-6">Diversity Training Completion</span>
-                  <span class="font-semibold text-ink-gray-8">{{ formatPercent(diversityMetrics.diversity_training_completion) }}</span>
-                </div>
-              </div>
-            </button>
-
-            <button
-              class="bg-surface-white rounded-lg border border-outline-gray-1 p-6 text-left w-full cursor-pointer hover:bg-surface-gray-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-3 motion-reduce:transition-none transition-colors"
-              @click="drillDown.open(ESG_ENDPOINT, 'Supplier Count', { metric: 'supplier_count' })"
-            >
-              <SectionHeader variant="caption" title="Community Impact" :level="3" />
-              <div class="space-y-3 mt-4">
-                <div class="flex justify-between items-center py-2 border-b border-outline-gray-1">
-                  <span class="text-sm text-ink-gray-6">Volunteer Participation</span>
-                  <span class="font-semibold text-ink-gray-8">{{ formatPercent(communityMetrics.volunteer_participation_pct) }}</span>
-                </div>
-                <div class="flex justify-between items-center py-2 border-b border-outline-gray-1">
-                  <span class="text-sm text-ink-gray-6">Local Supplier Spend</span>
-                  <span class="font-semibold text-ink-gray-8">{{ formatPercent(communityMetrics.local_supplier_spend_pct) }}</span>
-                </div>
-                <div class="flex justify-between items-center py-2">
-                  <span class="text-sm text-ink-gray-6">Community Partnerships</span>
-                  <span class="font-semibold text-ink-gray-8">{{ formatCount(communityMetrics.community_partnerships) }}</span>
-                </div>
-              </div>
-
-              <SectionHeader variant="caption" title="Health &amp; Safety" :level="3" class="mt-6" />
-              <div class="space-y-3 mt-4">
-                <div class="flex justify-between items-center py-2 border-b border-outline-gray-1">
-                  <span class="text-sm text-ink-gray-6">Safety Culture Index</span>
-                  <span class="font-semibold text-ink-gray-8">{{ formatCount(safetyMetrics.safety_culture_index) }}/10</span>
-                </div>
-                <div class="flex justify-between items-center py-2 border-b border-outline-gray-1">
-                  <span class="text-sm text-ink-gray-6">Safety Training Completion</span>
-                  <span class="font-semibold text-ink-gray-8">{{ formatPercent(safetyMetrics.safety_training_completion_pct) }}</span>
-                </div>
-                <div class="flex justify-between items-center py-2 border-b border-outline-gray-1">
-                  <span class="text-sm text-ink-gray-6">Workplace Inspection Score</span>
-                  <span class="font-semibold text-ink-gray-8">{{ formatCount(safetyMetrics.workplace_inspection_score) }}/10</span>
-                </div>
-                <div class="flex justify-between items-center py-2">
-                  <span class="text-sm text-ink-gray-6">Lost Time Injuries</span>
-                  <Badge
-                    v-bind="severityBadge(safetyMetrics.lost_time_injury_rate == null ? 'none' : safetyMetrics.lost_time_injury_rate === 0 ? 'low' : 'critical')"
-                    :label="formatCount(safetyMetrics.lost_time_injury_rate)"
-                    size="sm"
-                  />
-                </div>
-              </div>
-            </button>
-          </div>
+              </dl>
+            </div>
+          </section>
         </div>
 
         <div v-show="tabIndex === 3">
-          <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <!-- Governance Score Cards (deliberate flat treatment replacing the broken violet panel) -->
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader variant="caption" title="Governance Scores" :level="3" />
-              <div class="space-y-6 mt-4">
-                <div class="text-center p-4 bg-surface-gray-1 rounded-lg">
-                  <div class="text-4xl font-bold text-ink-gray-9 mb-1">{{ formatCount(governanceScore.ethics_score) }}</div>
-                  <div class="text-sm text-ink-gray-6">Ethics &amp; Compliance Score</div>
-                  <Badge
-                    class="mt-2"
-                    v-bind="severityBadge(scoreSev(governanceScore.ethics_score))"
-                    :label="severityBadge(scoreSev(governanceScore.ethics_score)).label"
-                    size="sm"
-                  />
+          <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4">
+            <SectionHeader variant="caption" title="Governance scores" hint="Score out of 100, higher is better. The tick marks the 85-point threshold." :level="2" />
+            <ul class="mt-4 space-y-4">
+              <li v-for="row in governanceBars" :key="row.label">
+                <div class="mb-1 flex justify-between text-sm font-medium">
+                  <span class="text-ink-gray-7">{{ row.label }}</span>
+                  <span class="tnum text-ink-gray-9">{{ row.text }}</span>
                 </div>
-                <div class="text-center p-4 bg-surface-gray-1 rounded-lg">
-                  <div class="text-4xl font-bold text-ink-gray-9 mb-1">{{ formatCount(governanceScore.risk_score) }}</div>
-                  <div class="text-sm text-ink-gray-6">Risk Management Score</div>
-                  <Badge
-                    class="mt-2"
-                    v-bind="severityBadge(scoreSev(governanceScore.risk_score))"
-                    :label="severityBadge(scoreSev(governanceScore.risk_score)).label"
-                    size="sm"
-                  />
+                <div class="relative h-1.5 w-full rounded-full bg-surface-gray-2" role="img" :aria-label="`${row.label}: ${row.text}`">
+                  <div class="h-1.5 rounded-full bg-accent" :style="{ width: Math.min(row.value || 0, 100) + '%' }"></div>
+                  <div v-if="row.target != null" class="absolute -top-0.5 h-2.5 w-px bg-surface-gray-9" :style="{ left: row.target + '%' }"></div>
                 </div>
-                <div class="text-center p-4 bg-surface-gray-1 rounded-lg">
-                  <div class="text-4xl font-bold text-ink-gray-9 mb-1">{{ formatCount(governanceScore.transparency_score) }}</div>
-                  <div class="text-sm text-ink-gray-6">Transparency Score</div>
-                </div>
-              </div>
-            </div>
-
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader variant="caption" title="Governance Overview" :level="3" />
-              <div class="space-y-4 mt-4">
-                <div>
-                  <div class="flex justify-between text-sm font-medium mb-2">
-                    <span class="text-ink-gray-7">Ethics &amp; Compliance</span>
-                    <span class="text-ink-gray-8">{{ formatCount(governanceScore.ethics_score) }}/100</span>
-                  </div>
-                  <div class="w-full bg-surface-gray-2 rounded-full h-4">
-                    <div
-                      class="h-4 rounded-full motion-reduce:transition-none transition-all"
-                      :class="severityFill(scoreSev(governanceScore.ethics_score))"
-                      :style="{ width: Math.min(governanceScore.ethics_score || 0, 100) + '%' }"
-                      role="img"
-                      :aria-label="severityAria('Ethics score', scoreSev(governanceScore.ethics_score), governanceScore.ethics_score)"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <div class="flex justify-between text-sm font-medium mb-2">
-                    <span class="text-ink-gray-7">Risk Management</span>
-                    <span class="text-ink-gray-8">{{ formatCount(governanceScore.risk_score) }}/100</span>
-                  </div>
-                  <div class="w-full bg-surface-gray-2 rounded-full h-4">
-                    <div
-                      class="h-4 rounded-full motion-reduce:transition-none transition-all"
-                      :class="severityFill(scoreSev(governanceScore.risk_score))"
-                      :style="{ width: Math.min(governanceScore.risk_score || 0, 100) + '%' }"
-                      role="img"
-                      :aria-label="severityAria('Risk management score', scoreSev(governanceScore.risk_score), governanceScore.risk_score)"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <div class="flex justify-between text-sm font-medium mb-2">
-                    <span class="text-ink-gray-7">Transparency</span>
-                    <span class="text-ink-gray-8">{{ formatCount(governanceScore.transparency_score) }}/100</span>
-                  </div>
-                  <div class="w-full bg-surface-gray-2 rounded-full h-4">
-                    <div
-                      class="bg-surface-gray-4 h-4 rounded-full motion-reduce:transition-none transition-all"
-                      :style="{ width: Math.min(governanceScore.transparency_score || 0, 100) + '%' }"
-                      role="img"
-                      :aria-label="`Transparency: ${governanceScore.transparency_score || 0}%`"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
+              </li>
+            </ul>
+          </section>
         </div>
 
         <div v-show="tabIndex === 4">
-          <ListView
-            v-if="recommendations.length > 0"
-            class="mt-4 list-ink-fix"
-            :style="{ height: esgRecListHeight }"
-            :columns="esgRecColumns"
-            :rows="esgRecRows"
-            row-key="key"
-            :options="{ selectable: false, showTooltip: true, rowHeight: 40 }"
-          >
-            <template #cell="{ column, row, item }">
-              <Badge
-                v-if="column.key === 'priority' && row.priority"
-                v-bind="severityBadge(prioritySeverity(row.priority))"
-                size="sm"
-              />
-              <span v-else class="truncate">{{ column.getLabel ? column.getLabel({ row }) : item }}</span>
-            </template>
-          </ListView>
-          <div v-else class="bg-surface-white rounded-lg border border-outline-gray-1 p-12 text-center text-ink-gray-6">
-            <p class="text-sm">No recommendations available. Refresh to generate insights.</p>
+          <div v-if="recommendations.length" class="overflow-x-auto">
+            <List
+              class="list-row-px-3 min-w-[48rem] rounded-lg border border-outline-gray-1 bg-card text-sm"
+              :columns="recTracks"
+            >
+              <ListHeader class="[&>*]:text-ink-gray-7">
+                <ListHeaderCell v-for="column in recColumns" :key="column.key">{{ column.label }}</ListHeaderCell>
+              </ListHeader>
+              <ListRows :items="recommendations" row-key="key">
+                <template #default="{ item: row }">
+                  <ListRow class="h-10">
+                    <ListCell v-for="column in recColumns" :key="column.key" class="text-ink-gray-8">
+                      <StatusDot
+                        v-if="column.key === 'priority' && row.priority"
+                        :severity="prioritySeverity(row.priority)"
+                        :label="row.priority"
+                      />
+                      <span
+                        v-else
+                        class="truncate"
+                        :title="column.getLabel ? column.getLabel({ row }) : String(row[column.key as keyof typeof row] ?? '')"
+                      >{{ column.getLabel ? column.getLabel({ row }) : row[column.key as keyof typeof row] }}</span>
+                    </ListCell>
+                  </ListRow>
+                </template>
+              </ListRows>
+            </List>
           </div>
+          <p v-else class="text-sm text-ink-gray-7">No recommendations yet. Refresh to generate them.</p>
         </div>
 
+        <p v-if="data" class="text-xs text-ink-gray-7">{{ sourceNote }}</p>
       </div>
+
+      <template #empty>
+        <div v-if="notImplemented" class="w-full min-w-0 self-start pb-16 md:pb-24 md:pr-16">
+          <OverviewTemplate :brief="unavailableBrief" empty>
+            <template #empty>
+              <OverviewEmptyState
+                :icon="Leaf"
+                title="No ESG score to show yet"
+                text="A score would have to be invented, so none is shown. The page stays empty until the scoring engine reads real records from this site."
+                :steps="[
+                  'Carbon, energy and waste',
+                  'Workforce safety and diversity',
+                  'Ethics and audit coverage',
+                ]"
+                :action="{ label: 'See supplier spend on Procurement', to: '/procurement-intelligence' }"
+              />
+            </template>
+          </OverviewTemplate>
+        </div>
+        <p v-else class="text-sm text-ink-gray-7">No data available.</p>
+      </template>
     </IntelligenceDashboardShell>
 
     <IntelligenceDrillDown

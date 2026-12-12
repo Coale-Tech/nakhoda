@@ -14,81 +14,65 @@
  * formula, cross-checked against the same `colors.json`.
  */
 :root {
-	/* Page canvas / card. `surface-gray-1` (lightMode gray/50) recedes a hair
-	   behind `surface-white` (neutral white) cards — frappe-ui's own light
-	   elevation direction: higher card fill, lower page fill. 1.06:1 apart;
-	   the hairline border does the rest of the separation, same as before. */
+	/* Coale Insights tokens, verbatim from insights/frontend/src2/index.css. */
 	--app-canvas: #f8f8f8; /* = --surface-gray-1 */
 	--app-card: #ffffff; /* = --surface-white */
-
-	/* Accent. frappe-ui's own blue family, lightMode/blue/700 — the first
-	   step in that ramp that clears AA text (blue/600 is 4.03:1 on canvas,
-	   fails). 4.72:1 canvas / 5.01:1 card. */
-	--app-accent: #0070cc;
-	/* Hover/emphasis: darker, lightMode/blue/800. 6.46:1 canvas / 6.86:1 card. */
+	--app-accent: #0070cc; /* blue-700 */
 	--app-accent-strong: #005ca3;
-	/* Active-nav fill, card hover: lightMode/blue/50 (= surface-blue-1). */
 	--app-accent-soft: #f2f9ff;
-
-	/* Secondary highlight: frappe-ui's orange family (no semantic ink-orange
-	   exists, so this stays a literal token). lightMode/orange/700, sparing
-	   use only — featured/secondary-CTA emphasis, never a risk-state colour.
-	   5.13:1 canvas / 5.44:1 card. */
 	--app-highlight: #bd3e0c;
 
-	/* Status, text-safe. Espresso's SEMANTIC status inks fail AA as body text
-	   (ink-green-3 4.06:1, ink-blue-2 3.34:1, ink-amber-3 3.16:1 — measured
-	   against the installed palette). The RAW `-700` steps clear it. All
-	   >= 4.5:1 on both canvas and card. */
-	--app-pos: #137949; /* green-700  5.12 canvas / 5.44 card */
-	--app-warn: #b35309; /* amber-700  4.76 canvas / 5.05 card */
-	--app-neg: #b52a2a; /* red-700    5.94 canvas / 6.31 card */
+	/* Status, text-safe (>= 4.5:1 on canvas and card). */
+	--app-pos: #137949;
+	--app-warn: #b35309;
+	--app-neg: #b52a2a;
 
-	/* Status, non-text fills for bars, series, and indicators. WCAG asks 3:1
-	   of graphics, not 4.5:1, so these keep the mid-scale saturation that
-	   makes a chart readable. Never use them for text. */
-	--app-pos-fill: #278f5e; /* green-600 */
-	--app-warn-fill: #db7706; /* amber-600 */
-	--app-on-warn-fill: #1c1917; /* text ON the amber fill: 5.7:1 on amber-600, 8.6:1 on amber-500; white is 3.2:1 on amber-600 */
-	--app-neg-fill: #cc2929; /* red-600 */
-	--app-info-fill: #0070cc; /* = accent, one blue everywhere */
-	--app-muted-fill: #7c7c7c; /* gray-600 — gray-400/500 both fail 3:1 here */
+	/* Status, non-text fills for bars, series, indicators. */
+	--app-pos-fill: #278f5e;
+	--app-warn-fill: #db7706;
+	--app-on-warn-fill: #1c1917;
+	--app-neg-fill: #cc2929;
+	--app-info-fill: #0070cc;
+	--app-muted-fill: #7c7c7c;
+
+	/* Severity washes for the verdict hero. */
+	--app-neg-wash: #fff1f1;
+	--app-warn-wash: #fff7ec;
+	--app-pos-wash: #effaf4;
+	--app-hairline: var(--outline-gray-1);
+	--font-ui: InterVar, ui-sans-serif, system-ui, sans-serif;
+	--font-display: var(--font-ui);
+
+	/* Insights leaves frappe-ui's `ink-gray-4` / `ink-gray-5` as is (3.7 to 4.1:1 on the grey wells);
+	   they carry tab labels, timestamps and placeholders, so they are held at 4.5:1 here. */
+	--ink-gray-4: #6e6e6e;
+	--ink-gray-5: #666666;
 }
 
 [data-theme='dark'] {
-	/* Canvas / card inverts direction on purpose: frappe-ui's dark ramp makes
-	   HIGHER surface tiers LIGHTER (elevation reads as "closer to a light
-	   source"), so canvas is the darkest available token (`surface-white`,
-	   darkMode/gray/900) and card is one step lighter (`surface-gray-1`,
-	   darkMode/gray/700) — genuinely elevated, not just bordered. 1.22:1 apart. */
 	--app-canvas: #0f0f0f; /* = --surface-white (dark) */
 	--app-card: #232323; /* = --surface-gray-1 (dark) */
-
-	/* Accent: darkMode/blue/400. 5.92:1 canvas / 4.85:1 card. */
 	--app-accent: #3294e3;
-	/* Hover/emphasis: LIGHTER than the base accent here, not darker — on a
-	   dark surface, brighter reads as "more". darkMode/blue/300.
-	   8.01:1 canvas / 6.56:1 card. */
 	--app-accent-strong: #5aaef2;
-	/* Active-nav fill, card hover: darkMode/blue/900 (= surface-blue-1 dark). */
 	--app-accent-soft: #0e2037;
-
-	/* Secondary highlight: darkMode/orange/300, lighter than the light-mode
-	   step for the same reason accent-strong flips. 5.76:1 canvas / 4.72:1 card. */
 	--app-highlight: #de6d1b;
 
-	/* Status, text-safe. Reused from lightMode's mid-scale steps: on a dark
-	   surface those clear AA, where the `-700` steps tuned for light-on-white
-	   text invert to failing. */
-	--app-pos: #46b37e; /* green-500 (light ramp)  7.31 canvas / 5.99 card */
-	--app-warn: #e79913; /* amber-500 (light ramp)  8.18 canvas / 6.71 card */
-	--app-neg: #f79596; /* red-400 (light ramp)    8.85 canvas / 7.26 card */
+	--app-pos: #46b37e;
+	--app-warn: #e79913;
+	--app-neg: #f79596;
 
 	--app-pos-fill: #46b37e;
 	--app-warn-fill: #e79913;
 	--app-neg-fill: #cc2929;
-	--app-info-fill: #3294e3; /* = accent */
-	--app-muted-fill: #808080; /* gray-300 (dark ramp)  4.85 canvas / 3.98 card */
+	--app-info-fill: #3294e3;
+	--app-muted-fill: #808080;
+
+	--app-neg-wash: #2a1517;
+	--app-warn-wash: #2a2010;
+	--app-pos-wash: #11241a;
+
+	--ink-gray-4: #949494;
+	--ink-gray-5: #999999;
 }
 
 /**
@@ -102,8 +86,8 @@
  * A near-zero duration rather than `none` so transitionend / animationend
  * listeners still fire and nothing waits forever on an event that never lands.
  *
- * Charts are the one case CSS cannot cover: ECharts animates on a canvas via its
- * own loop, so that preference is plumbed through
+ * Charts are the one case CSS cannot cover: ECharts animates through its own
+ * loop, so that preference is plumbed through
  * `composables/usePrefersReducedMotion.ts` into
  * `intelligence/components/IntelligenceChart.vue`.
  */
@@ -119,18 +103,37 @@
 }
 
 /**
- * Let crowded tab strips scroll instead of wrapping.
+ * Crowded tab strips scroll inside themselves instead of widening the page.
  *
- * frappe-ui's TabList already sets `overflow-x-auto`, so the strip is willing to
- * scroll, but its tab buttons are flex children and flex children shrink by
- * default. On a 375px phone that meant "Cash Flow" wrapped onto two lines and
- * "Payables" was clipped mid-word rather than the strip becoming scrollable.
+ * frappe-ui 1.2's underline TabList is a plain `flex` with no overflow handling,
+ * and its tab buttons are flex children, which shrink by default. Unshrunk and
+ * unwrapped (below), 8+ tabs run to 600-1200px, so on a 390px phone and a 768px
+ * tablet the strip pushed the document itself sideways. The strip is now its own
+ * scroller, and the Tabs root above it may shrink below its content (`min-width: 0`)
+ * so a flex or grid parent cannot be held open by it.
  *
  * Done here rather than through frappe-ui's `tab-item` slot deliberately: that
  * slot would require re-implementing frappe-ui's own button styling, including
- * selected and hover states, at all 21 call sites. Two properties on a
- * third-party internal is the smaller and more honest change.
+ * selected and hover states, at all 21 call sites.
+ *
+ * The active-tab underline is a 1px bar translated 1px below the padding box, over
+ * the rail's border. `overflow` clips at the padding box, so the bar is lifted into
+ * it (translate 0): it then sits on the rail, one pixel higher, and stays visible.
  */
+[data-orientation='horizontal']:has(> [data-slot='tab-list']) {
+	min-width: 0;
+	max-width: 100%;
+}
+[data-slot='tab-list'][data-variant='underline'] {
+	min-width: 0;
+	max-width: 100%;
+	overflow-x: auto;
+	overflow-y: hidden;
+	scrollbar-width: thin;
+}
+[data-slot='tab-list'][data-variant='underline'] > [data-slot='tab-indicator'] {
+	--tw-translate-y: 0px;
+}
 [role='tablist'] [role='tab'],
 [role='tablist'] > button {
 	flex-shrink: 0;
@@ -138,111 +141,81 @@
 }
 
 /**
- * Correct frappe-ui's inactive tab label contrast to meet WCAG AA.
+ * frappe-ui 1.2 inverted the meaning of its chromatic ink steps. `ink-<hue>-1`
+ * to `-4` are now pale tints (light) or deep shades (dark) meant to sit ON a solid
+ * fill, and the app's older `text-ink-red-4`, `text-ink-green-3`,
+ * `text-ink-blue-2` and friends, written against the previous palette, measure
+ * 1.2 to 2.6:1 as text. Measured on white / the dark card:
+ *   ink-red-4 2.17 / 2.48, ink-green-3 1.43 / 2.61, ink-amber-3 1.28 / 2.68,
+ *   ink-blue-2 1.24 / 1.68, ink-blue-3 1.43 / 2.22, ink-blue-6 4.19 (light).
+ * The variables themselves must stay: frappe-ui's own tinted Button variants pair
+ * `text-ink-red-4` with `bg-surface-red-2`. So the legacy utilities are remapped
+ * here, once, onto the AA-checked `--app-*` status inks above (`button` is
+ * excluded for the same reason). `text-ink-<hue>-7/-8/-9` already pass; leave them.
+ * `utils/tokenContrast.spec.ts` pins every value on every surface.
+ */
+.text-ink-red-3:not(button),
+.text-ink-red-4:not(button),
+.text-ink-red-6:not(button) {
+	color: var(--app-neg);
+}
+.text-ink-green-3:not(button) {
+	color: var(--app-pos);
+}
+.text-ink-amber-3:not(button) {
+	color: var(--app-warn);
+}
+.text-ink-blue-2:not(button),
+.text-ink-blue-3:not(button),
+.text-ink-blue-6:not(button),
+.hover\:text-ink-blue-3:hover:not(button) {
+	color: var(--app-accent-strong);
+}
+
+/**
+ * One keyboard focus ring for the whole app (WCAG 2.4.7 asks 3:1 against the
+ * surface it sits on; the accent is >= 3.6:1 on every surface in both themes).
  *
- * frappe-ui's TabList paints inactive tab labels with `--ink-gray-5`, which
- * measures 3.98:1 (dark) / 3.93:1 (light) against the surface — both below AA's
- * 4.5:1 threshold for 14px text. Using `--ink-gray-6` (6.73:1 dark / 7.81:1
- * light) fixes it. The markup is frappe-ui-internal and unreachable from
- * component classes, so the override lives here.
- */
-[role='tablist'] > button[role='tab'][aria-selected='false'] {
-	color: var(--ink-gray-6);
-}
-
-/**
- * Same defect, different frappe-ui component: `ListHeaderItem.vue:8` hardcodes
- * `text-ink-gray-5` on every column label, measuring 3.76:1 (light) / 3.59:1
- * (dark) — below AA for 14px text. The class sits in `node_modules`, so the
- * only reachable fix is an override keyed on a wrapper class the consumer
- * passes to `ListView`.
- *
- * Deliberately scoped to `.list-ink-fix` rather than applied to every
- * `ListView`: the settings and data-source lists carry the same failure, but
- * silently restyling four unrelated screens is a bigger change than the one
- * being made here. Add the class where the contrast is being fixed on purpose.
- */
-.list-ink-fix .text-ink-gray-5 {
-	color: var(--ink-gray-6);
-}
-
-/**
- * Same opt-in fix for a whole dashboard. Two small-text ink tokens fall under AA
- * on a white or tinted card: `ink-gray-5` 4.17:1 and `ink-red-3` 4.42:1 (light),
- * including frappe-ui's own FormControl label. Step each down a shade. Add
- * `ink-fix` to a page root once its text has been measured; it is not applied
- * app-wide. `ink-blue-3` (3.97-4.28:1) has no darker shade in Espresso, so it stays.
- */
-.ink-fix .text-ink-gray-5 {
-	color: var(--ink-gray-6);
-}
-.ink-fix .text-ink-red-3 {
-	color: var(--text-ink-red-4);
-}
-
-/**
- * frappe-ui's Tabs and TabButtons ship `focus:outline-none` with no replacement,
- * so keyboard focus on every dashboard's tab strip and Actuals/Planning switch is
- * invisible (WCAG 2.4.7). Inset so `overflow-x-auto` strips don't clip it; the
- * extra `button` keeps specificity above the utility. `data-input` is set by
- * main.js: headless-ui focuses a clicked tab by script, which Chrome treats as
+ * Many components and every dashboard page ship Tailwind's `outline-none` or
+ * `focus-visible:outline-none`, which sit in the utilities layer and cancel
+ * frappe-ui's own base-layer `:focus-visible` outline. Unlayered CSS beats any
+ * layered rule, so this one cannot be switched off from a class: page code just
+ * deletes its `focus-visible:outline-none` and gets the ring. `data-input` is set
+ * by main.js: headless-ui focuses a clicked tab by script, which Chrome treats as
  * :focus-visible, so the pseudo-class alone would ring mouse clicks.
  */
+[data-input='keyboard'] :focus-visible {
+	outline: 2px solid var(--app-accent);
+	outline-offset: 2px;
+}
+
+/* Tabs and the Actuals/Planning switch sit in `overflow-x-auto` strips that would
+   clip an outset ring, so theirs is inset. The extra `button` keeps specificity
+   above the rule above. */
 [data-input='keyboard'] button[role='tab']:focus-visible,
 [data-input='keyboard'] button[role='radio']:focus-visible {
-	outline: 2px solid var(--ink-gray-9);
+	outline: 2px solid var(--app-accent);
 	outline-offset: -2px;
 }
 
-/**
- * Correct frappe-ui's hardcoded chart minimums for a responsive layout.
- *
- * `frappe-ui/src/components/Charts/ECharts.vue` sizes its container with
- * `min-w-[400px] min-h-[300px]`. Both fail silently on this surface, because the
- * app shell is `overflow-hidden`: an oversized chart is cut off with nothing to
- * scroll, and the page never reports overflow.
- *
- * The width floor is released at every size, not just on phones. It is
- * unsatisfiable well into desktop territory: measured at 1024x768 a chart in a
- * two-column grid had a 364px cell and rendered 400px, bleeding 37px; at 375px
- * it bled 74px past the viewport. Every chart container here is a responsive
- * grid cell, and ECharts renders correctly far below 400px, so a fixed floor
- * buys nothing and breaks real layouts. Charts also each carry an `.sr-only`
- * table, so narrow rendering never costs access to the data.
- *
- * `!important` is needed because Tailwind's arbitrary-value classes carry the
- * same specificity as this attribute selector; matching the reduced-motion reset
- * above rather than escalating selector weight.
- *
- * `[_echarts_instance_]` is the attribute ECharts stamps on its own container,
- * so every chart is covered without opting in, and frappe-ui's ResizeObserver
- * re-renders each one to the corrected box.
- */
-[_echarts_instance_] {
-	min-width: 0 !important;
+/* The skip link focuses <main> by script; the region itself is not a control, so it
+   gets no ring (ID specificity beats the global rule). */
+#main-content:focus-visible {
+	outline: none;
 }
 
-@media (max-width: 767px) {
-	[_echarts_instance_] {
-		/* Lower the 300px height floor rather than remove it. Zeroing it collapsed
-		   charts to 16px wherever a parent had no definite height, because
-		   frappe-ui's container is `h-full` and the floor was the only thing
-		   giving it size. 8rem sits below every declared phone height on this
-		   surface (h-44/h-48/h-52) so it never fights them, while still
-		   guaranteeing a usable chart when the parent height is auto. */
-		min-height: 8rem !important;
-	}
+/* Dashboards scroll the document (App.vue), so the main column has no fixed height.
+   A page root that asks for `h-full` resolves to auto there; growing every child but
+   the phone top bar keeps such a page filling the screen. `overflow-x: clip` (not
+   `hidden`: no scroll container, so sticky headers keep working) stops one stray
+   wide child from giving the whole document a sideways scrollbar; a wide table
+   must still scroll inside its own wrapper to stay reachable. */
+.app-main-doc {
+	overflow-x: clip;
 }
-
-@media (max-height: 480px) {
-	[_echarts_instance_] {
-		/* Replace the 300px floor rather than remove it: zeroing the minimum let
-		   `h-full` collapse the chart to 48px. Equal min and max pin the height
-		   to exactly 55vh, about 206px on a 375px-tall landscape phone, which
-		   leaves the rest of the viewport for the surrounding context. */
-		min-height: 55vh !important;
-		max-height: 55vh;
-	}
+.app-main-doc > :not(header) {
+	flex-grow: 1;
+	flex-shrink: 0;
 }
 
 /*
@@ -255,10 +228,101 @@ table.sr-only {
 	position: fixed;
 }
 
+/* `font-feature-settings` alone left the computed `font-variant-numeric` at
+   `normal`, which the design inspector reads as proportional figures. */
 .tnum {
+	font-variant-numeric: tabular-nums;
 	font-feature-settings: 'tnum';
+}
+
+/**
+ * Panel heading: the small uppercase label Coale Insights puts on every card
+ * (`SectionHeader` caption variant). In the components layer so a page can still
+ * override it with a utility.
+ */
+@layer components {
+	.subhead {
+		font-size: 0.875rem;
+		font-weight: 600;
+		letter-spacing: 0.05em;
+		text-transform: uppercase;
+		line-height: 1.3;
+		color: var(--ink-gray-6);
+	}
+}
+
+/**
+ * Figures that shrink to their box instead of wrapping or truncating. `.fit-box`
+ * is a block child of a card (it stretches to the card's width, so inline-size
+ * containment cannot collapse it); `.fit-text` inside it scales with that width,
+ * between 1rem and `--fit-max`. 12cqi keeps a 12-character figure
+ * ("₹133,650,276") inside the box at any width. The `rem` line is the fallback
+ * for browsers without container query units.
+ */
+.fit-box {
+	container-type: inline-size;
+}
+.fit-text {
+	display: block;
+	white-space: nowrap;
+	/* A non-numeric value ("Not measured") that still cannot fit clips with its
+	   title as the full text, rather than running into the next card. */
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-family: var(--font-ui);
+	font-weight: 600;
+	letter-spacing: normal;
+	font-size: var(--fit-max, 1.5rem);
+	font-size: clamp(1rem, 12cqi, var(--fit-max, 1.5rem));
+	font-variant-numeric: tabular-nums;
 }
 
 .lucide {
 	stroke-width: 1.5;
+}
+
+/* One UI face and the Insights canvas for every dashboard. Unlayered, so it beats the
+   preset's base-layer `--surface-base`. */
+html,
+body,
+button,
+input,
+select,
+textarea {
+	font-family: var(--font-ui);
+}
+html,
+body,
+#app {
+	background-color: var(--app-canvas);
+}
+.font-display {
+	font-family: var(--font-display);
+}
+
+/* frappe-ui's inactive tab label (`ink-gray-5`) is under AA; Coale Insights steps it to `ink-gray-6`. */
+[role='tablist'] > button[role='tab'][aria-selected='false'] {
+	color: var(--ink-gray-6);
+}
+
+/* frappe-ui draws axis labels at 11px; 12px is the floor for product text. */
+.ic-chart svg text {
+	font-size: 12px !important;
+}
+
+/* Text-only buttons (view invoices, open …) are a 24px target, not the 18px of their line box. */
+button.underline-offset-2,
+button.hover\:underline {
+	min-block-size: 1.5rem;
+}
+
+/* Raised panels are a hairline only: no shadow (IBCS UN 3.2, no decoration). */
+
+/* Sidebar group titles: the small uppercase labels Coale Insights uses (EXECUTIVE, INTELLIGENCE). */
+[data-slot='sidebar-section'] h3 {
+	font-size: 0.6875rem;
+	font-weight: 500;
+	letter-spacing: 0.05em;
+	text-transform: uppercase;
+	color: var(--ink-gray-6);
 }

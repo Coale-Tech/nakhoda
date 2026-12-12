@@ -46,7 +46,7 @@ def strategic_finance_period(refresh: bool = False, date_filter: str = "fy") -> 
         date_filter = canonical_date_filter(date_filter)
         return cached_run(
             lambda: run_strategic_finance_period(date_filter),
-            cache_key=f"insights_ml_strategic_finance_period:{date_filter}",
+            cache_key=f"insights_ml_strategic_finance_period:v2:{date_filter}",
         )
     except (frappe.PermissionError, frappe.ServiceUnavailableError):
         raise

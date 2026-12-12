@@ -5,12 +5,12 @@
   rounded-lg/mt-1 in Financial, +label line in Risk, +sparkline in Executive)
   and the banned gradient blocks in Sales/Inventory.
 
-  Shape language follows Espresso guidance: cards use --border-radius-lg
-  + --card-shadow, so `rounded-lg shadow-sm`.
+  Shape language: cards are `rounded-lg` with a 1px border and no shadow; elevation
+  is reserved for overlays.
 
   Hierarchy is weight and scale, not colour (PRODUCT.md: "Typography carries
-  authority ... Colour is secondary"). Colour appears only as a severity badge
-  or a red delta, never as card decoration.
+  authority ... Colour is secondary"). Colour appears only as a severity dot or a
+  delta (`↑ 5.2% vs prior year`), never as card decoration.
 
   `min-w-0` on the root is load-bearing, not defensive. Grid items default to
   `min-width: auto`, which refuses to shrink below their content, so an
@@ -18,8 +18,8 @@
   neighbouring card at tablet widths. Measured on FinancialIntelligence at 768px.
 
   Pass `amount` + `currency` for money rather than a pre-formatted string: the
-  card knows its own width constraints and switches to compact notation on
-  phones, where exact figures cannot fit a 160px track. `value` remains for
+  card formats it compact (`mKES 316.9`, at most three integer digits) and keeps
+  the exact figure for the tooltip and assistive tech. `value` remains for
   non-money KPIs (percentages, counts, dates).
 
   The root is a static element, never `<component :is>`.
@@ -31,7 +31,7 @@
   collapsed into the Button's single slot wrapper. Measured on
   StrategicFinanceIntelligence at 375px.
 
-  A div with explicit button semantics also keeps the Badge out of a native
+  A div with explicit button semantics also keeps the status mark out of a native
   <button>, which would be invalid the moment a card holds a link.
 
   Keep this comment outside <template>: a comment before the root element makes
@@ -45,9 +45,9 @@
     :class="[
       variant === 'tile'
         ? 'bg-surface-gray-1 text-center'
-        : 'border border-outline-gray-1 bg-card text-left',
+        : 'border border-outline-gray-1 bg-card text-left shadow-sm',
       clickable
-        ? 'cursor-pointer transition-colors duration-150 motion-reduce:duration-0 hover:border-accent hover:bg-accent-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-3'
+        ? 'cursor-pointer hover:border-accent hover:bg-accent-soft'
         : '',
     ]"
     @click="clickable ? $emit('click') : undefined"
@@ -68,13 +68,7 @@
         green "Low" badge onto a card that reads "Unavailable". A verdict about
         data that never arrived is still a false verdict.
       -->
-      <Badge
-        v-if="severity && severity !== 'none' && !error && !loading"
-        v-bind="badge"
-        :label="badge.label"
-        size="sm"
-        class="shrink-0"
-      />
+      <Badge v-if="showSeverity" v-bind="badge" :label="badge.label" size="sm" class="shrink-0" />
     </div>
 
     <SkeletonBlock v-if="loading" class="h-7 w-28" />
@@ -86,7 +80,7 @@
     -->
     <span
       v-else-if="error"
-      class="flex min-w-0 items-center gap-1.5 text-2xl font-semibold leading-tight text-ink-gray-6"
+      class="flex min-w-0 items-center gap-1.5 text-xl font-semibold leading-tight text-ink-gray-6"
       :title="error"
     >
       <!-- `warn-fill`, not `warn`: the preset scopes the `-fill` steps to
@@ -97,15 +91,19 @@
       <span aria-hidden="true">Unavailable</span>
       <span class="sr-only">{{ label }} unavailable: {{ error }}</span>
     </span>
+    <!--
+      `fit-box` / `fit-text` (styles.css) shrink the figure to the card's width
+      instead of wrapping or truncating it: a number must never break mid-digit
+      or run into its neighbour. `tnum` keeps columns of cards aligned.
+    -->
     <span
       v-else
-      class="tnum block break-words font-semibold leading-tight text-ink-gray-9"
-      :class="variant === 'tile' ? 'text-xl' : 'text-2xl'"
+      class="fit-box tnum block font-semibold leading-tight text-ink-gray-9"
       :title="exactValue"
     >
       <!-- Sighted readers get the compact figure that fits; assistive tech gets
            the exact one, so precision is never lost to a layout constraint. -->
-      <span aria-hidden="true">{{ displayValue }}</span>
+      <span class="fit-text" :style="{ '--fit-max': variant === 'tile' ? '1.25rem' : '1.5rem' }" aria-hidden="true">{{ displayValue }}</span>
       <span class="sr-only">{{ exactValue }}</span>
     </span>
 
@@ -114,14 +112,15 @@
       class="flex min-w-0 items-baseline gap-2"
     >
       <span v-if="hasDelta" class="tnum shrink-0 text-sm font-medium" :class="deltaClass">
-        {{ deltaGlyph(delta) }}{{ formattedDelta }}
+        {{ formattedDelta }}
       </span>
+      <span v-if="hasDelta && deltaBasis" class="min-w-0 text-sm text-ink-gray-6">{{ DELTA_BASIS_TEXT[deltaBasis] }}</span>
       <!-- Target sits before the free-text sublabel: a benchmark is the thing
            that makes the figure judgeable, so it should not be pushed out by
            prose. Callers previously faked this by writing the benchmark into
            `sublabel` as a string, which no severity could ever read. -->
-      <span v-if="formattedTarget" class="tnum shrink-0 text-sm text-ink-gray-5">
-        Target {{ formattedTarget }}
+      <span v-if="formattedTarget" class="tnum shrink-0 text-sm text-ink-gray-5" title="Target">
+        PL {{ formattedTarget }}
       </span>
       <span v-if="sublabel" class="min-w-0 break-words text-sm text-ink-gray-6">{{ sublabel }}</span>
     </div>
@@ -142,9 +141,8 @@
 import { Badge } from 'frappe-ui'
 import { AlertTriangle } from 'lucide-vue-next'
 import { computed } from 'vue'
-import { useBreakpoint } from '../composables/useBreakpoint'
-import { formatMoney, formatPercent } from '../utils/format'
-import { deltaGlyph, deltaInk, severityBadge, type Severity } from '../utils/status'
+import { DELTA_BASIS_TEXT, fmtChange, fmtMoney, fmtPct } from '../utils/format'
+import { deltaInk, severityBadge, type Severity } from '../utils/status'
 import SkeletonBlock from './SkeletonBlock.vue'
 
 const props = withDefaults(
@@ -202,6 +200,10 @@ const props = withDefaults(
      * anything other than free text.
      */
     target?: number | string
+    /** Scenario the delta is measured against, printed as `vs prior year`. */
+    deltaBasis?: 'PY' | 'PL' | 'FC'
+    /** Unit of `delta`: `'%'` (default) or `'pp'` for percentage points. */
+    deltaUnit?: '%' | 'pp'
     severity?: Severity
     /**
      * `tile` is the dense inner readout used inside a section, as opposed to
@@ -228,8 +230,6 @@ const props = withDefaults(
 )
 
 defineEmits<{ click: [] }>()
-
-const { isPhone } = useBreakpoint()
 
 const isMoney = computed(() => props.amount !== undefined && props.amount !== null)
 
@@ -264,44 +264,50 @@ function plain(value: string | number | null | undefined): string {
 }
 
 /** A percentage renders identically compact and exact: it is already short. */
-const percentValue = computed(() =>
-  Number.isFinite(props.percent) ? formatPercent(props.percent as number) : NO_VALUE,
-)
+const percentValue = computed(() => fmtPct(props.percent))
 
-/** What the eye sees: compact on phones where a 160px track cannot hold exact. */
+/** What the eye sees: the full figure in the currency's standard format (`₹34,69,659`); `fit-text` shrinks it to the card. */
 const displayValue = computed(() => {
   if (isPercent.value) return percentValue.value
   if (!isMoney.value) return plain(props.value)
-  return formatMoney(props.amount, props.currency, { compact: isPhone.value })
+  return fmtMoney(props.amount, props.currency)
 })
 
 /** What assistive tech and the tooltip get: always the exact figure. */
 const exactValue = computed(() => {
   if (isPercent.value) return percentValue.value
   if (!isMoney.value) return plain(props.value)
-  return formatMoney(props.amount, props.currency)
+  return fmtMoney(props.amount, props.currency)
 })
 
+/**
+ * A mark only where something needs doing. "Low" beside a healthy figure was read
+ * as "low" the number; the figure and its delta already say "fine".
+ */
 const badge = computed(() => severityBadge(props.severity))
+const showSeverity = computed(
+  () => !!props.severity && !['none', 'low'].includes(props.severity) && !props.error && !props.loading,
+)
 /** A comparison exists only if it is a real number: `null` and `NaN` are not. */
 const hasDelta = computed(() => Number.isFinite(props.delta))
 
 const deltaClass = computed(() =>
   deltaInk(props.delta, { higherIsBetter: props.deltaHigherIsBetter }),
 )
+/** `↑ 5.2%`: arrow for direction, magnitude unsigned; the basis prints beside it. */
 const formattedDelta = computed(() =>
-  hasDelta.value ? `${Math.abs(props.delta as number).toFixed(1)}%` : '',
+  hasDelta.value ? fmtChange(props.delta, { unit: props.deltaUnit }) : '',
 )
 
 /**
  * Formatted to match the value it sits under: money targets go through the same
- * formatter as the figure so "Target KES 5,000,000" cannot appear beneath
- * "KES 4.2M" in a different notation.
+ * formatter as the figure so "PL KES 5,000,000" cannot appear beneath
+ * "mKES 4.2" in a different notation.
  */
 const formattedTarget = computed(() => {
   if (props.target === undefined || props.target === null || props.target === '') return ''
   if (isMoney.value && typeof props.target === 'number') {
-    return formatMoney(props.target, props.currency, { compact: isPhone.value })
+    return fmtMoney(props.target, props.currency)
   }
   return String(props.target)
 })

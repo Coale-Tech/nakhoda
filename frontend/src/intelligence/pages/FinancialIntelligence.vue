@@ -1,36 +1,20 @@
 <template>
-	<div class="ink-fix flex flex-col h-full bg-surface-gray-1">
-		<!-- Header -->
-		<header class="bg-surface-white border-b border-outline-gray-1 px-6 py-4 flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
-			<div>
-				<h1 class="text-2xl font-bold text-ink-gray-9">Finance</h1>
-				<p class="text-sm text-ink-gray-6 mt-1">Actuals and forward-looking planning in one place</p>
-			</div>
-			<div class="flex flex-wrap items-center gap-3">
-				<IntelligenceDateFilter v-model="dateFilter" :options="FINANCE_DATE_RANGES" />
-				<span v-if="lastUpdated" class="hidden text-sm text-ink-gray-6 sm:inline">
-					Updated: {{ formatDate(lastUpdated) }}
-				</span>
-				<Button
-					variant="solid"
-					@click="refreshData"
-					:loading="refreshing"
-					icon-left="refresh-cw"
-				>
-					Refresh
-				</Button>
-			</div>
-		</header>
-
+	<div class="flex min-h-0 flex-1 flex-col">
 		<!--
 			One shell for the whole page. The actuals payload is the primary fetch,
 			so the shell's error / warming / skeleton states all key off it. The
 			planning payload is a secondary `createResource` whose failure (or
-			warming) is surfaced inline within the planning tab itself — scoped per
-			group, as before, because the two engines fail independently and a
-			planning outage must not blank the actuals tabs.
+			warming) is surfaced inline within the planning tab itself, scoped per
+			group, because the two engines fail independently and a planning outage
+			must not blank the actuals tabs.
 		-->
 		<IntelligenceDashboardShell
+			:title="dashboardTitle(route.name)"
+			subtitle="Actuals and forward-looking planning"
+			:unit="descriptorUnit"
+			:measure="descriptorMeasure"
+			:period="descriptorPeriod"
+			:updated-at="lastUpdated ?? undefined"
 			:loading="loading"
 			:refreshing="refreshing"
 			:error="error ?? undefined"
@@ -41,101 +25,29 @@
 			:has-data="hasData"
 			subject="finance data"
 			permission-hint="Ask an administrator for finance read access."
-			:kpi-count="6"
+			:kpi-count="5"
 			@retry="retry"
 		>
-			<p v-if="periodLabel" class="px-6 pt-4 -mb-2 text-xs text-ink-gray-6">
-				Profit, EBITDA, expenses, ratios and working capital cover {{ periodLabel }}.
-				Cash, receivables, payables and ageing are balances as of today.
-			</p>
-			<!-- Summary Cards -->
-			<div class="p-6 grid grid-cols-2 md:grid-cols-3 wide:grid-cols-6 gap-4">
-				<KpiCard
-					label="Net Profit"
-					:amount="summary.netProfit"
-					:currency="baseCurrency"
-					:delta="summary.profitMargin || undefined"
-					:delta-higher-is-better="true"
-					sublabel="margin"
-					:loading="refreshing"
-					:error="error ?? undefined"
-				/>
-				<KpiCard
-					label="EBITDA"
-					:amount="summary.ebitda"
-					:currency="baseCurrency"
-					:delta="summary.ebitdaMargin ?? undefined"
-					:delta-higher-is-better="true"
-					:sublabel="summary.ebitdaIsNetProfit ? 'margin, same as net profit' : 'margin'"
-					:loading="refreshing"
-					:error="error ?? undefined"
-				/>
-				<KpiCard
-					label="Cash Position"
-					:amount="summary.cashPosition"
-					:currency="baseCurrency"
-					:sublabel="cashKpiSublabel"
-					:clickable="true"
-					:loading="refreshing"
-					:error="error ?? undefined"
-					@click="drillDown.open(FIN_ENDPOINT, 'Cash Position', { metric: 'cash_accounts' })"
-				/>
-				<KpiCard
-					label="Outstanding AR"
-					:amount="summary.outstandingAR"
-					:currency="baseCurrency"
-					:sublabel="summary.avgDSO != null ? `${summary.avgDSO} days DSO` : undefined"
-					:severity="scoreSeverity(summary.avgDSO, { good: 30, warn: 60, higherIsBetter: false })"
-					:clickable="true"
-					:loading="refreshing"
-					:error="error ?? undefined"
-					@click="drillDown.open(FIN_ENDPOINT, 'Outstanding AR', { metric: 'outstanding_ar' })"
-				/>
-				<KpiCard
-					label="90+ Days Overdue AR"
-					:amount="summary.overdueAR90Amount"
-					:currency="baseCurrency"
-					:sublabel="`${formatCount(summary.overdueAR90Count)} invoices`"
-					:severity="summary.overdueAR90Amount > 0 ? 'high' : undefined"
-					:clickable="true"
-					:loading="refreshing"
-					:error="error ?? undefined"
-					@click="drillDown.open(FIN_ENDPOINT, '90+ Days Overdue AR', { metric: 'overdue_ar_90' })"
-				/>
-				<KpiCard
-					label="Outstanding AP"
-					:amount="summary.outstandingAP"
-					:currency="baseCurrency"
-					:sublabel="summary.avgDPO != null ? `${summary.avgDPO} days DPO` : undefined"
-					:clickable="true"
-					:loading="refreshing"
-					:error="error ?? undefined"
-					@click="drillDown.open(FIN_ENDPOINT, 'Outstanding AP', { metric: 'outstanding_ap' })"
-				/>
-			</div>
+			<template #actions>
+				<!-- The planning engines run on fixed windows, so the filter is offered only where it applies. -->
+				<IntelligenceDateFilter v-if="activeGroup === 'actuals'" v-model="dateFilter" :options="FINANCE_DATE_RANGES" />
+				<RefreshButton :loading="refreshing" @click="refreshData" />
+			</template>
 
-			<!-- Tabs -->
-			<div class="mx-6 flex flex-col gap-2">
-				<!--
-					Two levels, two visual weights: a filled segmented control for the
-					group (recorded facts versus projection) and underlined tabs for the
-					views inside it. Previously this row was a label that only reported
-					which group the selected tab happened to belong to.
-				-->
-				<TabButtons v-model="activeGroup" :buttons="GROUP_BUTTONS" class="self-start" />
-				<Tabs v-model="tabIndex" :tabs="tabDefs" />
-				<!--
-					The date filter drives the actuals endpoint only. The planning
-					engines run on fixed windows, so say so rather than let the filter
-					imply otherwise.
-				-->
-				<p v-if="activeGroup === 'planning'" class="text-xs text-ink-gray-6">
-					Planning tabs use fixed windows: current fiscal year / trailing 13 weeks. The date filter does not apply.
-				</p>
-			</div>
+			<div class="flex min-w-0 flex-col gap-6 p-4 md:p-6">
+				<div class="flex min-w-0 flex-col gap-2">
+					<!--
+						Two levels, two visual weights: a filled segmented control for the
+						group (recorded facts versus projection) and underlined tabs for the
+						views inside it.
+					-->
+					<TabButtons v-model="activeGroup" :options="GROUP_BUTTONS" class="self-start" />
+					<Tabs v-model="tabIndex" :tabs="tabDefs" />
+					<p v-if="activeGroup === 'planning'" class="text-sm text-ink-gray-7">
+						Planning uses fixed windows: the current fiscal year and the trailing 13 weeks. The date range does not apply.
+					</p>
+				</div>
 
-			<!-- Tab Content -->
-			<div class="flex-1 p-6 overflow-auto">
 				<!--
 					One panel for the secondary feed the open tab reads (`feed`): the
 					planning payload, or the period payload behind Working Capital,
@@ -152,7 +64,7 @@
 				>
 					<Lock class="h-8 w-8 text-ink-gray-5" aria-hidden="true" />
 					<p class="font-medium text-ink-gray-8">Access restricted</p>
-					<p class="max-w-md text-sm text-ink-gray-6">{{ feed.error }}</p>
+					<p class="max-w-md text-sm text-ink-gray-7">{{ feed.error }}</p>
 				</div>
 				<div
 					v-else-if="feed?.error"
@@ -161,7 +73,7 @@
 				>
 					<AlertTriangle class="h-8 w-8 text-warn-fill" aria-hidden="true" />
 					<p class="font-medium text-ink-gray-8">{{ feed.errorTitle }}</p>
-					<p class="max-w-md text-sm text-ink-gray-6">{{ feed.error }}</p>
+					<p class="max-w-md text-sm text-ink-gray-7">{{ feed.error }}</p>
 					<Button variant="solid" @click="feed.retry()">Try again</Button>
 				</div>
 				<div
@@ -171,21 +83,31 @@
 				>
 					<LoadingIndicator class="h-6 w-6 text-ink-gray-5" />
 					<p class="font-medium text-ink-gray-8">{{ feed.busyTitle }}</p>
-					<p class="max-w-md text-sm text-ink-gray-6">{{ feed.busyText }}</p>
+					<p class="max-w-md text-sm text-ink-gray-7">{{ feed.busyText }}</p>
 				</div>
 
 				<!--
-					Tab bodies for either group. The shell has already gated the slot
-					on `hasData` for the primary (actuals) payload; the planning
-					inline error above handles the secondary's failure. Both groups
-					render the same way once those gates have passed, so the bodies
-					share a single `v-else` branch and dispatch by `activeTab`.
+					Tab bodies for either group. The shell has already gated the slot on
+					`hasData` for the primary (actuals) payload; the inline panel above
+					handles the secondary feeds. Both groups render the same way once
+					those gates have passed.
 				-->
-				<template v-else>
+				<div v-else class="flex min-w-0 flex-col gap-6">
+					<template v-if="activeBrief">
+						<InsightBanner :brief="activeBrief" :as-of="briefAsOf">
+							<a
+								v-if="activeTab === 'budget' && budgetData?.has_budget === false"
+								href="/app/budget/new"
+								target="_blank"
+								rel="noopener"
+								class="font-medium text-accent-strong underline underline-offset-2"
+							>Create a Budget in ERPNext</a>
+						</InsightBanner>
+						<AttentionList v-if="attentionItems.length" title="Next actions" :level="2" :items="attentionItems" />
+					</template>
 
-				<!-- Actuals: Overview — variant C (waterfall hero + attention rail) -->
-				<div v-if="activeTab === 'overview'">
 					<OverviewTab
+						v-if="activeTab === 'overview'"
 						:data="overviewData"
 						:currency="baseCurrency"
 						:cash-flow="cashFlowData"
@@ -193,111 +115,35 @@
 						:payables="payablesData"
 						:executive-summary="strategicTyped?.executive_summary ?? null"
 						:overdue-a-r90-bucket="overdueAR90Bucket ?? null"
+						:brief="tabBriefs.overview ?? null"
+						:as-of="briefAsOf"
 						:fin-endpoint="FIN_ENDPOINT"
 						:drill-down="drillDown"
 						:refreshing="refreshing"
 						:error="error ?? undefined"
 					/>
-				</div>
-
-				<!-- Actuals: Cash -->
-				<div v-if="activeTab === 'cashflow'">
-					<TabBrief class="mb-6" :brief="tabBriefs.cashflow" :as-of="financialData?.generated_at" />
-					<CashFlowTab :data="cashFlowData" :currency="baseCurrency" :fin-endpoint="FIN_ENDPOINT" :drill-down="drillDown" />
-					<TabActions class="mt-6" :actions="tabBriefs.cashflow?.actions" />
-				</div>
-
-				<!-- Actuals: Receivables -->
-				<div v-if="activeTab === 'receivables'">
-					<TabBrief class="mb-6" :brief="tabBriefs.receivables" :as-of="financialData?.generated_at" />
-					<ReceivablesTab :data="receivablesData" :currency="baseCurrency" :fin-endpoint="FIN_ENDPOINT" :drill-down="drillDown" />
-					<TabActions class="mt-6" :actions="tabBriefs.receivables?.actions" />
-				</div>
-
-				<!-- Actuals: Payables -->
-				<div v-if="activeTab === 'payables'">
-					<TabBrief class="mb-6" :brief="tabBriefs.payables" :as-of="financialData?.generated_at" />
-					<PayablesTab :data="payablesData" :cash-flow="cashFlowData" :currency="baseCurrency" :fin-endpoint="FIN_ENDPOINT" :drill-down="drillDown" />
-					<TabActions class="mt-6" :actions="tabBriefs.payables?.actions" />
-				</div>
-
-				<!-- Actuals: Working Capital -->
-				<div v-if="activeTab === 'working'">
-					<TabBrief class="mb-6" :brief="tabBriefs.working" :as-of="periodData?.generated_at" />
-					<WorkingCapitalTab :data="periodData?.working_capital" :fin-endpoint="FIN_ENDPOINT" :drill-down="drillDown" />
-					<TabActions class="mt-6" :actions="tabBriefs.working?.actions" />
-				</div>
-
-				<!-- Actuals: Ratios -->
-				<div v-if="activeTab === 'ratios'">
-					<TabBrief class="mb-6" :brief="tabBriefs.ratios" :as-of="periodData?.generated_at" />
-					<FinancialRatiosTab :data="periodData?.ratio_trends" :working-capital="periodData?.working_capital ?? null" :currency="baseCurrency" />
-					<TabActions class="mt-6" :actions="tabBriefs.ratios?.actions" />
-				</div>
-
-				<!-- Actuals: Cost Structure -->
-				<div v-if="activeTab === 'cost'">
-					<TabBrief class="mb-6" :brief="tabBriefs.cost" :as-of="periodData?.generated_at" />
+					<CashFlowTab v-else-if="activeTab === 'cashflow'" :data="cashFlowData" :currency="baseCurrency" :fin-endpoint="FIN_ENDPOINT" :drill-down="drillDown" />
+					<ReceivablesTab v-else-if="activeTab === 'receivables'" :data="receivablesData" :currency="baseCurrency" :fin-endpoint="FIN_ENDPOINT" :drill-down="drillDown" />
+					<PayablesTab v-else-if="activeTab === 'payables'" :data="payablesData" :cash-flow="cashFlowData" :currency="baseCurrency" :fin-endpoint="FIN_ENDPOINT" :drill-down="drillDown" />
+					<WorkingCapitalTab v-else-if="activeTab === 'working'" :data="periodData?.working_capital" :fin-endpoint="FIN_ENDPOINT" :drill-down="drillDown" />
+					<FinancialRatiosTab v-else-if="activeTab === 'ratios'" :data="periodData?.ratio_trends" :working-capital="periodData?.working_capital ?? null" :currency="baseCurrency" />
 					<CostStructureTab
+						v-else-if="activeTab === 'cost'"
 						:data="periodData?.cost_structure ?? null"
 						:forecast="strategicTyped?.expense_forecast ?? null"
 						:currency="baseCurrency"
 						:fin-endpoint="FIN_ENDPOINT"
 						:drill-down="drillDown"
 					/>
-					<TabActions class="mt-6" :actions="tabBriefs.cost?.actions" />
-				</div>
-
-				<!-- Actuals: Forex (honest empty state while every invoice is in base currency) -->
-				<div v-if="activeTab === 'forex'">
-					<TabBrief class="mb-6" :brief="tabBriefs.forex" :as-of="financialData?.generated_at" />
-					<ForexExposureTab :data="forexData" :currency="baseCurrency" :fin-endpoint="FIN_ENDPOINT" :drill-down="drillDown" />
-					<TabActions class="mt-6" :actions="tabBriefs.forex?.actions" />
-				</div>
-
-				<!-- Planning: Cash Forecast (90-day) -->
-				<div v-if="activeTab === 'cashforecast'">
-					<TabBrief class="mb-6" :brief="tabBriefs.cashforecast" :as-of="strategicTyped?.generated_at" />
-					<CashForecastingTab :data="strategicTyped?.cash_forecast ?? null" />
-					<TabActions class="mt-6" :actions="tabBriefs.cashforecast?.actions" />
-				</div>
-
-				<!-- Planning: 13-Week Cash Flow -->
-				<div v-if="activeTab === 'cashflow13'">
-					<TabBrief class="mb-6" :brief="tabBriefs.cashflow13" :as-of="strategicTyped?.generated_at" />
-					<ThirteenWeekCashFlowTab :data="strategicTyped?.thirteen_week_forecast ?? null" />
-					<TabActions class="mt-6" :actions="tabBriefs.cashflow13?.actions" />
-				</div>
-
-				<!-- Planning: Capital Planning -->
-				<div v-if="activeTab === 'capital'">
-					<TabBrief class="mb-6" :brief="tabBriefs.capital" :as-of="strategicTyped?.generated_at" />
-					<CapitalPlanningTab :data="strategicTyped?.capital_planning" />
-					<TabActions class="mt-6" :actions="tabBriefs.capital?.actions" />
-				</div>
-
-				<!-- Planning: Scenario Analysis -->
-				<div v-if="activeTab === 'scenarios'">
-					<TabBrief class="mb-6" :brief="tabBriefs.scenarios" :as-of="strategicTyped?.generated_at" />
-					<ScenarioAnalysisTab :data="strategicTyped?.scenario_analysis" />
-					<TabActions class="mt-6" :actions="tabBriefs.scenarios?.actions" />
-				</div>
-
-				<!-- Planning: Period Comparison -->
-				<div v-if="activeTab === 'comparison'">
-					<TabBrief class="mb-6" :brief="tabBriefs.comparison" :as-of="strategicTyped?.generated_at" />
-					<PeriodComparisonTab :data="strategicTyped?.period_comparison" />
-					<TabActions class="mt-6" :actions="tabBriefs.comparison?.actions" />
-				</div>
-
-				<!-- Planning: Budget Variance -->
-				<div v-if="activeTab === 'budget'">
-					<TabBrief class="mb-6" :brief="budgetBrief">
-						<template v-if="budgetData?.has_budget === false" #default>
-							<a href="/app/budget/new" class="inline-block py-1.5 -my-1.5 text-ink-blue-3 underline">Create a Budget in ERPNext</a>
-						</template>
-					</TabBrief>
+					<!-- Forex: honest empty state while every invoice is in base currency -->
+					<ForexExposureTab v-else-if="activeTab === 'forex'" :data="forexData" :currency="baseCurrency" :fin-endpoint="FIN_ENDPOINT" :drill-down="drillDown" />
+					<CashForecastingTab v-else-if="activeTab === 'cashforecast'" :data="strategicTyped?.cash_forecast ?? null" />
+					<ThirteenWeekCashFlowTab v-else-if="activeTab === 'cashflow13'" :data="strategicTyped?.thirteen_week_forecast ?? null" />
+					<CapitalPlanningTab v-else-if="activeTab === 'capital'" :data="strategicTyped?.capital_planning" />
+					<ScenarioAnalysisTab v-else-if="activeTab === 'scenarios'" :data="strategicTyped?.scenario_analysis" />
+					<PeriodComparisonTab v-else-if="activeTab === 'comparison'" :data="strategicTyped?.period_comparison" />
 					<BudgetVarianceTab
+						v-else-if="activeTab === 'budget'"
 						:data="budgetData ?? undefined"
 						:loading="budgetLoading"
 						:error="budgetError ?? undefined"
@@ -305,32 +151,25 @@
 						:has-data="budgetHasData"
 						@refresh="reloadBudget"
 					/>
-					<TabActions class="mt-6" :actions="budgetBrief?.actions" />
-				</div>
 
-				<!-- Planning: Break-Even Overview -->
-				<div v-if="activeTab === 'beOverview'">
-					<div v-if="beLoading" class="flex items-center justify-center py-12">
-						<LoadingIndicator class="w-8 h-8" />
-					</div>
-					<div v-else-if="bePermissionError" class="flex flex-col items-center justify-center gap-3 py-12 text-center">
-						<Lock class="w-8 h-8 text-ink-gray-5" aria-hidden="true" />
-						<p class="font-medium text-ink-gray-8">Access restricted</p>
-						<p class="text-sm text-ink-gray-6">{{ beError }}</p>
-					</div>
-					<div v-else-if="beError" class="text-center py-12 text-ink-gray-6">{{ beError }}</div>
-					<template v-else-if="beData">
-						<TabBrief class="mb-6" :brief="beData.brief" />
-						<BreakEvenOverviewTab :data="beData" />
-						<TabActions class="mt-6" :actions="beData.brief?.actions" />
+					<!-- Planning: Break-Even Overview (own lazy feed) -->
+					<template v-else-if="activeTab === 'beOverview'">
+						<div v-if="beLoading" class="flex items-center justify-center py-12">
+							<LoadingIndicator class="h-8 w-8" />
+						</div>
+						<div v-else-if="bePermissionError" class="flex flex-col items-center justify-center gap-3 py-12 text-center">
+							<Lock class="h-8 w-8 text-ink-gray-5" aria-hidden="true" />
+							<p class="font-medium text-ink-gray-8">Access restricted</p>
+							<p class="text-sm text-ink-gray-7">{{ beError }}</p>
+						</div>
+						<p v-else-if="beError" class="py-12 text-center text-ink-gray-7">{{ beError }}</p>
+						<BreakEvenOverviewTab v-else-if="beData" :data="beData" />
+						<p v-else class="py-12 text-center text-ink-gray-7">No break-even data available</p>
 					</template>
-					<div v-else class="text-center py-12 text-ink-gray-6">No break-even data available</div>
 				</div>
-				</template>
 			</div>
 		</IntelligenceDashboardShell>
 
-		<!-- AI Chat Button -->
 		<IntelligenceDrillDown
 			v-model:show="drillDown.show.value"
 			:title="drillDown.title.value"
@@ -354,18 +193,16 @@ defineOptions({ name: 'FinancialIntelligence' })
 import { ref, computed, onMounted, onBeforeUnmount, watch, provide } from 'vue'
 import { Button, Tabs, TabButtons, createResource, LoadingIndicator } from 'frappe-ui'
 import { useQueryParam } from '../composables/useQueryParam'
+import { useRoute } from 'vue-router'
+import { dashboardTitle } from '../helpers/dashboards'
 import { AlertTriangle, Lock } from 'lucide-vue-next'
 import { groupButtons, useGroupedTabs } from '../composables/useGroupedTabs'
-import { scoreSeverity } from '../utils/status'
-import { formatCount, formatMoney, formatPeriodRange, cashRunwayLabel as sharedCashRunwayLabel } from '../utils/format'
 import IntelligenceDateFilter from '../components/IntelligenceDateFilter.vue'
 import { FINANCE_DATE_RANGES } from '../utils/dateRangePresets'
 import { useDrillDown } from '../composables/useDrillDown'
 import { useIntelligenceDashboard } from '../composables/useIntelligenceDashboard'
 import IntelligenceDashboardShell from '../components/IntelligenceDashboardShell.vue'
 import IntelligenceDrillDown from '../components/IntelligenceDrillDown.vue'
-import KpiCard from '../components/KpiCard.vue'
-import { formatDate } from '../components/financial/format'
 import type {
 	OverviewData, CashFlowData, ReceivablesData, PayablesData, ForexData,
 } from '../components/financial/types'
@@ -378,8 +215,10 @@ import CashFlowTab from '../components/financial/CashFlowTab.vue'
 import ReceivablesTab from '../components/financial/ReceivablesTab.vue'
 import PayablesTab from '../components/financial/PayablesTab.vue'
 import ForexExposureTab from '../components/financial/ForexExposureTab.vue'
-import TabBrief, { type Brief } from '../components/TabBrief.vue'
-import TabActions from '../components/TabActions.vue'
+import type { Brief } from '../components/TabBrief.vue'
+import InsightBanner from '../components/InsightBanner.vue'
+import AttentionList, { type AttentionItem } from '../components/AttentionList.vue'
+import RefreshButton from '../components/RefreshButton.vue'
 
 // Planning tab components (reused from the former Strategic Finance
 // dashboard, unmodified — they already self-contain their own formatting
@@ -512,6 +351,7 @@ const usesStrategic = computed(
 /** Working Capital, Ratios and Cost Structure read the date-filtered period payload. */
 const usesPeriod = computed(() => ['working', 'ratios', 'cost'].includes(activeTab.value))
 
+const route = useRoute()
 const dateFilter = useQueryParam('range', 'fy')
 const baseCurrency = ref('')
 provide('currency', baseCurrency)
@@ -564,11 +404,8 @@ watch(
 )
 
 /**
- * Empty-object fallbacks for the tabs, not the real payload. The KPI strip
- * computes its own summary from these, so a `|| 0` would still slip through
- * there; the `summary` computed below uses the same `|| 0` pattern the
- * existing card props already accept. The shell's `hasData` gate prevents
- * these fallbacks from rendering during the first fetch.
+ * Empty-object fallbacks for the tabs, not the real payload. The shell's
+ * `hasData` gate prevents these fallbacks from rendering during the first fetch.
  */
 const overviewData = computed<OverviewData>(() => financialData.value?.overview ?? {})
 const cashFlowData = computed<CashFlowData>(() => financialData.value?.cash_flow ?? {})
@@ -581,6 +418,79 @@ const tabBriefs = computed<Record<string, Brief>>(() => ({
 	...(periodData.value?.tab_briefs ?? {}),
 }))
 const budgetBrief = computed(() => (budgetData.value?.brief ?? null) as Brief | null)
+/**
+ * The tab's one-sentence verdict and its ranked actions, shown once above every
+ * tab body instead of once per tab. Overview renders its own verdict as the
+ * hero of the overview template, so no banner is shown for it.
+ */
+const activeBrief = computed<Brief | null>(() => {
+	switch (activeTab.value) {
+		case 'budget': return budgetBrief.value
+		case 'beOverview': return beData.value?.brief ?? null
+		case 'overview': return null
+		default: return tabBriefs.value[activeTab.value] ?? null
+	}
+})
+/**
+ * The tab's ranked actions, as one neutral list. An action the banner already
+ * says (its title or its amount appears in the headline or a fact) is dropped,
+ * so the same fact is not printed in the banner, an action card and a tile.
+ */
+const attentionItems = computed<AttentionItem[]>(() => {
+	const brief = activeBrief.value
+	if (!brief?.actions?.length) return []
+	const said = [brief.headline, ...(brief.details ?? []).map(d => d.text)].join(' ').toLowerCase()
+	const restated = (a: { title: string; impact?: string | null }) =>
+		said.includes(a.title.toLowerCase()) || (!!a.impact && said.includes(a.impact.toLowerCase()))
+	return brief.actions
+		.filter(a => !restated(a))
+		.slice(0, 5)
+		.map(a => ({
+			severity: brief.severity,
+			text: a.title,
+			consequence: [a.text, a.impact].filter(Boolean).join(' · ') || undefined,
+		}))
+})
+const briefAsOf = computed(() => {
+	if (usesPeriod.value) return periodData.value?.generated_at
+	if (usesStrategic.value) return strategicTyped.value?.generated_at
+	return ['budget', 'beOverview'].includes(activeTab.value) ? undefined : financialData.value?.generated_at
+})
+// TabSource reads the retrieval date of the open tab's feed from here.
+provide('financeRetrieved', briefAsOf)
+
+const MEASURES: Record<string, { measure: string; scenario: string }> = {
+	overview: { measure: 'Financial position and flows', scenario: 'AC' },
+	cashflow: { measure: 'Cash flow', scenario: 'AC' },
+	receivables: { measure: 'Receivables', scenario: 'AC' },
+	payables: { measure: 'Payables', scenario: 'AC' },
+	working: { measure: 'Working capital', scenario: 'AC' },
+	ratios: { measure: 'Financial ratios', scenario: 'AC' },
+	cost: { measure: 'Cost structure', scenario: 'AC and FC' },
+	forex: { measure: 'Foreign-currency exposure', scenario: 'AC' },
+	cashforecast: { measure: 'Cash forecast', scenario: 'FC' },
+	cashflow13: { measure: 'Weekly cash flow and closing balance', scenario: 'AC and FC' },
+	capital: { measure: 'Capital planning', scenario: 'AC and FC' },
+	scenarios: { measure: 'Scenario analysis', scenario: 'FC' },
+	comparison: { measure: 'Period comparison', scenario: 'AC' },
+	budget: { measure: 'Budget variance', scenario: 'AC and PL' },
+	beOverview: { measure: 'Break-even', scenario: 'AC and PL' },
+}
+const descriptorUnit = computed(() =>
+	[financialData.value?.company, baseCurrency.value && `currency ${baseCurrency.value}`].filter(Boolean).join(', '),
+)
+const descriptorMeasure = computed(() => {
+	const m = MEASURES[activeTab.value]?.measure ?? ''
+	return baseCurrency.value ? `${m} in ${baseCurrency.value}` : m
+})
+const descriptorPeriod = computed(() => {
+	const scenario = MEASURES[activeTab.value]?.scenario ?? ''
+	if (activeGroup.value === 'actuals') {
+		const range = FINANCE_DATE_RANGES.find((r) => r.value === dateFilter.value)?.label ?? dateFilter.value
+		return `${range}, ${scenario}`
+	}
+	return `Fixed windows: current fiscal year and trailing 13 weeks, ${scenario}`
+})
 
 /**
  * "90+ Days" is Financial's own aging bucket (`financial_intelligence.py`'s
@@ -593,47 +503,6 @@ const budgetBrief = computed(() => (budgetData.value?.brief ?? null) as Brief | 
 const overdueAR90Bucket = computed(() =>
 	(receivablesData.value.aging_buckets ?? []).find((b) => b.bucket === '90+ Days'),
 )
-
-// Over the selected window (`overview.period`); the `ytd_*` fields stay fiscal-YTD whatever the filter.
-const summary = computed(() => ({
-	netProfit: overviewData.value.period?.profit,
-	profitMargin: overviewData.value.period?.net_margin ?? undefined,
-	ebitda: overviewData.value.period?.ebitda ?? undefined,
-	ebitdaMargin: overviewData.value.period?.ebitda_margin ?? undefined,
-	// No interest or depreciation posted in the window: EBITDA is net profit, which reads as a bug unless said.
-	ebitdaIsNetProfit: ((a) => !!a && !a.interest && !a.depreciation)(overviewData.value.period?.ebitda_addbacks),
-	cashPosition: (cashFlowData.value.total_cash as number) || 0,
-	cashRunwayMonths: cashFlowData.value.runway_months as number | undefined,
-	outstandingAR: (receivablesData.value.total_outstanding as number) || 0,
-	avgDSO: receivablesData.value.current_dso != null ? Math.round(receivablesData.value.current_dso as number) : undefined,
-	overdueAR90Amount: (overdueAR90Bucket.value?.amount as number) || 0,
-	overdueAR90Count: (overdueAR90Bucket.value?.count as number) || 0,
-	outstandingAP: (payablesData.value.total_outstanding as number) || 0,
-	avgDPO: payablesData.value.current_dpo != null ? Math.round(payablesData.value.current_dpo as number) : undefined,
-}))
-
-/**
- * Runway in the units the server measures it in. The server sends `null` when
- * the company is not consuming cash; the shared helper handles a real number.
- */
-const cashRunwayLabel = computed(() =>
-	cashFlowData.value.runway_months === null
-		? 'Not burning cash'
-		: sharedCashRunwayLabel(summary.value.cashRunwayMonths),
-)
-
-/**
- * KPI strip sublabel for Cash Position: discloses the liquid/FD split when
- * fixed deposits are present, otherwise falls back to runway months.
- */
-const cashKpiSublabel = computed(() => {
-	const fd = cashFlowData.value.fd_balance
-	const liq = cashFlowData.value.liquid_cash
-	if (fd != null && fd > 0 && liq != null) {
-		return `incl. ${formatMoney(fd, baseCurrency.value, { compact: true })} FDs; liquid ${formatMoney(liq, baseCurrency.value, { compact: true })}`
-	}
-	return cashRunwayLabel.value
-})
 
 // Planning data (from nakhoda.api.intelligence.strategic_finance.strategic_finance_intelligence) —
 // kept as a raw `createResource` because the planning engine is a secondary,
@@ -737,7 +606,9 @@ const {
 } = useIntelligenceDashboard<PeriodFinanceData>({
 	url: 'nakhoda.api.intelligence.strategic_finance.strategic_finance_period',
 	params: periodParams,
-	auto: false,
+	// The watch above fills the params before the composable exists, so it never sees a change:
+	// a direct load of ?tab=working needs the first fetch here.
+	auto: usesPeriod.value,
 })
 
 /** What the error / warming panel shows for the secondary feed the open tab reads. */
@@ -764,8 +635,6 @@ const feed = computed(() => {
 		}
 	return null
 })
-
-const periodLabel = computed(() => formatPeriodRange(overviewData.value.period))
 
 /**
  * Third feed: budget variance, owned here rather than inside
@@ -863,22 +732,23 @@ const fetchBreakEvenData = () => {
 
 // Watches the id, not the index: the index is group-relative now, so
 // `tabs[idx]` would resolve against the wrong tab once Planning is selected.
+// `immediate`: a deep link (?tab=budget) starts on the tab, so the change watcher never fires.
 watch(activeTab, (tabId) => {
 	if (tabId?.startsWith('be') && !beData.value) {
 		fetchBreakEvenData()
 	}
-})
+}, { immediate: true })
 
-// Same lazy-on-first-visit contract as break-even above.
-watch(activeTab, (tabId) => {
-	if (tabId !== 'budget' || budgetData.value) return
-	const company = financialData.value?.company
-	if (company && budgetParams.value.company !== company) {
+// Same lazy-on-first-visit contract as break-even above. The company arrives with the
+// actuals payload, so it is watched too: a deep link has the tab before it has the company.
+watch([activeTab, () => financialData.value?.company], ([tabId, company]) => {
+	if (tabId !== 'budget' || budgetData.value || !company) return
+	if (budgetParams.value.company !== company) {
 		// Param change refetches inside the composable.
 		budgetParams.value = { company }
 	} else {
 		reloadBudget()
 	}
-})
+}, { immediate: true })
 
 </script>

@@ -53,10 +53,10 @@ test.describe("settings: Semantic Model", () => {
 		// Anchored on the card's own label, not a substring: the header's filter
 		// checkbox reads "Written by hand only", which `hasText` would match too.
 		const card = (label) => page.getByText(label, { exact: true }).locator("..");
-		await expect(card("Documents Used")).toContainText(String(COVERAGE.used));
+		await expect(card("Documents used")).toContainText(String(COVERAGE.used));
 		await expect(card("Modelled")).toContainText(String(COVERAGE.modelled));
-		await expect(card("Written By Hand")).toContainText(String(COVERAGE.curated));
-		await expect(card("With Synonyms")).toContainText(String(COVERAGE.with_synonyms));
+		await expect(card("Written by hand")).toContainText(String(COVERAGE.curated));
+		await expect(card("With synonyms")).toContainText(String(COVERAGE.with_synonyms));
 	});
 
 	test("a curated document is badged and a generated one is not", async ({ page }) => {

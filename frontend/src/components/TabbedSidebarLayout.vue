@@ -1,6 +1,6 @@
 <script setup>
 import { computed } from "vue";
-import SidebarLink from "./SidebarLink.vue";
+import { SidebarItem } from "frappe-ui";
 
 /**
  * Ported from Insights' `src2/components/TabbedSidebarLayout.vue`: a fixed
@@ -8,9 +8,8 @@ import SidebarLink from "./SidebarLink.vue";
  * the rest. One difference from the source, to avoid a second icon
  * convention next to the one this app already has:
  *
- * - Icons are `lucide-*` CSS classes resolved by `SidebarLink` (this app's
- *   existing icon convention, see `AppSidebar.vue`), not imported
- *   `lucide-vue-next` components - that package isn't a dependency here.
+ * - Rows are frappe-ui `SidebarItem`s, the same component `AppSidebar.vue`
+ *   uses; icons are `lucide-*` classes it resolves itself.
  *
  * Mounted by `settings/Settings.vue` inside a `bare` `Dialog`, same as
  * Insights mounts its own copy inside its Settings dialog.
@@ -49,12 +48,12 @@ const tabGroups = computed(() => {
 					{{ group.groupLabel }}
 				</div>
 				<nav class="flex flex-col gap-0.5 p-0.5">
-					<SidebarLink
+					<SidebarItem
 						v-for="tab in group.tabs"
 						:key="tab.label"
 						:icon="tab.icon"
 						:label="tab.label"
-						:is-active="activeTab?.label === tab.label"
+						:active="activeTab?.label === tab.label"
 						@click="activeTab = tab"
 					/>
 				</nav>

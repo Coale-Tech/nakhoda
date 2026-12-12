@@ -10,6 +10,7 @@ from . import action, brief, detail, money, plural
 
 MIN_TERRITORY_LEADS = 100  # below this a territory conversion rate is mostly noise
 MIN_OWNER_LEADS = 50
+MIN_CHANNEL_LEADS = 50  # a value per lead on fewer leads is one deal's luck, not a channel's return
 INTAKE_DROP_HIGH_PCT = 50
 ZERO_WON_SHOWN = 2
 
@@ -19,17 +20,17 @@ def _and(names: list) -> str:
 
 
 def _label(month: str) -> str:
-    return datetime.strptime(month, "%Y-%m").strftime("%b %Y")
+    return datetime.strptime(month, "%Y-%m").strftime("%Y-%m")
 
 
 def _channels(p: dict):
     rows = [r for r in p.get("source_performance") or [] if r.get("leads")]
-    total = (p.get("kpis") or {}).get("total_leads")
+    total = (p.get("kpis") or {}).get("new_leads")
     if len(rows) < 2 or not total:
         return None
     cur = p.get("currency")
     base = max(rows, key=lambda r: r["leads"])
-    best = max(rows, key=lambda r: r.get("value_per_lead") or 0)
+    best = max([r for r in rows if r["leads"] >= MIN_CHANNEL_LEADS] or rows, key=lambda r: r.get("value_per_lead") or 0)
     if best is base or not base.get("value_per_lead"):
         return brief(
             "low",
@@ -73,7 +74,8 @@ def _channels(p: dict):
 
 
 def _trend(p: dict):
-    rows = p.get("lead_trend") or []
+    # The payload series reaches back 36 months for the chart; the verdict reads the 12 months before the period.
+    rows = [r for r in p.get("lead_trend") or [] if r["month"] >= (p.get("lead_trend_window_start") or "")]
     if len(rows) < 4:
         return None
     peak = max(rows, key=lambda r: r["leads"])
@@ -87,7 +89,7 @@ def _trend(p: dict):
     text = f"Lead intake is {drop:.0f}% below its {_label(peak['month'])} peak: {avg:.0f} a month (3-month average) against {peak['leads']:,} at peak."
 
     details, actions = [], []
-    rate = (p.get("kpis") or {}).get("lead_conversion_rate")
+    rate = (p.get("kpis") or {}).get("period_conversion_rate")
     if rate is not None:
         details.append(detail("Conversion", f"The lead conversion rate is {rate}%."))
     peak_i = rows.index(peak)
@@ -101,7 +103,7 @@ def _trend(p: dict):
 
 
 def _coverage(p: dict):
-    avg = (p.get("kpis") or {}).get("lead_conversion_rate")
+    avg = (p.get("kpis") or {}).get("period_conversion_rate")
     terr_raw = p.get("territory_performance") or []
     terr = [
         {**t, "rate": t["converted"] * 100 / t["leads"]}
@@ -154,6 +156,22 @@ def lazy_winprob(r: dict):
     )
 
 
+def _overview(p: dict):
+    """Funnel verdict. Severity is the worst alert's; the alerts themselves stay in the exception list."""
+    funnel = p.get("funnel") or []
+    if len(funnel) < 4 or not funnel[0].get("count"):
+        return None
+    top = funnel[0]["count"]
+    quoted, ordered = funnel[2]["count"] * 100 / top, funnel[3]["count"] * 100 / top
+    raised = {a.get("severity") for a in p.get("alerts") or []}
+    severity = next((s for s in ("critical", "high", "medium", "low") if s in raised), "none")
+    if p.get("period_start") and p.get("period_end"):
+        lead = f"Of the {top:,} leads created {p['period_start']}..{p['period_end']}"
+    else:
+        lead = f"Across all {top:,} leads"
+    return brief(severity, f"{lead}, {quoted:.1f}% reach a quotation and {ordered:.1f}% convert to an order.")
+
+
 def briefs(p: dict) -> dict:
-    out = {"channels": _channels(p), "trend": _trend(p), "coverage": _coverage(p)}
+    out = {"overview": _overview(p), "channels": _channels(p), "trend": _trend(p), "coverage": _coverage(p)}
     return {k: v for k, v in out.items() if v}

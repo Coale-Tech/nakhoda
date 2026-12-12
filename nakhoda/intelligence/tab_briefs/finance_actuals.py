@@ -1,6 +1,6 @@
 """Tab briefs for the Financial dashboard's actuals tabs (Rule 7: server-built sentences)."""
 
-import calendar
+from nakhoda.intelligence.shared_metrics import cash_runway_severity
 
 from . import action, brief, day, detail, money, plural, to_float as _f
 
@@ -11,7 +11,25 @@ DSO_GOOD, DSO_WARN = 30, 60  # same cut-points as the Overview DSO badge in the 
 
 def _month(period: str) -> str:
     y, m = period.split("-")
-    return f"{calendar.month_abbr[int(m)]} {y}"
+    return f"{y}-{int(m):02d}"
+
+
+def _overview(p: dict):
+    """The Overview verdict, in words only: the profit and cash figures sit in the KPI strip, so the sentence names the state, not the numbers."""
+    period = (p.get("overview") or {}).get("period") or {}
+    c = p.get("cash_flow") or {}
+    if period.get("profit") is None or not period.get("start") or not period.get("end"):
+        return None
+    loss = _f(period["profit"]) < 0
+    liquid, runway = c.get("liquid_cash"), c.get("runway_months")
+    cash_sev = c.get("runway_severity") or ("none" if liquid is None else cash_runway_severity(liquid, runway))
+    overdrawn = liquid is not None and _f(liquid) <= 0
+    short = not overdrawn and runway is not None and 0 < _f(runway) < 3
+    text = f"From {day(period['start'])} to {day(period['end'])} the business made a {'loss' if loss else 'profit'}"
+    if overdrawn or short:
+        text += f"{' and' if loss else ', but'} liquid cash is {'overdrawn' if overdrawn else 'running short'}"
+    sev = cash_sev if cash_sev in ("critical", "high") else "medium" if loss or cash_sev == "medium" else "low"
+    return brief(sev, text + ".")
 
 
 def _cashflow(p: dict):
@@ -31,11 +49,9 @@ def _cashflow(p: dict):
         if neg:
             worst = min(neg, key=lambda m: m["net"])
             text += f", the largest fall in {_month(worst['period'])} ({money(worst['net'], cur)})"
-    sev = "medium" if liquid < 0 else "low"
-    details = [detail(
-        "Balances",
-        f"Bank {money(c.get('bank_balance'), cur)}, cash on hand {money(c.get('cash_on_hand'), cur)}, fixed deposits {money(c.get('fd_balance'), cur)}.",
-    )]
+    sev = c.get("runway_severity") or cash_runway_severity(liquid, c.get("runway_months"))
+    # Bank, cash and deposit balances sit in the Cash position strip and "Where it is held", so no detail repeats them.
+    details = []
     if c.get("avg_monthly_inflow") is not None and c.get("avg_monthly_outflow") is not None and c.get("net_burn_rate") is not None:
         details.append(detail(
             "Average month",
@@ -46,7 +62,7 @@ def _cashflow(p: dict):
     if liquid < 0:
         actions.append(action(
             "Close the liquid cash gap",
-            f"Bank and cash on hand are negative while {money(c.get('fd_balance'), cur)} sits in fixed deposits.",
+            "Bank and cash on hand are overdrawn; cover them from the deposits or other funding.",
             impact=money(-liquid, cur),
         ))
     return brief(sev, text + ".", details, actions)
@@ -69,7 +85,8 @@ def _receivables(p: dict):
         sev = "none"
     else:
         sev = "low" if dso <= DSO_GOOD else "medium" if dso <= DSO_WARN else "high"
-    details = [detail("Aging", "; ".join(f"{b['bucket']} {money(b['amount'], cur)} ({plural(b.get('count') or 0, 'invoice')})" for b in r.get("aging_buckets") or []) + ".")]
+    # The aging buckets sit in the chart and table below, so the brief does not list them again.
+    details = []
     if dso is not None:
         details.append(detail("Collection speed", f"DSO is {dso:g} days on 12 months of sales" + (f" and overdue invoices average {r['avg_overdue_days']:g} days late." if r.get("avg_overdue_days") is not None else ".")))
     late = sorted(r.get("overdue_customers") or [], key=lambda c: -_f(c.get("total_outstanding")))
@@ -78,7 +95,7 @@ def _receivables(p: dict):
         top = late[:3]
         actions.append(action(
             "Collect from the largest overdue customers",
-            ", ".join(f"{c['customer_name']} ({money(c['total_outstanding'], cur)}, oldest invoice {plural(c['max_overdue_days'], 'day')} late)" for c in top) + ".",
+            f"Start with {', '.join(c['customer_name'] for c in top)}; the oldest of their invoices is {plural(max(c['max_overdue_days'] for c in top), 'day')} late.",
             impact=money(sum(_f(c["total_outstanding"]) for c in top), cur),
         ))
     return brief(sev, text, details, actions)
@@ -91,15 +108,9 @@ def _payables(p: dict):
         return None
     soon = [u for u in pay.get("upcoming_payments") or [] if 0 <= _f(u.get("days_until_due")) <= DUE_SOON_DAYS]
     liquid = (p.get("cash_flow") or {}).get("liquid_cash")
+    # DPO, invoice age, the schedule and the largest supplier already show in the strip, the schedule table and the Concentration card.
     details = []
-    if pay.get("current_dpo") is not None:
-        details.append(detail("Payment speed", f"DPO is {pay['current_dpo']:g} days on 12 months of purchases; open invoices average {pay.get('avg_open_payable_age_days')} days old."))
     sched = pay.get("payment_schedule") or []
-    if sched:
-        details.append(detail("Schedule", "; ".join(f"{x['period']} {money(x['amount'], cur)} ({plural(x['count'], 'invoice')})" for x in sched) + "."))
-    top = (pay.get("top_suppliers") or [None])[0]
-    if top:
-        details.append(detail("Largest supplier balance", f"{top['supplier_name']}, {money(top['total_outstanding'], cur)} across {plural(top['invoice_count'], 'invoice')}."))
     actions = []
     overdue = next((x for x in sched if x.get("period") == "Overdue"), None)
     if overdue and overdue.get("amount"):
@@ -145,7 +156,7 @@ def _forex(p: dict):
 
 def briefs(p: dict) -> dict:
     out = {}
-    for tab, fn in (("cashflow", _cashflow), ("receivables", _receivables), ("payables", _payables), ("forex", _forex)):
+    for tab, fn in (("overview", _overview), ("cashflow", _cashflow), ("receivables", _receivables), ("payables", _payables), ("forex", _forex)):
         b = fn(p)
         if b:
             out[tab] = b

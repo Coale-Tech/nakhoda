@@ -46,6 +46,7 @@ def get_ai_insights(query: str, context: str = None, complexity: str = "simple")
             "response": {"content": routed.get("result"), "model_used": routed.get("model_used")},
             "cached": routed.get("cached", False),
             "processing_time": processing_time,
+            "generated_at": frappe.utils.now(),
             "model_used": routed.get("model_used"),
         }
         

@@ -7,19 +7,20 @@
 
   Renders a real <h2>/<h3> so the page has a heading outline for assistive tech;
   the old markup used bare styled divs. `level` picks the element, never the size.
+
+  Titles are descriptive ("Net sales by month, mKES"), not labels ("Sales"): a
+  reader who sees only the heading knows what is plotted and in which unit.
 -->
 <template>
   <div class="flex items-baseline justify-between gap-4">
     <component
       :is="`h${level}`"
       :class="[
-        variant === 'caption'
-          ? 'text-sm font-semibold text-ink-gray-6 uppercase tracking-wider'
-          : 'text-base font-semibold text-ink-gray-8',
+        variant === 'caption' ? 'subhead' : 'text-base font-semibold text-ink-gray-8',
       ]"
     >
       {{ title }}
-      <span v-if="hint" class="ml-2 text-sm font-normal text-ink-gray-6">{{ hint }}</span>
+      <span v-if="hint" class="ml-2 font-sans text-sm font-normal normal-case tracking-normal text-ink-gray-6">{{ hint }}</span>
     </component>
     <slot name="actions" />
   </div>
@@ -29,14 +30,14 @@
 withDefaults(
   defineProps<{
     title: string
-    /** Scope or freshness, e.g. "YTD, KES". Never restate the title. */
+    /** Unit, scope or rule, e.g. "mKES, YTD" or "flagged above 5% of sales". Never restate the title. */
     hint?: string
     /** Document outline position. Does not change the rendered size. */
     level?: 2 | 3 | 4
     /**
-     * `caption` shrinks the heading to a small uppercase label so the panel
-     * content dominates the visual hierarchy. `default` keeps the original
-     * text-base semibold heading for legacy callers.
+     * `caption` shrinks the heading to a small sentence-case label (the shared
+     * `.subhead`) so the panel content dominates the visual hierarchy.
+     * `default` keeps the original text-base semibold heading for legacy callers.
      */
     variant?: 'default' | 'caption'
   }>(),

@@ -1,8 +1,8 @@
 """The per-dashboard chat agents (Finance, Tax, HR, ...) on Frappe Flow (16.60+).
 
 Each Coale intelligence agent keeps its persona (`intelligence/agents/*`); the Flow loop and the
-Analyst's read-only tools replace the old context-in-the-prompt chat, so an answer is computed
-from the company's data as the person asking, not read off the figures on screen.
+Analyst's read-only tools replace the old context-in-the-prompt chat: `dashboard_snapshot` returns
+the page's own cached figures (as the person asking) and the query tools answer anything beyond them.
 """
 
 import pkgutil
@@ -47,22 +47,65 @@ SKILLS = {
 		"financial-receivables",
 		"financial-payables",
 		"financial-forex",
+		"financial-fixed-deposits",
+		"financial-liquidity",
 	],
-	"Inventory": ["inventory"],
-	"Procurement": ["procurement"],
-	"Risk": ["risk"],
-	"HR": ["hr"],
-	"Manufacturing": ["manufacturing"],
-	"Marketing": ["marketing"],
-	"ESG": ["esg"],
-	"Tax": ["tax"],
+	"Executive": ["executive-overview", "executive-health-score", "executive-kpis", "executive-actions"],
+	"Pricing": ["pricing-overview", "pricing-margins", "pricing-discounts", "pricing-governance"],
+	"ML": ["ml-model-health", "ml-data-dependencies"],
+	"Inventory": [
+		"inventory",
+		"inventory-turnover",
+		"inventory-abc-xyz",
+		"inventory-aging",
+		"inventory-warehouses",
+		"inventory-procurement",
+		"inventory-itemwise-be",
+	],
+	"Procurement": [
+		"procurement",
+		"procurement-spend",
+		"procurement-suppliers",
+		"procurement-orders",
+		"procurement-pricing",
+		"procurement-risks",
+		"procurement-payables",
+		"procurement-forecast",
+	],
+	"Risk": [
+		"risk",
+		"risk-credit",
+		"risk-payables",
+		"risk-cashflow",
+		"risk-operational",
+		"risk-compliance",
+		"risk-predictive",
+	],
+	"HR": ["hr", "hr-headcount", "hr-attrition", "hr-attendance-leave", "hr-payroll", "hr-departments-planning"],
+	"Manufacturing": ["manufacturing", "manufacturing-work-orders", "manufacturing-capacity-oee", "manufacturing-forecast-cost"],
+	"Marketing": ["marketing", "marketing-leads-funnel", "marketing-campaigns-attribution", "marketing-trend-coverage"],
+	"ESG": ["esg", "esg-environmental", "esg-social-governance"],
+	"Tax": [
+		"tax",
+		"tax-gst",
+		"tax-itc",
+		"tax-einvoice",
+		"tax-compliance",
+		"tax-tds",
+		"tax-planning",
+		"tax-legal",
+		"tax-customs",
+		"tax-actions",
+	],
 }
 # The old prompts end their data block with the page payload, which a Flow chat does not have.
 DATA_BLOCK = re.compile(r"\n*## (?:Current Dashboard Data|Available Context Data):.*?(?=\n## |\Z)", re.S)
 TOOLS = """
 
 ## How to get the data
-You have no dashboard payload. Call find_verified_query with the question first; if it matched, answer from its rows and say the figure comes from a verified query. Otherwise call find_tables, then write a pipeline in the operation grammar below and call run_pipeline; if it returns an error, fix the pipeline and call again, up to three tries. Use only tables find_tables returned, never invent a table, field or number, and state every assumption. If a table is not permitted, say the person cannot see it. You cannot change anything.
+"This dashboard" is the {dashboard} dashboard the person is looking at. For a dashboard question, choose the matching topic from your available skills and call dashboard_snapshot with dashboard="{dashboard}" and skill set to that skill's full name. This ONE call loads its playbook and the detailed topic figures together. Do not call load_skill separately or fetch an overview before the topic. Follow the returned playbook and quote only returned figures. Use section only when a narrower followup or missing detail requires it. For a general summary with no matching skill, call dashboard_snapshot without skill.
+Keep answers under 150 words (a short headline, then 3-4 bullets) unless the person asks for detail. Missing, warming, unavailable or not_implemented data is not zero: state that limitation. Do not repeatedly query an unimplemented dashboard to fill its gaps unless asked for a specific source-record analysis.
+For source-record drilldowns not covered by the snapshot, call find_verified_query with the question. If matched, answer from its rows and name the verified query. Otherwise call find_tables, then write a pipeline in the operation grammar below and call run_pipeline. On error, fix and retry at most three times. Use only tables find_tables returned. Never invent tables, fields, numbers or statutory liabilities. State assumptions and evidence gaps. If a table is not permitted, say the person cannot see it and stop that route. You cannot change anything.
 
 {grammar}
 """
@@ -89,9 +132,14 @@ def build(dashboard_type: str, model: str) -> Agent:
 		model=model,
 		description=persona.description,
 		instructions=DATA_BLOCK.sub("", persona._get_default_system_prompt())
-		+ TOOLS.format(grammar=grammar())
+		+ TOOLS.format(grammar=grammar(), dashboard=dashboard_type)
 		+ guidance(dashboard_type),
-		tools=[analyst.find_verified_query, analyst.find_tables, analyst.run_pipeline],
+		tools=[
+			analyst.dashboard_snapshot,
+			analyst.find_verified_query,
+			analyst.find_tables,
+			analyst.run_pipeline,
+		],
 		skills=SKILLS.get(dashboard_type, []),
 		max_iterations=12,
 	)

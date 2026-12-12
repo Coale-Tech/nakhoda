@@ -16,328 +16,167 @@
     * campaign-level reporting, with a single Campaign record in existence
 -->
 <template>
-  <div class="ink-fix flex h-full flex-col overflow-hidden">
-    <header
-      class="flex flex-shrink-0 flex-col items-start gap-3 border-b border-outline-gray-1 bg-surface-white px-6 py-4 sm:flex-row sm:items-center sm:justify-between"
+  <div class="ink-fix flex min-h-0 flex-1 flex-col">
+    <IntelligenceDashboardShell
+      :title="dashboardTitle(route.name)"
+      :subtitle="subtitle"
+      unit="All territories, owners and sources"
+      :measure="`Leads in count, conversion in %, revenue in ${currency || 'company currency'}`"
+      :period="data?.kpis?.period_label ? `${data.kpis.period_label} AC and prior period` : undefined"
+      :updated-at="data?.generated_at ?? updatedAt"
+      :loading="loading"
+      :refreshing="refreshing"
+      :error="error"
+      :is-permission-error="isPermissionError"
+      :warming="warming"
+      :not-implemented="notImplemented"
+      :not-implemented-message="notImplementedMessage"
+      :has-data="hasData"
+      :kpi-count="4"
+      subject="CRM data"
+      permission-hint="Ask an administrator for Lead read access."
+      @retry="retry"
     >
-      <div>
-        <h1 class="text-xl font-semibold text-ink-gray-9">Marketing &amp; CRM</h1>
-        <p class="mt-0.5 text-sm text-ink-gray-6">
-          ERPNext CRM
-          <span v-if="freshnessLabel"> &middot; {{ freshnessLabel }}</span>
-        </p>
-      </div>
-      <div class="flex flex-wrap items-center gap-2 sm:gap-3">
+      <template #actions>
         <IntelligenceDateFilter v-model="period" :options="FISCAL_PERIOD_RANGES" />
-        <Button
-          variant="subtle"
-          :loading="refreshing"
-          icon-left="refresh-cw"
-          label="Refresh"
-          @click="reload"
-        />
-      </div>
-    </header>
+        <RefreshButton :loading="refreshing" @click="reload" />
+      </template>
+      <div class="flex min-w-0 flex-col gap-6 p-4 md:p-6">
+        <div class="min-w-0 max-w-full overflow-x-auto"><Tabs v-model="tabIndex" :tabs="tabs" /></div>
 
-    <div class="flex flex-1 flex-col overflow-hidden">
-      <IntelligenceDashboardShell
-        :loading="loading"
-        :refreshing="refreshing"
-        :error="error"
-        :is-permission-error="isPermissionError"
-        :warming="warming"
-        :not-implemented="notImplemented"
-        :not-implemented-message="notImplementedMessage"
-        :has-data="hasData"
-        :kpi-count="6"
-        subject="CRM data"
-        permission-hint="Ask an administrator for Lead read access."
-        @retry="retry"
-      >
-        <div class="px-6 py-5">
-        <Tabs v-model="tabIndex" :tabs="tabs" />
+        <OverviewTemplate
+          v-show="tabIndex === 0"
+          :brief="overviewBrief"
+          :as-of="data?.data_freshness?.latest_activity ?? undefined"
+          :kpis="overviewStrip"
+          :currency="currency"
+          chart-title="Leads by month"
+          chart-hint="New leads per calendar month, AC beside PY; the narrow bar inside AC is the leads that converted. A month with no leads is zero."
+          :exceptions="attentionItems"
+          :empty="isEmpty"
+          :sources="MARKETING_SOURCES"
+          :footnote="marketingFootnote"
+          :retrieved="data?.generated_at ?? updatedAt"
+        >
+          <template v-if="trend.length" #chart>
+            <IntelligenceChart class="h-52 sm:h-64 lg:h-72" :config="trendConfig" />
+          </template>
 
-        <section v-show="tabIndex === 0" class="mt-5">
-          <div class="grid grid-cols-1 gap-5 lg:grid-cols-3">
+          <template #empty>
+            <OverviewEmptyState
+              title="No leads yet"
+              text="Leads, quotations and orders from ERPNext CRM appear here once the first lead is created."
+              :icon="Users"
+              :steps="['Conversion funnel', 'Channel mix', 'Monthly lead intake']"
+              :action="{ label: 'Create a lead', href: '/app/lead/new' }"
+            />
+          </template>
 
-            <div class="lg:col-span-2 rounded-lg border border-outline-gray-1 bg-surface-white">
-              <div class="p-5">
-                <SectionHeader variant="caption" title="Conversion Funnel" :hint="`ERPNext Lead status · ${period}`" />
+          <template #panels>
+            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-5" :class="channelsEffective.length ? '' : 'lg:col-span-2'">
+              <SectionHeader :title="`Lead funnel, ${data?.kpis?.period_label ?? 'selected period'}`" hint="Leads created in the period, by the stage they have reached today" variant="caption" :level="3" />
 
-                <div v-if="funnel.length" class="mt-4 space-y-px" role="list" aria-label="Conversion funnel stages">
-                  <template v-for="(stage, idx) in funnel" :key="stage.label">
-                    <div class="flex items-center gap-3 py-0.5" role="listitem">
-                      <div class="w-36 flex-shrink-0 text-right">
-                        <button
-                          class="text-xs leading-snug text-ink-gray-7 hover:text-ink-gray-9 hover:underline"
-                          @click="openFunnelDrill(idx, stage.label)"
-                        >
-                          {{ stage.label }}
-                        </button>
-                        <p v-if="idx === 2 && stage.doc_count != null" class="mt-0.5 text-xs text-ink-gray-5">(docs †)</p>
-                      </div>
-
-                      <div class="flex-1 min-w-0 h-9 relative">
-                        <!-- Stages 0–2: proportional bar proportional to lead count -->
-                        <template v-if="idx < 3">
-                          <div
-                            class="h-full rounded flex items-center overflow-hidden"
-                            :style="{ width: funnelBarWidth(stage.count) + '%', background: 'var(--app-accent)' }"
-                          >
-                            <span class="tnum pl-2.5 text-sm font-semibold text-ink-white leading-none flex-shrink-0">
-                              {{ formatNumber(stage.count) }}
-                            </span>
-                            <span v-if="stage.doc_count != null" class="ml-1.5 text-xs text-ink-white truncate leading-none">
-                              · {{ formatNumber(stage.doc_count) }} docs · {{ stage.value != null ? formatMoney(stage.value, currency, { compact: true }) : '' }}
-                            </span>
-                          </div>
-                        </template>
-
-                        <!-- Stage 3 (Ordered): 3-zone financial breakdown of the pipeline -->
-                        <template v-else>
-                          <div
-                            class="h-full flex items-stretch gap-px overflow-hidden rounded bg-surface-gray-1"
-                            :style="{ width: funnelBarWidth(funnel[2]?.count ?? 0) + '%' }"
-                          >
-                            <div
-                              v-if="orderedZonePct > 0"
-                              class="flex items-center justify-center overflow-hidden text-xs font-medium leading-none"
-                              :style="{ width: orderedZonePct + '%', minWidth: '3.5rem', flexShrink: 0, background: 'var(--app-warn-fill)', color: 'var(--app-on-warn-fill)' }"
-                            >
-                              <span class="tnum truncate px-1">{{ formatMoney(kpis.won_value, currency, { compact: true }) }}</span>
-                            </div>
-                            <div
-                              v-if="expiredZonePct > 0"
-                              class="flex items-center justify-center overflow-hidden text-xs font-medium border-2 border-dashed leading-none"
-                              :style="{ width: expiredZonePct + '%', flexShrink: 0, borderColor: 'var(--app-neg-fill)', color: 'var(--app-neg)' }"
-                            >
-                              <span class="tnum truncate px-1">{{ formatMoney(kpis.expired_value, currency, { compact: true }) }}</span>
-                            </div>
-                            <div
-                              v-if="openZonePct > 0"
-                              class="flex items-center justify-center overflow-hidden text-xs font-medium border-2 border-dashed leading-none"
-                              :style="{ width: openZonePct + '%', flexShrink: 0, borderColor: 'var(--app-accent)', color: 'var(--app-accent)' }"
-                            >
-                              <span class="tnum truncate px-1">{{ formatMoney(kpis.open_quote_value, currency, { compact: true }) }}</span>
-                            </div>
-                          </div>
-                        </template>
-                      </div>
-
-                      <div class="w-28 flex-shrink-0 text-right text-xs text-ink-gray-5">
-                        <template v-if="idx === 0">leads</template>
-                        <template v-else-if="stage.conversion_from_prev != null">
-                          {{ stage.conversion_from_prev }}% from prev
-                        </template>
-                      </div>
-                    </div>
-
-                    <!-- Conversion annotation between Quoted → Ordered stages -->
-                    <div
-                      v-if="idx === 2 && funnel[3] != null && funnel[3].conversion_from_prev != null"
-                      class="flex items-center gap-3 pb-0.5"
+              <ul v-if="funnel.length" class="mt-4 space-y-2" aria-label="Conversion funnel stages">
+                <li v-for="(stage, idx) in funnel" :key="stage.label" class="flex items-center gap-3">
+                  <div class="w-28 shrink-0 text-right sm:w-36">
+                    <button
+                      class="text-sm text-ink-gray-8 hover:text-ink-gray-9 hover:underline"
+                      @click="openFunnelDrill(idx, stage.label)"
                     >
-                      <span class="w-36 flex-shrink-0"></span>
-                      <span class="text-xs text-ink-gray-5">
-                        {{ funnel[3].conversion_from_prev }}% → {{ formatNumber(funnel[3].count) }} converted leads
-                      </span>
-                    </div>
+                      {{ stage.label }}
+                    </button>
+                    <p v-if="stage.doc_count != null" class="tnum text-xs text-ink-gray-7">
+                      {{ fmtInt(stage.doc_count) }} {{ idx === 3 ? 'ordered quotations' : 'quotations' }}{{ stage.value != null && idx !== 3 ? `, ${fmtMoney(stage.value, currency, { compact: true })}` : '' }}
+                    </p>
+                  </div>
+                  <div class="h-8 min-w-0 flex-1">
+                    <div
+                      class="h-full rounded bg-accent"
+                      :style="{ width: funnelBarWidth(stage.count) + '%', minWidth: stage.count > 0 ? '2px' : undefined }"
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <div class="tnum w-24 shrink-0 text-right">
+                    <p class="text-sm font-semibold text-ink-gray-9">{{ fmtInt(stage.count) }}</p>
+                    <p class="text-xs text-ink-gray-7">
+                      <template v-if="idx === 0">leads</template>
+                      <template v-else-if="stage.conversion_from_prev != null">{{ fmtPct(stage.conversion_from_prev) }} from prev</template>
+                    </p>
+                  </div>
+                </li>
+              </ul>
+              <p v-else class="mt-4 text-sm text-ink-gray-7">No funnel data.</p>
+
+              <p v-if="funnel[2]?.doc_count != null" class="mt-3 text-sm text-ink-gray-7">
+                Each stage counts unique leads created in {{ data?.kpis?.period_label }}, so quotation documents raised in the period
+                can outnumber them. Click a stage to list its leads.
+              </p>
+            </section>
+
+            <section v-if="channelsEffective.length" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-5">
+              <SectionHeader variant="caption" title="Value per lead by channel" :hint="`${currency} per lead, ${data?.kpis?.period_label}. Conversion on fewer than ${MIN_RATE_LEADS} leads is grey.`" :level="3" />
+              <ScrollX class="mt-3" label="Value per lead by channel">
+              <List
+                class="min-w-[22rem] text-sm"
+                aria-label="Channel effectiveness by value per lead"
+                :columns="['minmax(0,1fr)', '4rem', '5rem', '5rem']"
+              >
+                <ListHeader class="[&>*]:text-ink-gray-7 [&>*]:font-medium">
+                  <ListHeaderCell>Source</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Leads (n)</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Conversion</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Per lead</ListHeaderCell>
+                </ListHeader>
+                <ListRows :items="channelsEffective" row-key="source">
+                  <template #default="{ item: row }">
+                    <ListRow>
+                      <ListCell class="py-1.5 text-ink-gray-8">
+                        <span class="truncate" :title="row.source">{{ row.source }}</span>
+                      </ListCell>
+                      <ListCell class="tnum justify-end py-1.5 text-ink-gray-8">{{ fmtInt(row.leads) }}</ListCell>
+                      <ListCell class="tnum justify-end py-1.5" :class="lowSample(row.leads) ? 'text-ink-gray-6' : 'text-ink-gray-8'">
+                        {{ fmtPct(row.conversion_rate) }}
+                      </ListCell>
+                      <ListCell class="tnum justify-end py-1.5 font-medium text-ink-gray-9">
+                        {{ fmtMoney(row.value_per_lead, currency, { compact: true }) }}
+                      </ListCell>
+                    </ListRow>
                   </template>
-                </div>
-
-                <div
-                  v-if="kpis.won_value || kpis.expired_value || kpis.open_quote_value"
-                  class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-gray-6"
-                >
-                  <span class="flex items-center gap-1.5">
-                    <span class="inline-block h-2.5 w-2.5 rounded-sm flex-shrink-0" :style="{ background: 'var(--app-warn-fill)' }" aria-hidden="true"></span>
-                    Ordered
-                  </span>
-                  <span class="flex items-center gap-1.5">
-                    <span class="inline-block h-2.5 w-2.5 rounded-sm border border-dashed flex-shrink-0" :style="{ borderColor: 'var(--app-neg-fill)' }" aria-hidden="true"></span>
-                    Expired ({{ period }})
-                  </span>
-                  <span class="flex items-center gap-1.5">
-                    <span class="inline-block h-2.5 w-2.5 rounded-sm border border-dashed flex-shrink-0" :style="{ borderColor: 'var(--app-accent)' }" aria-hidden="true"></span>
-                    Open pipeline
-                  </span>
-                </div>
-
-                <p v-if="funnel[2]?.doc_count != null" class="mt-2 text-xs text-ink-gray-5 leading-relaxed">
-                  † Stage count = unique leads at each status.
-                  Doc count = quotation documents raised ({{ formatNumber(funnel[2].doc_count) }} docs for {{ formatNumber(funnel[2].count) }} leads).
-                  Ordered and Expired values are period-scoped ({{ period }}).
-                </p>
-              </div>
-
-              <div class="mx-5 border-t border-outline-gray-1"></div>
-              <div class="p-5">
-                <SectionHeader variant="caption" title="Key metrics" />
-                <dl class="mt-3 divide-y divide-outline-gray-1">
-                  <div
-                    class="flex items-baseline justify-between gap-2 py-2.5 -mx-2 rounded px-2 cursor-pointer hover:bg-surface-gray-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-3"
-                    tabindex="0"
-                    @click="drillDown.open(CRM_ENDPOINT, 'Leads', { metric: 'leads' })"
-                    @keydown.enter="drillDown.open(CRM_ENDPOINT, 'Leads', { metric: 'leads' })"
-                  >
-                    <dt class="text-sm text-ink-gray-7">Total leads</dt>
-                    <dd class="flex flex-shrink-0 items-baseline gap-2 text-right">
-                      <span class="tnum text-sm font-semibold text-ink-gray-9">{{ formatNumber(kpis.total_leads) }}</span>
-                      <span v-if="kpis.new_leads" class="text-xs text-ink-gray-5">{{ formatNumber(kpis.new_leads) }} this period</span>
-                    </dd>
-                  </div>
-                  <div
-                    class="flex items-baseline justify-between gap-2 py-2.5 -mx-2 rounded px-2 cursor-pointer hover:bg-surface-gray-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-3"
-                    tabindex="0"
-                    @click="drillDown.open(CRM_ENDPOINT, 'Unqualified Leads', { metric: 'leads', status: ['Lead', 'Open', 'Inquiry', 'Interested'] })"
-                    @keydown.enter="drillDown.open(CRM_ENDPOINT, 'Unqualified Leads', { metric: 'leads', status: ['Lead', 'Open', 'Inquiry', 'Interested'] })"
-                  >
-                    <dt class="text-sm text-ink-gray-7">Unqualified / open</dt>
-                    <dd class="flex flex-shrink-0 items-baseline gap-2 text-right">
-                      <span class="tnum text-sm font-semibold text-ink-gray-9">{{ formatNumber(kpis.open_leads) }}</span>
-                      <span class="text-xs text-ink-gray-5">{{ openShare }}% of all</span>
-                    </dd>
-                  </div>
-                  <div
-                    class="flex items-baseline justify-between gap-2 py-2.5 -mx-2 rounded px-2 cursor-pointer hover:bg-surface-gray-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-3"
-                    tabindex="0"
-                    @click="drillDown.open(CRM_ENDPOINT, 'Converted Leads', { metric: 'leads', status: 'Converted' })"
-                    @keydown.enter="drillDown.open(CRM_ENDPOINT, 'Converted Leads', { metric: 'leads', status: 'Converted' })"
-                  >
-                    <dt class="text-sm text-ink-gray-7">Lead conversion rate</dt>
-                    <dd class="flex flex-shrink-0 items-baseline gap-2 text-right">
-                      <span class="tnum text-sm font-semibold text-ink-gray-9">{{ kpis.lead_conversion_rate }}%</span>
-                      <span class="text-xs text-ink-gray-5">{{ formatNumber(kpis.converted_leads) }} converted</span>
-                    </dd>
-                  </div>
-                  <div
-                    class="flex items-baseline justify-between gap-2 py-2.5 -mx-2 rounded px-2 cursor-pointer hover:bg-surface-gray-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-3"
-                    tabindex="0"
-                    @click="drillDown.open(CRM_ENDPOINT, 'Draft Quotations', { metric: 'quotations', status: 'Draft' })"
-                    @keydown.enter="drillDown.open(CRM_ENDPOINT, 'Draft Quotations', { metric: 'quotations', status: 'Draft' })"
-                  >
-                    <dt class="text-sm text-ink-gray-7">Open pipeline</dt>
-                    <dd class="flex flex-shrink-0 items-baseline gap-2 text-right">
-                      <span class="tnum text-sm font-semibold text-ink-gray-9">{{ formatMoney(kpis.open_quote_value, currency, { compact: true }) }}</span>
-                      <span class="text-xs text-ink-gray-5">Draft quotations</span>
-                    </dd>
-                  </div>
-                  <div
-                    class="flex items-baseline justify-between gap-2 py-2.5 -mx-2 rounded px-2 cursor-pointer hover:bg-surface-gray-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-3"
-                    tabindex="0"
-                    @click="drillDown.open(CRM_ENDPOINT, 'Ordered Quotations', { metric: 'quotations', status: 'Ordered', creation_from: data?.period_start })"
-                    @keydown.enter="drillDown.open(CRM_ENDPOINT, 'Ordered Quotations', { metric: 'quotations', status: 'Ordered', creation_from: data?.period_start })"
-                  >
-                    <dt class="text-sm text-ink-gray-7">Won (ordered)</dt>
-                    <dd class="flex flex-shrink-0 items-baseline gap-2 text-right">
-                      <span class="tnum text-sm font-semibold text-ink-gray-9">{{ formatMoney(kpis.won_value, currency, { compact: true }) }}</span>
-                      <span v-if="kpis.period_won_count" class="text-xs text-ink-gray-5">{{ formatNumber(kpis.period_won_count) }} orders</span>
-                    </dd>
-                  </div>
-                  <div class="flex items-baseline justify-between gap-2 py-2.5">
-                    <dt class="text-sm text-ink-gray-7">Win rate by value</dt>
-                    <dd class="flex flex-shrink-0 items-baseline gap-2 text-right">
-                      <span
-                        class="tnum text-sm font-semibold"
-                        :class="kpis.win_rate_by_value > 0 && kpis.win_rate_by_value < 20 ? 'text-ink-red-4' : 'text-ink-gray-9'"
-                      >{{ kpis.win_rate_by_value > 0 ? `${kpis.win_rate_by_value}%` : '-' }}</span>
-                      <span v-if="kpis.expired_value" class="text-xs text-ink-gray-5">
-                        {{ formatMoney(kpis.expired_value, currency, { compact: true }) }} expired
-                      </span>
-                    </dd>
-                  </div>
-                </dl>
-              </div>
-            </div>
-
-            <div class="flex flex-col gap-5">
-              <div
-                v-if="alerts.length"
-                class="rounded-lg border border-outline-gray-1 bg-surface-white p-5"
-                aria-label="Alerts"
+                </ListRows>
+              </List>
+              </ScrollX>
+              <button
+                class="mt-3 text-sm font-medium text-accent-strong underline underline-offset-2"
+                @click="tabIndex = 1"
               >
-                <SectionHeader variant="caption" title="Needs attention" />
-                <div class="mt-3 space-y-4">
-                  <article v-for="(alert, i) in alerts" :key="i">
-                    <div class="flex items-start justify-between gap-2">
-                      <p class="text-sm font-medium text-ink-gray-9 leading-snug">{{ alert.title }}</p>
-                      <Badge
-                        v-bind="severityBadge(alert.severity)"
-                        :label="severityBadge(alert.severity).label"
-                        size="sm"
-                        class="flex-shrink-0"
-                      />
-                    </div>
-                    <p class="mt-1 text-xs text-ink-gray-6 leading-relaxed">{{ alert.description }}</p>
-                  </article>
-                </div>
-              </div>
-
-              <div
-                v-if="channelsEffective.length"
-                class="rounded-lg border border-outline-gray-1 bg-surface-white p-5"
-              >
-                <SectionHeader variant="caption" title="Channel effectiveness" :hint="`${currency} / lead`" />
-                <table class="mt-3 w-full text-sm">
-                  <caption class="sr-only">Channel effectiveness by value per lead</caption>
-                  <thead>
-                    <tr class="border-b border-outline-gray-1">
-                      <th scope="col" class="pb-2 text-left text-xs font-medium text-ink-gray-6">Source</th>
-                      <th scope="col" class="pb-2 text-right text-xs font-medium text-ink-gray-6">Conv.</th>
-                      <th scope="col" class="pb-2 text-right text-xs font-medium text-ink-gray-6">{{ currency }}/lead</th>
-                    </tr>
-                  </thead>
-                  <tbody class="divide-y divide-outline-gray-1">
-                    <tr v-for="row in channelsEffective" :key="row.source" class="hover:bg-surface-gray-1">
-                      <th scope="row" class="max-w-28 truncate py-1.5 text-left text-xs font-normal text-ink-gray-8" :title="row.source">
-                        {{ row.source }}
-                      </th>
-                      <td class="tnum py-1.5 text-right">
-                        <Badge
-                          v-bind="severityBadge(conversionSeverity(row.conversion_rate))"
-                          :label="`${row.conversion_rate}%`"
-                          size="sm"
-                        />
-                      </td>
-                      <td class="tnum py-1.5 text-right text-xs font-medium text-ink-gray-9">
-                        {{ formatMoney(row.value_per_lead, currency, { compact: true }) }}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-                <button
-                  class="mt-3 text-xs text-ink-blue-3 hover:underline"
-                  @click="tabIndex = 1"
-                >
-                  View full channel report →
-                </button>
-              </div>
-            </div>
-
-          </div>
-        </section>
+                View full channel report
+              </button>
+            </section>
+          </template>
+        </OverviewTemplate>
 
         <!-- Channels: the money panel -->
-        <section v-show="tabIndex === 1" class="mt-5 space-y-5">
-          <TabBrief :brief="tabBriefs.channels" :as-of="data?.data_freshness?.latest_activity ?? undefined" />
-          <StatStrip :items="channelsStrip" :currency="currency" />
+        <section v-show="tabIndex === 1" class="space-y-6">
+          <BriefBlock :brief="tabBriefs.channels" :as-of="data?.data_freshness?.latest_activity ?? undefined">
+            <StatStrip :items="channelsStrip" :currency="currency" />
+          </BriefBlock>
           <div v-if="wonBars.length" class="rounded-lg border border-outline-gray-1 bg-surface-white p-5">
-            <SectionHeader variant="caption" title="Won revenue by channel" :hint="`Top ${wonBars.length}, ${currency} won, all time`" />
+            <SectionHeader variant="caption" title="Won revenue by channel" :hint="data?.kpis?.period_label" />
             <ul class="mt-3 space-y-3">
               <li v-for="row in wonBars" :key="row.source">
                 <div class="flex items-baseline justify-between gap-3 text-sm">
                   <span class="truncate text-ink-gray-9">{{ row.source }}</span>
-                  <span class="tnum font-medium text-ink-gray-9">{{ formatMoney(row.won_value, currency) }}</span>
+                  <span class="tnum font-medium text-ink-gray-9">{{ fmtMoney(row.won_value, currency, { compact: true }) }}</span>
                 </div>
                 <div
-                  class="mt-1 h-2 w-full overflow-hidden rounded-full bg-surface-gray-2"
+                  class="mt-1 h-3 w-full overflow-hidden rounded-full bg-surface-gray-2"
                   role="img"
-                  :aria-label="`${row.source}: ${formatMoney(row.won_value, currency)}`"
+                  :aria-label="`${row.source}: ${fmtMoney(row.won_value, currency)}`"
                 >
-                  <div class="h-full rounded-full bg-surface-gray-5" :style="{ width: `${row.pct}%` }" />
+                  <div class="h-full rounded-full bg-accent" :style="{ width: `${row.pct}%` }" />
                 </div>
-                <p class="tnum mt-1 text-xs text-ink-gray-6">
-                  {{ formatNumber(row.leads) }} leads, {{ row.conversion_rate }}% converted, {{ formatMoney(row.value_per_lead, currency) }} per lead
+                <p class="tnum mt-1 text-sm text-ink-gray-7">
+                  {{ fmtInt(row.leads) }} leads, {{ fmtPct(row.conversion_rate) }} converted, {{ fmtMoney(row.value_per_lead, currency) }} per lead
                 </p>
               </li>
             </ul>
@@ -346,210 +185,225 @@
             <SectionHeader
               variant="caption"
               title="Channel performance"
-              hint="All time, ordered by revenue won"
+              :hint="data?.kpis?.period_label"
             />
-            <p class="mt-1 text-sm text-ink-gray-6">
+            <p class="mt-1 text-sm text-ink-gray-7">
               Volume and revenue are not the same channel. Compare won value against lead
-              count before shifting spend.
+              count before shifting spend. A dot marks a conversion rate under {{ LOW_CONVERSION_PCT }}%
+              on at least {{ MIN_RATE_LEADS }} leads; rates on fewer leads are grey.
             </p>
-            <div class="mt-4 overflow-x-auto">
-              <table class="w-full text-sm">
-                <caption class="sr-only">
-                  Lead source performance: volume, conversion and revenue
-                </caption>
-                <thead>
-                  <tr class="border-b border-outline-gray-1">
-                    <th scope="col" class="pb-2 text-left font-medium text-ink-gray-6">Source</th>
-                    <th scope="col" class="pb-2 text-right font-medium text-ink-gray-6">Leads</th>
-                    <th scope="col" class="pb-2 text-right font-medium text-ink-gray-6">Vol %</th>
-                    <th scope="col" class="pb-2 text-right font-medium text-ink-gray-6">Conv.</th>
-                    <th scope="col" class="pb-2 text-right font-medium text-ink-gray-6">Quotes (#)</th>
-                    <th scope="col" class="pb-2 text-right font-medium text-ink-gray-6">Quoted Value</th>
-                    <th scope="col" class="pb-2 text-right font-medium text-ink-gray-6">Won</th>
-                    <th scope="col" class="pb-2 text-right font-medium text-ink-gray-6">
-                      Won / lead
-                    </th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-outline-gray-1">
-                  <tr v-for="row in channels" :key="row.source" class="hover:bg-surface-gray-1">
-                    <th scope="row" class="py-2.5 text-left font-normal text-ink-gray-9">
-                      {{ row.source }}
-                    </th>
-                    <td class="tnum py-2.5 text-right text-ink-gray-8">
-                      {{ formatNumber(row.leads) }}
-                    </td>
-                    <td class="tnum py-2.5 text-right text-ink-gray-6">
-                      {{ kpis.total_leads ? `${((row.leads / kpis.total_leads) * 100).toFixed(1)}%` : NO_VALUE }}
-                    </td>
-                    <td class="py-2.5 text-right">
-                      <Badge
-                        v-bind="severityBadge(conversionSeverity(row.conversion_rate))"
-                        :label="`${row.conversion_rate}%`"
-                        size="sm"
-                      />
-                    </td>
-                    <td class="tnum py-2.5 text-right text-ink-gray-8">
-                      {{ formatNumber(row.quotations) }}
-                    </td>
-                    <td class="tnum py-2.5 text-right text-ink-gray-6">
-                      {{ formatMoney(row.quoted_value, currency, { compact: true }) }}
-                    </td>
-                    <td class="tnum py-2.5 text-right font-medium text-ink-gray-9">
-                      {{ formatMoney(row.won_value, currency, { compact: true }) }}
-                    </td>
-                    <td class="tnum py-2.5 text-right text-ink-gray-8">
-                      {{ formatMoney(row.value_per_lead, currency, { compact: true }) }}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
+            <ScrollX class="mt-4" label="Channel performance">
+              <List
+                class="min-w-[44rem] text-sm"
+                aria-label="Lead source performance: volume, conversion and revenue"
+                :columns="['minmax(0,1.4fr)', '4rem', '5rem', '5.5rem', '5rem', '6rem', '6rem', '6rem']"
+              >
+                <ListHeader class="[&>*]:text-ink-gray-7 [&>*]:font-medium">
+                  <ListHeaderCell>Source</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Leads (n)</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Share of leads</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Conversion</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Quotes</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Quoted value</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Won</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Won per lead</ListHeaderCell>
+                </ListHeader>
+                <ListRows :items="channels" row-key="source">
+                  <template #default="{ item: row }">
+                    <ListRow>
+                      <ListCell class="py-2.5 text-ink-gray-9">
+                        <span class="truncate" :title="row.source">{{ row.source }}</span>
+                      </ListCell>
+                      <ListCell class="tnum justify-end py-2.5 text-ink-gray-8">
+                        {{ fmtInt(row.leads) }}
+                      </ListCell>
+                      <ListCell class="tnum justify-end py-2.5 text-ink-gray-7">
+                        {{ kpis.new_leads ? fmtPct((row.leads / kpis.new_leads) * 100) : NO_VALUE }}
+                      </ListCell>
+                      <ListCell class="justify-end py-2.5">
+                        <StatusDot v-if="isLowConversion(row.conversion_rate, row.leads)" severity="high" :label="fmtPct(row.conversion_rate)" class="tnum" />
+                        <span v-else class="tnum" :class="lowSample(row.leads) ? 'text-ink-gray-6' : 'text-ink-gray-8'">{{ fmtPct(row.conversion_rate) }}</span>
+                      </ListCell>
+                      <ListCell class="tnum justify-end py-2.5 text-ink-gray-8">
+                        {{ fmtInt(row.quotations) }}
+                      </ListCell>
+                      <ListCell class="tnum justify-end py-2.5 text-ink-gray-7">
+                        {{ fmtMoney(row.quoted_value, currency, { compact: true }) }}
+                      </ListCell>
+                      <ListCell class="tnum justify-end py-2.5 font-medium text-ink-gray-9">
+                        {{ fmtMoney(row.won_value, currency, { compact: true }) }}
+                      </ListCell>
+                      <ListCell class="tnum justify-end py-2.5 text-ink-gray-8">
+                        {{ fmtMoney(row.value_per_lead, currency, { compact: true }) }}
+                      </ListCell>
+                    </ListRow>
+                  </template>
+                </ListRows>
+              </List>
+            </ScrollX>
           </div>
-          <TabActions class="mt-6" :actions="tabBriefs.channels?.actions" />
         </section>
 
-        <section v-show="tabIndex === 2" class="mt-5 space-y-5">
-          <TabBrief :brief="tabBriefs.trend" :as-of="data?.data_freshness?.latest_activity ?? undefined" />
-          <StatStrip :items="trendStrip" />
+        <section v-show="tabIndex === 2" class="space-y-6">
+          <BriefBlock :brief="tabBriefs.trend" :as-of="data?.data_freshness?.latest_activity ?? undefined">
+            <p class="mb-3 text-sm text-ink-gray-7">
+              Months here are calendar months, whatever the period picker says, so the 12-month totals differ from this period's lead count on the Funnel tab.
+            </p>
+            <StatStrip :items="trendStrip" />
+          </BriefBlock>
           <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-5">
-            <SectionHeader variant="caption" title="Lead intake by month" hint="New leads, and how many converted" />
+            <SectionHeader title="Leads by month, AC and PY" hint="Calendar months of lead creation: the latest 12 beside the same months a year earlier. The narrow bar inside AC is the leads that converted." />
+            <p class="mt-1 text-sm text-ink-gray-7">{{ trendTakeaway }}</p>
             <IntelligenceChart v-if="trend.length" class="mt-2 h-52 sm:h-64 lg:h-72" :config="trendConfig" />
-            <p v-else class="mt-4 text-sm text-ink-gray-6">No lead activity in this window.</p>
+            <p v-else class="mt-4 text-sm text-ink-gray-7">No lead activity in this window.</p>
             <!-- Canvas is invisible to assistive tech, so the same series is
                  available as a table. -->
-            <table v-if="trend.length" class="sr-only">
-              <caption>Leads created and converted by month</caption>
-              <thead>
-                <tr>
-                  <th scope="col">Month</th>
-                  <th scope="col">Leads</th>
-                  <th scope="col">Converted</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="point in trend" :key="point.month">
-                  <th scope="row">{{ point.month }}</th>
-                  <td>{{ point.leads }}</td>
-                  <td>{{ point.converted }}</td>
-                </tr>
-              </tbody>
-            </table>
-            <table v-if="recentMonths.length" class="mt-4 w-full text-sm">
-              <caption class="mb-2 text-left text-xs text-ink-gray-6">Recent months</caption>
-              <thead class="bg-surface-gray-1">
-                <tr>
-                  <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Month</th>
-                  <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Leads</th>
-                  <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Change</th>
-                  <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Converted</th>
-                  <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Conversion</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="m in recentMonths" :key="m.month" class="border-b border-outline-gray-1">
-                  <td class="px-4 py-2 text-ink-gray-8">{{ shortMonth(m.month) }}</td>
-                  <td class="px-4 py-2 text-right text-ink-gray-8">{{ formatNumber(m.leads) }}</td>
-                  <td
-                    class="px-4 py-2 text-right"
-                    :class="m.mom === null ? 'text-ink-gray-6' : m.mom < 0 ? 'text-ink-red-3' : 'text-ink-green-3'"
-                  >
-                    {{ m.mom === null ? NO_VALUE : `${m.mom > 0 ? '+' : ''}${m.mom.toFixed(0)}%` }}
-                  </td>
-                  <td class="px-4 py-2 text-right text-ink-gray-8">{{ formatNumber(m.converted) }}</td>
-                  <td class="px-4 py-2 text-right text-ink-gray-7">{{ m.rate === null ? NO_VALUE : `${m.rate.toFixed(1)}%` }}</td>
-                </tr>
-              </tbody>
-            </table>
+            <List
+              v-if="trend.length"
+              class="sr-only"
+              aria-label="Leads created and converted by month"
+              :columns="['minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)']"
+            >
+              <ListHeader>
+                <ListHeaderCell>Month</ListHeaderCell>
+                <ListHeaderCell>Leads</ListHeaderCell>
+                <ListHeaderCell>Converted</ListHeaderCell>
+              </ListHeader>
+              <ListRows :items="trend" row-key="month">
+                <template #default="{ item: point }">
+                  <ListRow>
+                    <ListCell>{{ point.month }}</ListCell>
+                    <ListCell>{{ fmtInt(point.leads) }}</ListCell>
+                    <ListCell>{{ fmtInt(point.converted) }}</ListCell>
+                  </ListRow>
+                </template>
+              </ListRows>
+            </List>
+            <template v-if="recentMonths.length">
+              <SectionHeader class="mb-2 mt-4" variant="caption" title="Latest six months" hint="Calendar months" />
+              <ScrollX label="Recent months">
+              <List
+                class="min-w-[26rem] list-row-px-4 text-sm"
+                aria-label="Recent months"
+                :columns="['minmax(0,1fr)', '4.5rem', '4.5rem', '5.5rem', '5.5rem']"
+              >
+                <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7">
+                  <ListHeaderCell>Month</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Leads</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Change on prior month</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Converted</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Conversion</ListHeaderCell>
+                </ListHeader>
+                <ListRows :items="recentMonths" row-key="month">
+                  <template #default="{ item: m }">
+                    <ListRow>
+                      <ListCell class="py-2 text-ink-gray-8">{{ m.month }}</ListCell>
+                      <ListCell class="tnum justify-end py-2 text-ink-gray-8">{{ fmtInt(m.leads) }}</ListCell>
+                      <ListCell class="tnum justify-end py-2" :class="deltaInk(m.mom)">
+                        {{ m.mom === null ? NO_VALUE : fmtSigned(m.mom, { digits: 0 }) }}
+                      </ListCell>
+                      <ListCell class="tnum justify-end py-2 text-ink-gray-8">{{ fmtInt(m.converted) }}</ListCell>
+                      <ListCell class="tnum justify-end py-2 text-ink-gray-7">{{ m.rate === null ? NO_VALUE : fmtPct(m.rate) }}</ListCell>
+                    </ListRow>
+                  </template>
+                </ListRows>
+              </List>
+              </ScrollX>
+            </template>
           </div>
-          <TabActions class="mt-6" :actions="tabBriefs.trend?.actions" />
         </section>
 
-        <section v-show="tabIndex === 3" class="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-2">
-          <div class="space-y-5 lg:col-span-2">
-            <TabBrief :brief="tabBriefs.coverage" :as-of="data?.data_freshness?.latest_activity ?? undefined" />
+        <section v-show="tabIndex === 3" class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <BriefBlock class="lg:col-span-2" :brief="tabBriefs.coverage" :as-of="data?.data_freshness?.latest_activity ?? undefined">
             <StatStrip :items="coverageStrip" />
-            <TabActions class="mt-6" :actions="tabBriefs.coverage?.actions" />
-          </div>
-          <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-5">
-            <SectionHeader variant="caption" title="Territory" hint="All time. Bar is green above team average, red under 5%" />
-            <table class="mt-4 w-full text-sm">
-              <caption class="sr-only">Leads and conversions by territory</caption>
-              <thead>
-                <tr class="border-b border-outline-gray-1">
-                  <th scope="col" class="pb-2 text-left font-medium text-ink-gray-6">Territory</th>
-                  <th scope="col" class="pb-2 text-right font-medium text-ink-gray-6">Leads</th>
-                  <th scope="col" class="pb-2 text-right font-medium text-ink-gray-6">Converted</th>
-                  <th scope="col" class="pb-2 text-right font-medium text-ink-gray-6">Conv.</th>
-                  <th scope="col" class="w-1/3 pb-2 pl-3 text-left font-medium text-ink-gray-6">Rate</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-outline-gray-1">
-                <tr v-for="row in territories" :key="row.territory">
-                  <th scope="row" class="py-2 text-left font-normal text-ink-gray-8">
-                    {{ row.territory }}
-                  </th>
-                  <td class="tnum py-2 text-right text-ink-gray-9">{{ formatNumber(row.leads) }}</td>
-                  <td class="tnum py-2 text-right text-ink-gray-6">
-                    {{ formatNumber(row.converted) }}
-                  </td>
-                  <td class="tnum py-2 text-right text-ink-gray-7">
-                    {{ row.leads > 0 ? `${((row.converted / row.leads) * 100).toFixed(1)}%` : NO_VALUE }}
-                  </td>
-                  <td class="py-2 pl-3">
-                    <div class="h-1.5 w-full rounded-full bg-surface-gray-2">
-                      <div
-                        class="h-1.5 rounded-full"
-                        :class="severityFill(territorySeverity(territoryRate(row)))"
-                        :style="{ width: `${maxTerritoryRate ? (territoryRate(row) / maxTerritoryRate) * 100 : 0}%` }"
-                      />
-                    </div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+          </BriefBlock>
+          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-5">
+            <SectionHeader variant="caption" title="Conversion by territory" :hint="`${data?.kpis?.period_label}. Rates on fewer than ${MIN_RATE_LEADS} leads are grey.`" />
+            <ScrollX class="mt-4" label="Territory conversion">
+            <List
+              class="min-w-[26rem] text-sm"
+              aria-label="Leads and conversions by territory"
+              :columns="['minmax(0,1fr)', '3.5rem', '4.5rem', '3.5rem', 'minmax(0,1fr)']"
+            >
+              <ListHeader class="[&>*]:text-ink-gray-7 [&>*]:font-medium">
+                <ListHeaderCell>Territory</ListHeaderCell>
+                <ListHeaderCell class="justify-end">Leads (n)</ListHeaderCell>
+                <ListHeaderCell class="justify-end">Converted</ListHeaderCell>
+                <ListHeaderCell class="justify-end">Conversion</ListHeaderCell>
+                <ListHeaderCell class="pl-3">Rate</ListHeaderCell>
+              </ListHeader>
+              <ListRows :items="territories" row-key="territory">
+                <template #default="{ item: row }">
+                  <ListRow>
+                    <ListCell class="py-2 text-ink-gray-8">
+                      <span class="truncate" :title="row.territory">{{ row.territory }}</span>
+                    </ListCell>
+                    <ListCell class="tnum justify-end py-2 text-ink-gray-9">{{ fmtInt(row.leads) }}</ListCell>
+                    <ListCell class="tnum justify-end py-2 text-ink-gray-7">
+                      {{ fmtInt(row.converted) }}
+                    </ListCell>
+                    <ListCell class="tnum justify-end py-2" :class="lowSample(row.leads) ? 'text-ink-gray-6' : 'text-ink-gray-7'">
+                      {{ row.leads > 0 ? fmtPct(territoryRate(row)) : NO_VALUE }}
+                    </ListCell>
+                    <ListCell class="py-2 pl-3">
+                      <div class="h-1.5 w-full rounded-full bg-surface-gray-2">
+                        <div
+                          class="h-1.5 rounded-full"
+                          :class="isLowConversion(territoryRate(row), row.leads) ? 'bg-neg-fill' : 'bg-accent'"
+                          :style="{ width: `${maxTerritoryRate ? (territoryRate(row) / maxTerritoryRate) * 100 : 0}%` }"
+                        />
+                      </div>
+                    </ListCell>
+                  </ListRow>
+                </template>
+              </ListRows>
+            </List>
+            </ScrollX>
           </div>
 
-          <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-5">
-            <SectionHeader variant="caption" title="Lead owner" hint="All time, by conversion" />
-            <table class="mt-4 w-full text-sm">
-              <caption class="sr-only">Leads and conversion rate by owner</caption>
-              <thead>
-                <tr class="border-b border-outline-gray-1">
-                  <th scope="col" class="pb-2 text-left font-medium text-ink-gray-6">Owner</th>
-                  <th scope="col" class="pb-2 text-right font-medium text-ink-gray-6">Leads</th>
-                  <th scope="col" class="pb-2 text-right font-medium text-ink-gray-6">Conv.</th>
-                  <th scope="col" class="pb-2 text-right font-medium text-ink-gray-6">vs team</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-outline-gray-1">
-                <tr v-for="row in owners" :key="row.owner">
-                  <th
-                    scope="row"
-                    class="max-w-56 py-2 text-left font-normal text-ink-gray-8"
-                    :title="row.owner"
-                  >
-                    {{ row.owner }}
-                  </th>
-                  <td class="tnum py-2 text-right text-ink-gray-9">{{ formatNumber(row.leads) }}</td>
-                  <td class="tnum py-2 text-right" :class="ownerDeltaInk(row.conversion_rate - avgOwnerConversion)">
-                    {{ row.conversion_rate }}%
-                  </td>
-                  <td class="tnum py-2 text-right text-ink-gray-7">
-                    {{ kpis.lead_conversion_rate ? `${row.conversion_rate >= kpis.lead_conversion_rate ? '+' : ''}${(row.conversion_rate - kpis.lead_conversion_rate).toFixed(1)} pp` : NO_VALUE }}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-5">
+            <SectionHeader variant="caption" title="Conversion by lead owner" :hint="`${data?.kpis?.period_label}. Rates on fewer than ${MIN_RATE_LEADS} leads are grey and carry no gap to the team rate.`" />
+            <ScrollX class="mt-4" label="Lead owner conversion">
+            <List
+              class="min-w-[22rem] text-sm"
+              aria-label="Leads and conversion rate by owner"
+              :columns="['minmax(0,1fr)', '4rem', '4.5rem', '5.5rem']"
+            >
+              <ListHeader class="[&>*]:text-ink-gray-7 [&>*]:font-medium">
+                <ListHeaderCell>Owner</ListHeaderCell>
+                <ListHeaderCell class="justify-end">Leads (n)</ListHeaderCell>
+                <ListHeaderCell class="justify-end">Conversion</ListHeaderCell>
+                <ListHeaderCell class="justify-end">Gap to team rate</ListHeaderCell>
+              </ListHeader>
+              <ListRows :items="owners" row-key="owner">
+                <template #default="{ item: row }">
+                  <ListRow>
+                    <ListCell class="py-2 text-ink-gray-8">
+                      <span class="truncate" :title="row.owner">{{ row.owner }}</span>
+                    </ListCell>
+                    <ListCell class="tnum justify-end py-2 text-ink-gray-9">{{ fmtInt(row.leads) }}</ListCell>
+                    <ListCell class="tnum justify-end py-2" :class="ownerGapInk(row)">
+                      {{ fmtPct(row.conversion_rate) }}
+                    </ListCell>
+                    <ListCell class="tnum justify-end py-2" :class="ownerGapInk(row)">
+                      {{ ownerGap(row) == null ? NO_VALUE : fmtSigned(ownerGap(row), { unit: 'pp' }) }}
+                    </ListCell>
+                  </ListRow>
+                </template>
+              </ListRows>
+            </List>
+            </ScrollX>
           </div>
         </section>
 
         <!-- `v-if`, not `v-show` like its siblings: this tab owns a separate
              endpoint, so mounting it is what issues the request. No reason to
              score every open lead for someone who never opened the tab. -->
-        <section v-if="tabIndex === 4" class="mt-5">
+        <section v-if="tabIndex === 4">
           <LeadWinProbability />
         </section>
+
+        <p v-if="tabIndex > 0 && tabIndex < 4 && data" class="text-xs text-ink-gray-7">{{ sourceNote }}</p>
         </div>
       </IntelligenceDashboardShell>
       <IntelligenceDrillDown
@@ -566,36 +420,39 @@
         @next-page="drillDown.nextPage"
         @prev-page="drillDown.prevPage"
       />
-    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { Badge, Button, Tabs } from 'frappe-ui'
-import { computed, ref } from 'vue'
+import { Tabs } from 'frappe-ui'
+import { List, ListCell, ListHeader, ListHeaderCell, ListRow, ListRows } from 'frappe-ui/list'
+import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { Users } from 'lucide-vue-next'
 import IntelligenceChart from '../components/IntelligenceChart.vue'
 import IntelligenceDashboardShell from '../components/IntelligenceDashboardShell.vue'
 import IntelligenceDrillDown from '../components/IntelligenceDrillDown.vue'
-import KpiCard from '../components/KpiCard.vue'
-import TabBrief, { type Brief } from '../components/TabBrief.vue'
-import TabActions from '../components/TabActions.vue'
+import type { Brief } from '../components/TabBrief.vue'
+import type { AttentionItem } from '../components/AttentionList.vue'
+import OverviewEmptyState from '../components/OverviewEmptyState.vue'
+import OverviewTemplate from '../components/OverviewTemplate.vue'
+import StatusDot from '../components/StatusDot.vue'
+import { dashboardTitle } from '../helpers/dashboards'
+import BriefBlock from '../components/BriefBlock.vue'
+import RefreshButton from '../components/RefreshButton.vue'
+import ScrollX from '../components/financial/ScrollX.vue'
 import StatStrip, { type StatItem } from '../components/StatStrip.vue'
 import LeadWinProbability from '../components/LeadWinProbability.vue'
 import SectionHeader from '../components/SectionHeader.vue'
 import { useDrillDown, type DrillDownParams } from '../composables/useDrillDown'
 import { useIntelligenceDashboard } from '../composables/useIntelligenceDashboard'
-import { chartPalette } from '../utils/chartTheme'
-import { formatMoney, formatCount as formatNumber, NO_VALUE } from '../utils/format'
+import { fmtMoney, fmtInt, fmtPct, fmtDays, fmtSigned, formatDate, NO_VALUE } from '../utils/format'
 import { FISCAL_PERIOD_RANGES } from '../utils/dateRangePresets'
 import IntelligenceDateFilter from '../components/IntelligenceDateFilter.vue'
-import {
-  deltaInk,
-  scoreSeverity,
-  severityBadge,
-  severityFill,
-  type Severity,
-} from '../utils/status'
+import { deltaInk } from '../utils/status'
+import { themeColor } from '../utils/chartTheme'
 
+const route = useRoute()
 const CRM_ENDPOINT = 'nakhoda.api.intelligence.marketing.get_crm_detail'
 
 // Index-aligned with the fixed 4-stage order `_build_marketing_funnel`
@@ -636,6 +493,7 @@ interface TrendPoint {
   converted: number
 }
 interface AlertRow {
+  key?: string
   severity: string
   title: string
   description: string
@@ -643,9 +501,12 @@ interface AlertRow {
 interface MarketingPayload {
   period?: string
   currency?: string
+  generated_at?: string
   data_freshness?: { latest_activity: string | null; days_stale: number | null }
   kpis?: {
     total_leads?: number
+    period_label?: string
+    period_conversion_rate?: number | null
     new_leads?: number
     open_leads?: number
     converted_leads?: number
@@ -657,12 +518,30 @@ interface MarketingPayload {
     expired_value?: number
     win_rate_by_value?: number
   }
+  /** Signed change against the prior period of equal length: % for counts and money, percentage points for ratios (`kpi_delta_units`). Null when there is no prior figure. */
+  kpi_deltas?: {
+    new_leads: number | null
+    conversion_rate: number | null
+    won_value: number | null
+    win_rate_by_value: number | null
+  }
+  kpi_delta_units?: Record<string, '%' | 'pp'>
   /** ISO date string of the period start; passed to the Won drill so the drill
    *  total matches kpis.won_value (audit fix 2026-10-26). */
   period_start?: string
+  period_end?: string
+  period_comparison?: {
+    current: { leads: number; label: string }
+    prior: { leads: number; label: string }
+    change_pct: number | null
+    takeaway: string
+  }
+  trend_summary?: { peak_month?: { leads: number; month: string } | null }
   funnel?: FunnelStage[]
   source_performance?: SourceRow[]
   lead_trend?: TrendPoint[]
+  /** First month (YYYY-MM) of the window the alerts and the summary read; `lead_trend` reaches back further for the PY bars. */
+  lead_trend_window_start?: string
   pipeline_by_status?: Array<{ status: string; count: number }>
   territory_performance?: Array<{ territory: string; leads: number; converted: number }>
   owner_performance?: Array<{ owner: string; leads: number; conversion_rate: number }>
@@ -673,11 +552,11 @@ interface MarketingPayload {
 const period = ref('TTM')
 
 const tabs = [
-  { label: 'Funnel' },
-  { label: 'Channels' },
-  { label: 'Trend' },
-  { label: 'Coverage' },
-  { label: 'Win Probability' },
+  { label: 'Funnel', value: 0 },
+  { label: 'Channels', value: 1 },
+  { label: 'Trend', value: 2 },
+  { label: 'Coverage', value: 3 },
+  { label: 'Win Probability', value: 4 },
 ]
 const tabIndex = ref(0)
 
@@ -685,7 +564,8 @@ const drillDown = useDrillDown()
 
 function openFunnelDrill(idx: number, label: string) {
   const params = FUNNEL_DRILL_PARAMS[idx]
-  if (params) drillDown.open(CRM_ENDPOINT, label, params)
+  // The funnel counts leads created in the selected period, so the drill uses the same dates.
+  if (params) drillDown.open(CRM_ENDPOINT, label, { ...params, creation_from: data.value?.period_start, creation_to: data.value?.period_end })
 }
 
 const {
@@ -720,7 +600,33 @@ const kpis = computed(() => ({
   win_rate_by_value: data.value?.kpis?.win_rate_by_value ?? 0,
 }))
 
+const SEVERITY_RANK: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 }
+
+/** One action per alert: the rows behind it, or the tab that explains it. The stale-data alert has none. */
+function alertLink(key?: string): AttentionItem['link'] {
+  switch (key) {
+    case 'intake':
+      return { label: 'View open leads', onClick: () => drillDown.open(CRM_ENDPOINT, 'Unqualified leads', { metric: 'leads', status: OPEN_LEAD_STATUSES }) }
+    case 'expiry':
+      return { label: 'View expired quotations', onClick: () => drillDown.open(CRM_ENDPOINT, 'Expired quotations', { metric: 'quotations', status: 'Expired', creation_from: data.value?.period_start }) }
+    case 'volume':
+      return { label: 'See monthly trend', onClick: () => { tabIndex.value = 2 } }
+    case 'concentration':
+      return { label: 'See channels', onClick: () => { tabIndex.value = 1 } }
+    default:
+      return undefined
+  }
+}
+
 const alerts = computed(() => data.value?.alerts ?? [])
+const attentionItems = computed<AttentionItem[]>(() =>
+  [...alerts.value]
+    .sort((a, b) => (SEVERITY_RANK[a.severity] ?? 4) - (SEVERITY_RANK[b.severity] ?? 4))
+    .map((a) => ({ severity: a.severity, text: a.title, consequence: a.description, link: alertLink(a.key) })),
+)
+
+// Same statuses the server counts as unqualified (`_LEAD_OPEN_STATUSES`).
+const OPEN_LEAD_STATUSES = ['Lead', 'Open', 'Inquiry', 'Interested']
 const funnel = computed(() => data.value?.funnel ?? [])
 const trend = computed(() => data.value?.lead_trend ?? [])
 /** Last 6 months with month-over-month lead change; arithmetic on lead_trend only. */
@@ -737,7 +643,6 @@ const recentMonths = computed(() =>
   }).slice(-6),
 )
 
-const pipelineByStatus = computed(() => data.value?.pipeline_by_status ?? [])
 const territories = computed(() => data.value?.territory_performance ?? [])
 const owners = computed(() => data.value?.owner_performance ?? [])
 
@@ -764,83 +669,135 @@ const channelsEffective = computed(() =>
 const currency = computed(() => data.value?.currency || '')
 
 const tabBriefs = computed(() => data.value?.tab_briefs ?? {})
-const MIN_OWNER_LEADS = 50 // same floor as the server brief
+/** Rates on fewer leads than this are grey, show their base as `n =` and carry no verdict (same floor as the server brief). */
+const MIN_RATE_LEADS = 50
+/** One conversion threshold for the channel dot and the territory bar. */
+const LOW_CONVERSION_PCT = 3
+/** Win rate by value below this is flagged in the strip's sublabel. */
+const LOW_WIN_RATE_PCT = 20
+/** An owner's gap to the team rate smaller than this many points is noise and is not coloured. */
+const OWNER_GAP_PP = 2
+const MARKETING_SOURCES = ['Lead', 'Quotation']
+const lowSample = (leads: number) => leads < MIN_RATE_LEADS
+const isLowConversion = (rate: number, leads: number) => !lowSample(leads) && rate < LOW_CONVERSION_PCT
+
+/** The variance a KPI carries: against PY when the period is a trailing year, else against the prior period; % for counts and money, pp for ratios. */
+function deltaOf(key: 'new_leads' | 'conversion_rate' | 'won_value' | 'win_rate_by_value') {
+  return {
+    delta: data.value?.kpi_deltas?.[key],
+    deltaUnit: data.value?.kpi_delta_units?.[key] ?? '%',
+    deltaBasis: period.value === 'TTM' ? ('PY' as const) : undefined,
+    deltaLabel: VS_PRIOR,
+  }
+}
+
+const marketingFootnote = computed(
+  () => `Funnel and KPIs cover leads created ${data.value?.kpis?.period_label ?? 'in the selected period'}. Conversion under ${LOW_CONVERSION_PCT}% and win rate under ${LOW_WIN_RATE_PCT}% are flagged; rates on fewer than ${MIN_RATE_LEADS} leads are grey.`,
+)
+const sourceNote = computed(() => `Source: ${MARKETING_SOURCES.join('; ')}. Retrieved ${formatDate(data.value?.generated_at ?? updatedAt.value)}.`)
 
 const channelsStrip = computed<StatItem[]>(() => {
   const k = data.value?.kpis
   return [
-    { label: 'Total Leads', value: k?.total_leads ?? null },
-    {
-      label: 'Conversion Rate',
-      percent: k?.lead_conversion_rate ?? null,
-      sublabel: k?.converted_leads != null ? `${formatNumber(k.converted_leads)} converted` : undefined,
-    },
-    { label: 'Won Revenue', amount: k?.won_value ?? null, sublabel: 'ordered quotations' },
-    { label: 'Expired', amount: k?.expired_value ?? null, sublabel: 'quoted, never ordered' },
+    { label: 'New leads', value: fmtInt(k?.new_leads), sublabel: k?.period_label, ...deltaOf('new_leads') },
+    { label: 'Conversion rate', percent: k?.period_conversion_rate ?? null, sublabel: 'of leads created in the period', ...deltaOf('conversion_rate') },
+    { label: 'Won revenue', amount: k?.won_value ?? null, sublabel: 'ordered quotations in the period', ...deltaOf('won_value') },
+    { label: 'Expired quotation value', amount: k?.expired_value ?? null, sublabel: 'quoted, never ordered' },
   ]
 })
 
+const VS_PRIOR = 'vs prior period'
+
+/** Headline row for the Funnel tab. Every figure is period-scoped and compared with the period before it. */
+const overviewStrip = computed<StatItem[]>(() => {
+  const k = data.value?.kpis
+  const win = k?.win_rate_by_value
+  return [
+    { label: 'New leads', value: fmtInt(k?.new_leads), sublabel: k?.period_label, ...deltaOf('new_leads') },
+    { label: 'Conversion rate', percent: k?.period_conversion_rate ?? null, sublabel: 'of leads created in the period', ...deltaOf('conversion_rate') },
+    {
+      label: 'Won revenue',
+      amount: k?.won_value ?? null,
+      sublabel: k?.period_won_count ? `${fmtInt(k.period_won_count)} ordered quotations` : 'ordered quotations',
+      ...deltaOf('won_value'),
+    },
+    {
+      label: 'Win rate by value',
+      percent: win ? win : null,
+      sublabel: win ? `of decided quote value; flagged below ${LOW_WIN_RATE_PCT}%` : undefined,
+      ...deltaOf('win_rate_by_value'),
+    },
+  ]
+})
+
+const overviewBrief = computed<Brief | null>(() => tabBriefs.value.overview ?? null)
+const isEmpty = computed(() => !!data.value && !data.value.kpis?.total_leads)
+
+const sumLeads = (rows: TrendPoint[]) => rows.reduce((s, r) => s + r.leads, 0)
+
+const periodComparison = computed(() => data.value?.period_comparison)
+const trendYoy = computed(() => periodComparison.value?.change_pct ?? null)
+const trendTakeaway = computed(() => periodComparison.value?.takeaway ?? 'Lead intake by month')
+
 const trendStrip = computed<StatItem[]>(() => {
   const t = trend.value
-  const sum = (rows: TrendPoint[]) => rows.reduce((s, r) => s + r.leads, 0)
   const peak = t.reduce<TrendPoint | null>((m, p) => (!m || p.leads > m.leads ? p : m), null)
+  const serverPeak = data.value?.trend_summary?.peak_month
   const last3 = t.slice(-3)
-  const last12 = t.slice(-12)
-  const prior12 = t.slice(-24, -12)
-  const yoy = prior12.length === 12 && sum(prior12) ? Math.round((sum(last12) / sum(prior12) - 1) * 100) : null
+  const pc = periodComparison.value
   return [
-    { label: 'Peak Month', value: peak?.leads ?? null, sublabel: peak?.month },
-    { label: 'Last 3 Months Avg', value: last3.length === 3 ? Math.round(sum(last3) / 3) : null, sublabel: 'leads per month' },
+    { label: 'Peak month', value: fmtInt(serverPeak?.leads ?? peak?.leads), sublabel: serverPeak?.month ?? peak?.month },
+    { label: 'Last 3 months average', value: last3.length === 3 ? fmtInt(Math.round(sumLeads(last3) / 3)) : null, sublabel: 'leads per month' },
     {
-      label: 'Last 12 Months',
-      value: last12.length === 12 ? sum(last12) : null,
-      sublabel: yoy == null ? 'leads' : `leads, ${yoy > 0 ? '+' : ''}${yoy}% vs prior 12`,
-      tone: yoy != null && yoy < 0 ? 'neg' : undefined,
+      label: pc ? `Leads ${pc.current.label}` : 'Leads in the period',
+      value: pc ? fmtInt(pc.current.leads) : null,
+      delta: trendYoy.value,
+      deltaBasis: period.value === 'TTM' ? 'PY' : undefined,
+      deltaLabel: VS_PRIOR,
     },
-    { label: 'Prior 12 Months', value: prior12.length === 12 ? sum(prior12) : null, sublabel: 'leads' },
+    { label: pc ? `Leads ${pc.prior.label}` : 'Leads in the prior period', value: pc ? fmtInt(pc.prior.leads) : null },
   ]
 })
 
 const coverageStrip = computed<StatItem[]>(() => {
   const unassigned = territories.value.find((t) => t.territory === 'Unassigned')
   const top = owners.value
-    .filter((o) => o.leads >= MIN_OWNER_LEADS)
+    .filter((o) => !lowSample(o.leads))
     .reduce<(typeof owners.value)[number] | null>((m, o) => (!m || o.conversion_rate > m.conversion_rate ? o : m), null)
   return [
-    { label: 'Territories', value: territories.value.filter((t) => t !== unassigned).length || null, sublabel: unassigned ? 'plus Unassigned' : undefined },
-    { label: 'Team Avg Conversion', percent: data.value?.kpis?.lead_conversion_rate ?? null },
-    { label: 'Best Owner Conversion', percent: top?.conversion_rate ?? null, sublabel: top?.owner },
-    { label: 'Unassigned Leads', value: unassigned?.leads ?? null },
+    { label: 'Territories', value: fmtInt(territories.value.filter((t) => t !== unassigned).length || null), sublabel: unassigned ? 'plus Unassigned' : undefined },
+    { label: 'Team conversion rate', percent: data.value?.kpis?.period_conversion_rate ?? null, sublabel: 'of leads created in the period' },
+    {
+      label: 'Best owner conversion rate',
+      percent: top?.conversion_rate ?? null,
+      sublabel: top ? `${top.owner}, n = ${fmtInt(top.leads)}` : `No owner has ${MIN_RATE_LEADS} leads yet`,
+    },
+    { label: 'Unassigned leads', value: fmtInt(unassigned?.leads) },
   ]
 })
 
-// ECharts cannot read CSS custom properties; chartPalette reads computed values.
-const palette = computed(() => chartPalette(2))
 
-const openShare = computed(() =>
-  kpis.value.total_leads
-    ? Math.round((kpis.value.open_leads / kpis.value.total_leads) * 100)
-    : 0,
-)
-
-const avgOwnerConversion = computed(() => {
-  const rows = owners.value
-  if (!rows.length) return 0
-  return rows.reduce((sum, r) => sum + (r.conversion_rate || 0), 0) / rows.length
-})
-
-/** Colour an owner's conversion-rate delta from the team average, but only
- *  once the gap is wide enough to be a real signal: a sub-2pt deviation is
- *  noise and gets the same neutral ink `deltaInk` already uses for zero. */
-function ownerDeltaInk(delta: number): string {
-  return Math.abs(delta) >= 2 ? deltaInk(delta) : 'text-ink-gray-6'
+/** An owner's conversion rate minus the team rate, in percentage points: the one baseline for both the figure's colour and the gap printed beside it. */
+function ownerGap(row: { leads: number; conversion_rate: number }): number | null {
+  const team = data.value?.kpis?.period_conversion_rate
+  return team == null || lowSample(row.leads) ? null : row.conversion_rate - team
 }
 
-const freshnessLabel = computed(() => {
+/** Painted only above the leads floor and the noise limit; otherwise the neutral ink. */
+function ownerGapInk(row: { leads: number; conversion_rate: number }): string {
+  const gap = ownerGap(row)
+  if (lowSample(row.leads)) return 'text-ink-gray-6'
+  return gap != null && Math.abs(gap) >= OWNER_GAP_PP ? deltaInk(gap) : 'text-ink-gray-8'
+}
+
+// The payload carries no timestamp, so stamp the moment the data last arrived.
+const updatedAt = ref<string>()
+watch(data, (d) => { if (d) updatedAt.value = new Date().toISOString() }, { immediate: true })
+
+const subtitle = computed(() => {
   const stale = data.value?.data_freshness?.days_stale
-  if (stale === null || stale === undefined) return ''
-  if (stale <= 1) return 'up to date'
-  return `last activity ${stale} days ago`
+  if (stale === null || stale === undefined) return 'ERPNext CRM'
+  return `ERPNext CRM, ${stale <= 1 ? 'up to date' : `last activity ${fmtDays(stale)} ago`}`
 })
 
 /** Proportional bar width for the funnel hero (stage count / total leads × 100). */
@@ -849,58 +806,70 @@ function funnelBarWidth(count: number): number {
   return Math.round((count / max) * 100 * 10) / 10
 }
 
-/**
- * 3-zone proportions for the Ordered row: Ordered / Expired (period) / Open.
- * Using the sum of the three shown values as the denominator keeps the zones
- * proportional to each other regardless of the historical total.
- */
-const _zoneDenominator = computed(
-  () => kpis.value.won_value + kpis.value.expired_value + kpis.value.open_quote_value,
-)
-function _zonePct(value: number): number {
-  const d = _zoneDenominator.value
-  return d > 0 ? Math.max(0, Math.round((value / d) * 100 * 10) / 10) : 0
-}
-const orderedZonePct = computed(() => _zonePct(kpis.value.won_value))
-const expiredZonePct = computed(() => _zonePct(kpis.value.expired_value))
-const openZonePct = computed(() => _zonePct(kpis.value.open_quote_value))
 
+
+/** The latest 12 calendar months with data, each beside the same month a year earlier. A month with no leads is absent from the payload, so the sequence is rebuilt and the gap is zero. */
+const monthSeries = computed(() => {
+  const rows = trend.value
+  if (!rows.length) return []
+  const byMonth = new Map(rows.map((r) => [r.month, r]))
+  const shift = (m: string, n: number) => {
+    const [y, mo] = m.split('-').map(Number)
+    const t = y * 12 + (mo - 1) + n
+    return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, '0')}`
+  }
+  const first = rows[0].month
+  const last = rows[rows.length - 1].month
+  const start = shift(last, -11) > first ? shift(last, -11) : first
+  const out: { month: string; leads: number; converted: number; py: number | null }[] = []
+  for (let m = start; m <= last; m = shift(m, 1)) {
+    const py = shift(m, -12)
+    out.push({
+      month: m,
+      leads: byMonth.get(m)?.leads ?? 0,
+      converted: byMonth.get(m)?.converted ?? 0,
+      py: py >= first ? (byMonth.get(py)?.leads ?? 0) : null,
+    })
+  }
+  return out
+})
+
+/** The month still in progress (the latest month is the current calendar month) is incomplete, so its bar is not a drop. */
+const monthInProgress = computed(() => {
+  const last = monthSeries.value[monthSeries.value.length - 1]
+  return last && last.month === new Date().toISOString().slice(0, 7) ? last.month : null
+})
+/** Numbered notes under the chart: where leads peaked and how many of that month's leads converted, and the incomplete month. */
+const trendAnnotations = computed(() => {
+  const rows = monthSeries.value
+  const notes: { x: string; text: string; series: string }[] = []
+  const peak = rows.reduce<(typeof rows)[number] | null>((m, r) => (!m || r.leads > m.leads ? r : m), null)
+  if (peak && peak.leads > 0) {
+    notes.push({
+      x: peak.month,
+      text: `Peak month: ${fmtInt(peak.leads)} leads, ${fmtInt(peak.converted)} converted (${fmtPct((peak.converted / peak.leads) * 100)})`,
+      series: 'Leads AC',
+    })
+  }
+  if (monthInProgress.value) {
+    notes.push({ x: monthInProgress.value, text: `${monthInProgress.value} is still in progress, so its bars are incomplete`, series: 'Leads AC' })
+  }
+  return notes
+})
 
 const trendConfig = computed(() => ({
-  data: trend.value.map((point) => ({
-    month: shortMonth(point.month),
-    Leads: point.leads,
-    Converted: point.converted,
-  })),
+  data: monthSeries.value.map((r) => ({ month: r.month, 'Leads PY': r.py, 'Leads AC': r.leads, 'Converted AC': r.converted })),
   title: '',
   xAxis: { key: 'month', type: 'category' as const },
-  yAxis: { title: '' },
-  // Per-series `color` overrides the config-level palette. Both work for
-  // AxisChart: `eChartOptions.ts` applies `config.colors` as the global palette
-  // and `axisChartOptions.ts` lets `series[].color` win. FunnelChart is the
-  // exception that honours neither.
+  yAxis: { title: '', yMin: 0 },
+  annotations: trendAnnotations.value,
   series: [
-    { name: 'Leads', type: 'bar' as const, color: palette.value[0] },
-    {
-      name: 'Converted',
-      type: 'line' as const,
-      color: palette.value[1],
-      showDataPoints: true,
-    },
+    ...(monthSeries.value.some((r) => r.py !== null) ? [{ name: 'Leads PY', type: 'bar' as const, scenario: 'PY' as const }] : []),
+    { name: 'Leads AC', type: 'bar' as const, scenario: 'AC' as const, annotate: ['latest'] as 'latest'[] },
+    { name: 'Converted AC', type: 'bar' as const, overlay: true, color: themeColor('--app-accent') },
   ],
 }))
 
-/** Conversion bands. Named so the thresholds are visible at the call site. */
-function conversionSeverity(rate: number): Severity {
-  return scoreSeverity(rate, { good: 10, warn: 3 })
-}
-
-/** Territory bar: green above the team average, red under 5%, amber between. */
-function territorySeverity(rate: number): Severity {
-  const avg = data.value?.kpis?.lead_conversion_rate
-  if (avg != null && rate > avg) return 'low'
-  return rate < 5 ? 'high' : 'medium'
-}
 
 const maxTerritoryRate = computed(() =>
   Math.max(0, ...territories.value.map((t) => (t.leads > 0 ? (t.converted / t.leads) * 100 : 0))),
@@ -910,14 +879,5 @@ function territoryRate(row: { leads: number; converted: number }): number {
   return row.leads > 0 ? (row.converted / row.leads) * 100 : 0
 }
 
-function sharePct(count: number, total: number): number {
-  return total ? Math.round((count / total) * 100) : 0
-}
-
-function shortMonth(month: string): string {
-  const [y, m] = (month || '').split('-')
-  if (!y || !m) return month
-  return `${['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(m)]} ${y.slice(2)}`
-}
 
 </script>

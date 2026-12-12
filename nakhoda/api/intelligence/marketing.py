@@ -21,6 +21,7 @@ background work.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from typing import Any, Dict
 
 import frappe
@@ -29,7 +30,8 @@ from frappe import _
 
 from nakhoda.intelligence.drilldown import permitted_count as _permitted_count
 from nakhoda.intelligence.ibis_source import plain_money as _plain_money, t
-from nakhoda.intelligence.utils import cached_run, canonical_period, parse_detail_filters, run
+from nakhoda.intelligence.shared_metrics import fmt_count
+from nakhoda.intelligence.utils import cached_run, canonical_period, parse_custom_range, parse_detail_filters, run
 from nakhoda.api.response import success
 
 
@@ -46,10 +48,11 @@ def _period_start(period: str):
     Returns a ``datetime.date`` rather than a string so Ibis can pass it
     through as a real bound parameter (verified against MySQL backend).
     """
-    from datetime import datetime
+    from frappe.utils import add_months
 
-    from frappe.utils import add_months, nowdate
-
+    custom = parse_custom_range(period)
+    if custom:
+        return custom[0].date()
     now = datetime.now()
     if period == "MTD":
         return now.replace(day=1).date()
@@ -58,8 +61,12 @@ def _period_start(period: str):
         return now.replace(month=quarter_start, day=1).date()
     if period == "YTD":
         return now.replace(month=1, day=1).date()
-    end = nowdate()
-    return add_months(end, -12)
+    return add_months(now.date(), -12)
+
+
+def _period_end(period: str):
+    custom = parse_custom_range(period)
+    return custom[1].date() if custom else datetime.now().date()
 
 
 def _add_months_safe(date_obj, months: int):
@@ -86,8 +93,6 @@ def source_metrics(period: str = "YTD") -> Dict[str, Any]:
     frappe.has_permission("Lead", "read", throw=True)
     frappe.has_permission("GL Entry", "read", throw=True)
 
-    from datetime import datetime
-
     from nakhoda.intelligence.marketing_source_metrics import (
         get_cost_per_lead,
         get_hot_leads_by_source,
@@ -95,17 +100,7 @@ def source_metrics(period: str = "YTD") -> Dict[str, Any]:
         get_territory_leads,
     )
 
-    end_date = datetime.now().date()
-    if period == "MTD":
-        start_date = end_date.replace(day=1)
-    elif period == "QTD":
-        current_month = end_date.month
-        quarter_start_month = ((current_month - 1) // 3) * 3 + 1
-        start_date = end_date.replace(month=quarter_start_month, day=1)
-    elif period == "YTD":
-        start_date = end_date.replace(month=1, day=1)
-    else:  # TTM
-        start_date = _add_months_safe(end_date, -12)
+    start_date, end_date = _period_start(period), _period_end(period)
 
     return success({
         "leads_by_source": get_leads_by_source(start_date, end_date),
@@ -122,21 +117,9 @@ def cost_per_lead(period: str = "YTD") -> Dict[str, Any]:
     frappe.has_permission("Lead", "read", throw=True)
     frappe.has_permission("GL Entry", "read", throw=True)
 
-    from datetime import datetime
-
     from nakhoda.intelligence.marketing_source_metrics import get_cost_per_lead
 
-    end_date = datetime.now().date()
-    if period == "MTD":
-        start_date = end_date.replace(day=1)
-    elif period == "QTD":
-        current_month = end_date.month
-        quarter_start_month = ((current_month - 1) // 3) * 3 + 1
-        start_date = end_date.replace(month=quarter_start_month, day=1)
-    elif period == "YTD":
-        start_date = end_date.replace(month=1, day=1)
-    else:
-        start_date = _add_months_safe(end_date, -12)
+    start_date, end_date = _period_start(period), _period_end(period)
 
     return success(get_cost_per_lead(start_date, end_date))
 
@@ -146,21 +129,9 @@ def territory_leads(period: str = "YTD") -> Dict[str, Any]:
     """Get lead count by territory."""
     frappe.has_permission("Lead", "read", throw=True)
 
-    from datetime import datetime
-
     from nakhoda.intelligence.marketing_source_metrics import get_territory_leads
 
-    end_date = datetime.now().date()
-    if period == "MTD":
-        start_date = end_date.replace(day=1)
-    elif period == "QTD":
-        current_month = end_date.month
-        quarter_start_month = ((current_month - 1) // 3) * 3 + 1
-        start_date = end_date.replace(month=quarter_start_month, day=1)
-    elif period == "YTD":
-        start_date = end_date.replace(month=1, day=1)
-    else:
-        start_date = _add_months_safe(end_date, -12)
+    start_date, end_date = _period_start(period), _period_end(period)
 
     return success(get_territory_leads(start_date, end_date))
 
@@ -172,6 +143,7 @@ def _build_marketing_funnel(
     won_value: float,
     total: int,
     converted: int,
+    scope: str = "all time",
 ) -> list:
     """Build the 4-stage marketing funnel with conversion-from-prev rates.
 
@@ -198,7 +170,9 @@ def _build_marketing_funnel(
             # exceed the lead count when multiple quotes are raised per lead.
             "count": at_quot + converted + lost,
             "value": sum(float(r.get("value") or 0) for r in quote_totals),
+            "count_basis": f"Leads that reached Quotation or beyond, {scope}",
             "doc_count": sum(int(r["count"] or 0) for r in quote_totals),
+            "doc_count_basis": f"Quotation documents of every status, {scope}",
         },
         {
             "label": _("Ordered"),
@@ -206,8 +180,10 @@ def _build_marketing_funnel(
             # ordered quotation document count (one customer can have multiple
             # ordered quotes).
             "count": converted,
+            "count_basis": f"Leads converted to customers, {scope}",
             "value": won_value,
             "doc_count": int(won.get("count") or 0),
+            "doc_count_basis": f"Quotations with status Ordered, {scope} (one lead can have several)",
         },
     ]
     # All four stages now count the same unit (distinct leads), so
@@ -237,14 +213,16 @@ def _generate_marketing_alerts(
     alerts = []
     if total and open_leads / total > 0.5:
         alerts.append({
+            "key": "intake",
             "severity": "high",
             "title": _("Funnel is bottlenecked at intake"),
             "description": _("{0} of {1} leads ({2}%) are still unqualified.").format(
-                open_leads, total, round(open_leads / total * 100)
+                fmt_count(open_leads), fmt_count(total), round(open_leads / total * 100)
             ),
         })
     if expired_value > won_value and expired_value > 0:
         alerts.append({
+            "key": "expiry",
             "severity": "critical",
             "title": _("Quotations are expiring unconverted"),
             "description": _("{0} expired versus {1} ordered in this period.").format(
@@ -257,6 +235,7 @@ def _generate_marketing_alerts(
         earlier = sum(int(r["leads"] or 0) for r in trend[:3]) / 3
         if earlier > 0 and recent < earlier * 0.5:
             alerts.append({
+                "key": "volume",
                 "severity": "critical",
                 "title": _("Lead volume has collapsed"),
                 "description": _("Averaging {0} per month, down from {1}.").format(
@@ -269,6 +248,7 @@ def _generate_marketing_alerts(
     if total and concentration / total > 0.6:
         top = max(source_rows, key=lambda r: int(r["leads"] or 0))
         alerts.append({
+            "key": "concentration",
             "severity": "medium",
             "title": _("Lead supply is concentrated in one channel"),
             "description": _("{0} accounts for {1}% of all leads, so the pipeline depends on a single source.").format(
@@ -277,10 +257,11 @@ def _generate_marketing_alerts(
         })
     if days_stale is not None and days_stale > 60:
         alerts.insert(0, {
+            "key": "stale",
             "severity": "critical",
             "title": _("CRM data is not being maintained"),
-            "description": _("The most recent lead or quotation is {0} days old, so period figures below are empty by definition.").format(
-                days_stale
+            "description": _("The most recent lead or quotation is {0} days old, so the latest weeks are missing from every figure on this page.").format(
+                fmt_count(days_stale)
             ),
         })
     return alerts
@@ -312,7 +293,8 @@ def get_marketing_overview(period: str = "YTD") -> Dict[str, Any]:
     start = _period_start(period)
     return cached_run(
         lambda: run(lambda: _compute_marketing_overview(start, period), "Marketing overview"),
-        cache_key=f"insights_ml_marketing_overview:{period}",
+        # `:v2` retires payloads cached before the period funnel and the 36-month `lead_trend`.
+        cache_key=f"insights_ml_marketing_overview:v2:{period}",
     )
 
 
@@ -334,22 +316,32 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
     lead = t("Lead", extra_columns=("source",))
     quote = t("Quotation", extra_columns=("source",))
 
-    # ── Funnel. Counts come from Lead.status, value from Quotation. ────────
-    # `creation >= %s` accepts a date or datetime; ibis binds whichever we
-    # pass. We use a stringified form for the period-window comparison
-    # because `creation` is a DATETIME and `start` is a DATE -- the
-    # datetime string comparison is exact.
+    # Date comparison includes the entire last day, including late CRM activity.
     start_str = str(start)
+    end = _period_end(period)
+    end_str = str(end)
+
+    # The window of equal length immediately before the period: what every
+    # overview KPI is compared against.
+    prior_end = start - timedelta(days=1)
+    prior_start = start - (end - start + timedelta(days=1))
 
     lead_total = lead.filter(lead["docstatus"] < 2)
+    lead_window = lead_total.filter(lead_total.creation.date().between(start, end))
     lead_totals = {
         "total": 0,
         "in_period": 0,
+        "converted_in_period": 0,
+        "prior_in_period": 0,
+        "prior_converted": 0,
         "open_leads": 0,
         "at_opportunity": 0,
         "at_quotation": 0,
         "converted": 0,
         "lost": 0,
+        "at_opportunity_in_period": 0,
+        "at_quotation_in_period": 0,
+        "lost_in_period": 0,
     }
     # Pull the individual aggregate components back out of the combined
     # aggregate ("total submitted leads", "how many entered this period",
@@ -358,12 +350,29 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
     lead_total_df = (
         lead_total.aggregate(
             total=lead_total.count(),
-            in_period=((lead_total["creation"] >= start_str).cast("int").sum()),
+            in_period=lead_total.count(where=lead_total.creation.date().between(start, end)),
+            converted_in_period=lead_total.count(
+                where=(lead_total.status == "Converted") & lead_total.creation.date().between(start, end)
+            ),
+            prior_in_period=lead_total.count(where=lead_total.creation.date().between(prior_start, prior_end)),
+            prior_converted=lead_total.count(
+                where=(lead_total.status == "Converted")
+                & lead_total.creation.date().between(prior_start, prior_end)
+            ),
             open_leads=(lead_total["status"].isin(_LEAD_OPEN_STATUSES).cast("int").sum()),
             at_opportunity=((lead_total["status"] == "Opportunity").cast("int").sum()),
             at_quotation=((lead_total["status"] == "Quotation").cast("int").sum()),
             converted=((lead_total["status"] == "Converted").cast("int").sum()),
             lost=((lead_total["status"] == "Lost Quotation").cast("int").sum()),
+            at_opportunity_in_period=lead_total.count(
+                where=(lead_total.status == "Opportunity") & lead_total.creation.date().between(start, end)
+            ),
+            at_quotation_in_period=lead_total.count(
+                where=(lead_total.status == "Quotation") & lead_total.creation.date().between(start, end)
+            ),
+            lost_in_period=lead_total.count(
+                where=(lead_total.status == "Lost Quotation") & lead_total.creation.date().between(start, end)
+            ),
         ).execute()
     )
     if lead_total_df is not None and len(lead_total_df):
@@ -371,11 +380,17 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
         lead_totals = {
             "total": int(r.get("total") or 0),
             "in_period": int(r.get("in_period") or 0),
+            "converted_in_period": int(r.get("converted_in_period") or 0),
+            "prior_in_period": int(r.get("prior_in_period") or 0),
+            "prior_converted": int(r.get("prior_converted") or 0),
             "open_leads": int(r.get("open_leads") or 0),
             "at_opportunity": int(r.get("at_opportunity") or 0),
             "at_quotation": int(r.get("at_quotation") or 0),
             "converted": int(r.get("converted") or 0),
             "lost": int(r.get("lost") or 0),
+            "at_opportunity_in_period": int(r.get("at_opportunity_in_period") or 0),
+            "at_quotation_in_period": int(r.get("at_quotation_in_period") or 0),
+            "lost_in_period": int(r.get("lost_in_period") or 0),
         }
 
     # Open pipeline value is a CURRENT-STATE question: a Draft quotation is
@@ -390,9 +405,12 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
             value=quote_total["base_grand_total"].sum(),
             # Period-scoped totals ride the same scan (conditional aggregate)
             # instead of a second Quotation group_by.
-            period_count=quote_total.count(where=quote_total["creation"] >= start_str),
+            period_count=quote_total.count(where=quote_total.creation.date().between(start, end)),
             period_value=quote_total["base_grand_total"].sum(
-                where=quote_total["creation"] >= start_str
+                where=quote_total.creation.date().between(start, end)
+            ),
+            prior_value=quote_total["base_grand_total"].sum(
+                where=quote_total.creation.date().between(prior_start, prior_end)
             ),
         )
         .execute()
@@ -400,7 +418,7 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
     quote_totals = []
     period_by_status: dict = {}
     if quote_totals_df is not None and len(quote_totals_df):
-        for _, r in quote_totals_df.iterrows():
+        for _i, r in quote_totals_df.iterrows():
             quote_totals.append({
                 "status": r.get("status"),
                 "count": int(r.get("count") or 0),
@@ -409,6 +427,7 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
             period_by_status[str(r.get("status") or "")] = {
                 "count": int(r.get("period_count") or 0),
                 "value": float(r.get("period_value") or 0),
+                "prior_value": float(r.get("prior_value") or 0),
             }
 
     # How current is the CRM at all? A dashboard over abandoned data must
@@ -452,31 +471,29 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
 
     # ── Source performance. The one panel that answers "which channel ──
     #    actually earns money", not just which one is loudest. ─────────────
-    # Channel quality is a STRUCTURAL question ("which source converts"),
-    # not a this-month question, so these two are deliberately unfiltered
-    # by period. Filtering them would empty the panel whenever the period
-    # window happens to miss the data, which tells the operator nothing.
+    lead_source = lead_window
+    quote_source = quote_total.filter(quote_total.creation.date().between(start, end))
     source_label = (
         ibis.cases(
-            (lead_total["source"].notnull() & (lead_total["source"] != ""), lead_total["source"]),
+            (lead_source["source"].notnull() & (lead_source["source"] != ""), lead_source["source"]),
             else_="Unattributed",
         )
     ).name("source")
 
     source_rows_df = (
-        lead_total
+        lead_source
         .group_by(source_label)
         .aggregate(
-            leads=lead_total.count(),
-            converted=((lead_total["status"] == "Converted").cast("int").sum()),
+            leads=lead_source.count(),
+            converted=((lead_source["status"] == "Converted").cast("int").sum()),
         )
-        .order_by(ibis.desc("leads"))
+        .order_by([ibis.desc("leads"), "source"])
         .limit(12)
         .execute()
     )
     source_rows = []
     if source_rows_df is not None and len(source_rows_df):
-        for _, r in source_rows_df.iterrows():
+        for _i, r in source_rows_df.iterrows():
             source_rows.append({
                 "source": r.get("source") or "Unattributed",
                 "leads": int(r.get("leads") or 0),
@@ -485,20 +502,20 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
 
     quote_source_label = (
         ibis.cases(
-            (quote_total["source"].notnull() & (quote_total["source"] != ""), quote_total["source"]),
+            (quote_source["source"].notnull() & (quote_source["source"] != ""), quote_source["source"]),
             else_="Unattributed",
         )
     ).name("source")
 
     quote_by_source_df = (
-        quote_total
+        quote_source
         .group_by(quote_source_label)
         .aggregate(
-            quotations=quote_total.count(),
-            quoted_value=quote_total["base_grand_total"].sum(),
+            quotations=quote_source.count(),
+            quoted_value=quote_source["base_grand_total"].sum(),
             won_value=(
                 ibis.cases(
-                    (quote_total["status"] == "Ordered", quote_total["base_grand_total"]),
+                    (quote_source["status"] == "Ordered", quote_source["base_grand_total"]),
                     else_=0,
                 ).sum()
             ),
@@ -507,7 +524,7 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
     )
     quote_by_source = []
     if quote_by_source_df is not None and len(quote_by_source_df):
-        for _, r in quote_by_source_df.iterrows():
+        for _i, r in quote_by_source_df.iterrows():
             quote_by_source.append({
                 "source": r.get("source") or "Unattributed",
                 "quotations": int(r.get("quotations") or 0),
@@ -529,7 +546,11 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
 
     # ── Trend. Answers "what changed". ────────────────────────────────────
     trend_start = _add_months_safe(start, -12)
-    lead_trend = lead_total.filter(lead_total["creation"] >= str(trend_start))
+    # The chart needs a prior-year month for each month it draws, so the series reaches back at
+    # least 36 months from the period end. The alerts and the summary keep the 12-months-before-start window.
+    lead_trend = lead_total.filter(
+        lead_total.creation.date().between(min(trend_start, _add_months_safe(end, -36)), end)
+    )
     period_expr = lead_trend["creation"].strftime("%Y-%m")
     trend_df = (
         lead_trend
@@ -541,14 +562,58 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
         .order_by("month")
         .execute()
     )
-    trend = []
+    trend_all = []
     if trend_df is not None and len(trend_df):
-        for _, r in trend_df.iterrows():
-            trend.append({
+        for _i, r in trend_df.iterrows():
+            trend_all.append({
                 "month": str(r.get("month") or ""),
                 "leads": int(r.get("leads") or 0),
                 "converted": int(r.get("converted") or 0),
             })
+    trend_window_start = trend_start.strftime("%Y-%m")
+    trend = [r for r in trend_all if r["month"] >= trend_window_start]
+
+    # ISO 8601 everywhere: the page prints these labels as they arrive.
+    def _month_label_day(d: str) -> str:
+        return str(d)[:10]
+
+    def _month_label(m: str) -> str:
+        return m
+
+    def _span(rows: list) -> dict:
+        return {
+            "leads": sum(r["leads"] for r in rows),
+            "label": f"{_month_label(rows[0]['month'])}..{_month_label(rows[-1]['month'])}" if rows else None,
+        }
+
+    peak = max(trend, key=lambda r: r["leads"]) if trend else None
+    trend_summary = {
+        # One peak for the tile and the verdict; `label` is ready-to-print so the page needs no date parsing.
+        "peak_month": {**peak, "label": _month_label(peak["month"])} if peak and peak["leads"] else None,
+        "last_12_months": _span(trend[-12:]) if len(trend) >= 12 else None,
+        "prior_12_months": _span(trend[-24:-12]) if len(trend) >= 24 else None,
+        "basis": "Calendar months of lead creation: the 12 months before the period start through the latest month with data. Differs from kpis.new_leads, which counts the selected period only",
+    }
+
+    prior_leads = lead_totals["prior_in_period"]
+    period_comparison = {
+        "current": {
+            "leads": lead_totals["in_period"],
+            "label": f"{_month_label_day(start_str)}..{_month_label_day(end_str)}",
+        },
+        "prior": {
+            "leads": prior_leads,
+            "label": f"{_month_label_day(str(prior_start))}..{_month_label_day(str(prior_end))}",
+        },
+        "change_pct": round((lead_totals["in_period"] / prior_leads - 1) * 100, 1) if prior_leads else None,
+    }
+    change = period_comparison["change_pct"]
+    if change is None:
+        period_comparison["takeaway"] = _("No prior-period leads for comparison")
+    else:
+        period_comparison["takeaway"] = _("Lead intake changed {0}% versus {1}").format(
+            f"{change:+g}", period_comparison["prior"]["label"]
+        )
 
     pipeline_df = (
         lead_total
@@ -559,36 +624,36 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
             ).name("status")
         )
         .aggregate(count=lead_total.count())
-        .order_by(ibis.desc("count"))
+        .order_by([ibis.desc("count"), "status"])
         .execute()
     )
     pipeline = []
     if pipeline_df is not None and len(pipeline_df):
-        for _, r in pipeline_df.iterrows():
+        for _i, r in pipeline_df.iterrows():
             pipeline.append({
                 "status": r.get("status") or "Unset",
                 "count": int(r.get("count") or 0),
             })
 
     territory_df = (
-        lead_total
+        lead_window
         .group_by(
             ibis.cases(
-                (lead_total["territory"].notnull() & (lead_total["territory"] != ""), lead_total["territory"]),
+                (lead_window["territory"].notnull() & (lead_window["territory"] != ""), lead_window["territory"]),
                 else_="Unassigned",
             ).name("territory")
         )
         .aggregate(
-            leads=lead_total.count(),
-            converted=((lead_total["status"] == "Converted").cast("int").sum()),
+            leads=lead_window.count(),
+            converted=((lead_window["status"] == "Converted").cast("int").sum()),
         )
-        .order_by(ibis.desc("leads"))
+        .order_by([ibis.desc("leads"), "territory"])
         .limit(10)
         .execute()
     )
     territory = []
     if territory_df is not None and len(territory_df):
-        for _, r in territory_df.iterrows():
+        for _i, r in territory_df.iterrows():
             territory.append({
                 "territory": r.get("territory") or "Unassigned",
                 "leads": int(r.get("leads") or 0),
@@ -596,24 +661,24 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
             })
 
     owner_df = (
-        lead_total
+        lead_window
         .group_by(
             ibis.cases(
-                (lead_total["lead_owner"].notnull() & (lead_total["lead_owner"] != ""), lead_total["lead_owner"]),
+                (lead_window["lead_owner"].notnull() & (lead_window["lead_owner"] != ""), lead_window["lead_owner"]),
                 else_="Unassigned",
             ).name("owner")
         )
         .aggregate(
-            leads=lead_total.count(),
-            converted=((lead_total["status"] == "Converted").cast("int").sum()),
+            leads=lead_window.count(),
+            converted=((lead_window["status"] == "Converted").cast("int").sum()),
         )
-        .order_by(ibis.desc("leads"))
+        .order_by([ibis.desc("leads"), "owner"])
         .limit(10)
         .execute()
     )
     owners = []
     if owner_df is not None and len(owner_df):
-        for _, r in owner_df.iterrows():
+        for _i, r in owner_df.iterrows():
             leads = int(r.get("leads") or 0)
             owners.append({
                 "owner": r.get("owner") or "Unassigned",
@@ -628,8 +693,19 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
     converted = int(lead_totals["converted"] or 0)
     open_leads = int(lead_totals["open_leads"] or 0)
 
+    # The funnel follows the selected period: leads created in it, by the stage they have reached.
     funnel = _build_marketing_funnel(
-        lead_totals, quote_totals, won, won_value, total, converted
+        {
+            "lost": lead_totals["lost_in_period"],
+            "at_opportunity": lead_totals["at_opportunity_in_period"],
+            "at_quotation": lead_totals["at_quotation_in_period"],
+        },
+        [{"count": v["count"], "value": v["value"]} for v in period_by_status.values()],
+        {"count": period_won_count},
+        won_value,
+        int(lead_totals["in_period"] or 0),
+        int(lead_totals["converted_in_period"] or 0),
+        scope="in the selected period",
     )
     currency = _company_currency()
     alerts = _generate_marketing_alerts(
@@ -638,6 +714,26 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
     )
 
     period_leads = int(lead_totals["in_period"] or 0)
+
+    def _change(current, prior):
+        """Signed % change against the prior window; None without a non-zero prior figure."""
+        return round((current / prior - 1) * 100, 1) if current is not None and prior else None
+
+    def _pp(current, prior):
+        """Percentage-point difference of two ratios; a % change of a % is not a variance."""
+        return round(current - prior, 1) if current is not None and prior is not None else None
+
+    def _prior_value(status: str) -> float:
+        return float(period_by_status.get(status, {}).get("prior_value") or 0)
+
+    period_conversion = (
+        lead_totals.get("converted_in_period", 0) / period_leads * 100 if period_leads else None
+    )
+    prior_conversion = lead_totals["prior_converted"] / prior_leads * 100 if prior_leads else None
+    prior_won = _prior_value("Ordered")
+    prior_decided = prior_won + _prior_value("Expired") + _prior_value("Lost")
+    win_rate = won_value / decided_value * 100 if decided_value else None
+    prior_win_rate = prior_won / prior_decided * 100 if prior_decided else None
 
     return {
         "period": period,
@@ -649,19 +745,43 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
         "kpis": {
             "total_leads": total,
             "new_leads": period_leads,
+            "period_label": period_comparison["current"]["label"],
+            "new_leads_basis": "Leads created within the selected start and end dates",
+            "period_conversion_rate": round(
+                lead_totals.get("converted_in_period", 0) / period_leads * 100, 1
+            ) if period_leads else None,
             "open_leads": open_leads,
             "converted_leads": converted,
+            "converted_leads_basis": "Leads converted to customers, all time",
             "lead_conversion_rate": round(converted / total * 100, 1) if total else 0,
             "open_quote_value": open_value,
             "won_value": won_value,
             "period_won_count": period_won_count,
+            "period_won_count_basis": "Quotations with status Ordered in the selected period (the funnel Ordered doc_count)",
             "expired_value": expired_value,
             "win_rate_by_value": round(won_value / decided_value * 100, 1) if decided_value else 0,
         },
+        "kpi_deltas": {
+            "new_leads": period_comparison["change_pct"],
+            "conversion_rate": _pp(period_conversion, prior_conversion),
+            "won_value": _change(won_value, prior_won),
+            "win_rate_by_value": _pp(win_rate, prior_win_rate),
+        },
+        # Unit of each kpi_deltas entry: relative % change, or percentage points for ratios.
+        "kpi_delta_units": {
+            "new_leads": "%",
+            "conversion_rate": "pp",
+            "won_value": "%",
+            "win_rate_by_value": "pp",
+        },
         "period_start": start_str,
+        "period_end": end_str,
+        "period_comparison": period_comparison,
         "funnel": funnel,
         "source_performance": source_rows,
-        "lead_trend": trend,
+        "lead_trend": trend_all,
+        "lead_trend_window_start": trend_window_start,
+        "trend_summary": trend_summary,
         "pipeline_by_status": pipeline,
         "territory_performance": territory,
         "owner_performance": owners,
@@ -684,6 +804,9 @@ def get_crm_detail(metric: str, filters: str) -> dict:
         status = f.get("status")
         if status:
             db_filters["status"] = ("in", status) if isinstance(status, list) else status
+        # The funnel counts leads created in the selected period; the same bounds make the drill reconcile.
+        if f.get("creation_from") and f.get("creation_to"):
+            db_filters["creation"] = ("between", [f["creation_from"], f["creation_to"]])
         rows = frappe.get_list(
             "Lead",
             filters=db_filters,

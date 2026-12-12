@@ -40,24 +40,28 @@ existed in the HR payload and therefore always reported zero.
 from __future__ import annotations
 
 from datetime import datetime
+from math import isfinite
 from typing import Any, Dict, List, Optional
 
 import frappe
 from frappe import _
+from frappe.utils import add_months
 
 from nakhoda.intelligence.ibis_source import base_currency, plain_money as _plain_money
+from nakhoda.intelligence.shared_metrics import cash_runway_severity, revenue_growth, risk_severity
 
 
 def _now_iso() -> str:
     return datetime.now().isoformat()
 
 
-def _f(value, default: float = 0.0) -> float:
-    """Coerce a possibly-None / possibly-stringy number to a float."""
+def _f(value, default=0.0):
+    """Coerce a measured number; preserve missing values when default is None."""
     if value is None:
         return default
     try:
-        return float(value)
+        number = float(value)
+        return number if isfinite(number) else default
     except (TypeError, ValueError):
         return default
 
@@ -256,34 +260,31 @@ def _gl_period_pnl(period: str) -> tuple[float, float]:
 
 
 def _financial_kpis(data: Dict[str, Any], period: str = "YTD") -> Dict[str, Any]:
-    if data.get("error"):
+    if not data or data.get("error") or data.get("status") in ("error", "unavailable"):
         return _unavailable("Financial")
     try:
-        # FinancialIntelligence computes two fixed P&L windows: current calendar
-        # month (mtd_*) and fiscal year to date (ytd_*). Those two answer the
-        # MTD and YTD pickers exactly; QTD, TTM and custom ranges are summed
-        # straight from the ledger over the selected window instead of
-        # silently showing the fiscal-YTD figure under a different picker.
         overview = data.get("overview", {}) or {}
-        if period == "MTD":
-            rev = _f(overview.get("mtd_revenue"))
-            profit = _f(overview.get("mtd_profit"))
-            suffix = "MTD"
-        elif period == "YTD":
-            rev = _f(overview.get("ytd_revenue"))
-            profit = _f(overview.get("ytd_profit"))
-            suffix = "YTD"
+        # The source already computes the selected period, including custom ranges.
+        selected = overview.get("period")
+        if isinstance(selected, dict):
+            rev = _f(selected.get("revenue"), None)
+            profit = _f(selected.get("profit"), None)
+        elif period in ("MTD", "YTD"):
+            prefix = period.lower()
+            rev = _f(overview.get(f"{prefix}_revenue"), None)
+            profit = _f(overview.get(f"{prefix}_profit"), None)
         else:
             rev, profit = _gl_period_pnl(period)
-            suffix = period if period in ("QTD", "TTM") else _("Range")
+        suffix = period if period in ("MTD", "QTD", "YTD", "TTM") else _("Range")
         rev_label = _("Revenue ({0})").format(suffix)
         margin_label = _("Net Margin ({0})").format(suffix)
-        # No revenue in the window means no margin, not a 0% margin.
-        net_margin = (profit / rev * 100) if rev else None
+        net_margin = (profit / rev * 100) if rev and profit is not None else None
 
         cash_flow = data.get("cash_flow", {}) or {}
         raw_runway = cash_flow.get("runway_months")
         burn_positive = raw_runway is not None  # None = no net burn; 0 = overdrawn (ranks red)
+        # Same severity as the Finance and Risk pages: judged on liquid cash.
+        runway_severity = cash_runway_severity(cash_flow.get("liquid_cash"), raw_runway)
         raw_runway = _f(raw_runway)
         if burn_positive:
             runway_weeks = round(raw_runway * 4.33, 1)
@@ -291,7 +292,11 @@ def _financial_kpis(data: Dict[str, Any], period: str = "YTD") -> Dict[str, Any]
                 runway_weeks, label=_("Cash Runway (Weeks)"), format="decimal",
                 target=13, variance_pct=runway_weeks - 13,
                 rag=_rag(runway_weeks, green=13, amber=8),
-                extra={"variance_weeks": round(runway_weeks - 13, 1)},
+                extra={
+                    "variance_weeks": round(runway_weeks - 13, 1),
+                    "severity": runway_severity,
+                    "basis": cash_flow.get("runway_basis"),
+                },
             )
         else:
             runway_kpi = _kpi(
@@ -299,7 +304,9 @@ def _financial_kpis(data: Dict[str, Any], period: str = "YTD") -> Dict[str, Any]
                 target=13, variance_pct=None,
                 extra={
                     "rag_status": "amber",
-                    "note": _("Cash flow is positive; runway not applicable"),
+                    "note": _("Cash flow is positive; runway not applicable") if cash_flow.get("liquid_cash") is not None else _("No cash flow data"),
+                    "severity": runway_severity,
+                    "basis": cash_flow.get("runway_basis"),
                 },
             )
         return {
@@ -331,22 +338,30 @@ def _sales_kpis(data: Dict[str, Any]) -> Dict[str, Any]:
         margins = data.get("margins", {}) or {}
         fulfillment = data.get("fulfillment", {}) or {}
 
-        mom_growth = _f(summary.get("mom_growth", comparisons.get("mom_growth")))
-        overall_margin = _f(summary.get("overall_margin", margins.get("overall_margin")))
-        growth_rate = mom_growth
+        # The one revenue growth figure every page shows: trailing 12 months vs the 12
+        # before (`shared_metrics.revenue_growth`). The partial-month MoM stays on the
+        # Revenue page with its own basis; it said +7.9% beside a falling revenue chart.
+        growth = revenue_growth(data)
+        overall_margin = _f(margins.get("overall_margin"), None)
+        if _f(margins.get("total_revenue", summary.get("total_revenue"))) <= 0:
+            overall_margin = None
+        growth_rate = _f(growth["value"])
         rev_metrics = data.get("revenue_metrics", {}) or {}
         pipeline_value = _f(rev_metrics.get("total_revenue", summary.get("total_revenue")))
         fulfillment_rate = _f(fulfillment.get("fulfillment_rate"))
 
         return {
             "growth_rate": _kpi(
-                round(growth_rate, 2), label=_("Sales Growth (MoM)"), format="percentage",
-                target=15.0, variance_pct=growth_rate - 15.0,
-                rag=_rag(growth_rate, green=15, amber=5),
+                None if growth["value"] is None else round(growth_rate, 2),
+                label=_("Revenue growth (12 months)"), format="percentage",
+                target=15.0, variance_pct=None if growth["value"] is None else growth_rate - 15.0,
+                rag=_rag(None if growth["value"] is None else growth_rate, green=15, amber=5),
+                extra={"basis": growth["basis"]},
             ),
             "profit_margin": _kpi(
-                round(overall_margin, 2), label=_("Gross Margin %"), format="percentage",
-                target=25.0, variance_pct=overall_margin - 25.0,
+                None if overall_margin is None else round(overall_margin, 2),
+                label=_("Gross Margin %"), format="percentage",
+                target=25.0, variance_pct=None if overall_margin is None else overall_margin - 25.0,
                 rag=_rag(overall_margin, green=25, amber=15),
             ),
             "pipeline_value": _kpi(
@@ -366,38 +381,46 @@ def _sales_kpis(data: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _customer_kpis(data: Dict[str, Any]) -> Dict[str, Any]:
-    if data.get("error") and data.get("status") != "unavailable":
-        return _unavailable("Customer")
-    if not data or data.get("status") == "error":
+    if not data or data.get("error") or data.get("status") in ("error", "unavailable"):
         return _unavailable("Customer")
     try:
         summary = data.get("summary", {}) or {}
-        avg_churn_risk = _f(summary.get("avg_churn_risk"))  # 0-100
-        avg_health = _f(summary.get("avg_health_score"))  # 0-100
-        total_clv = _f(summary.get("total_clv"))
+        if not summary:
+            return _unavailable("Customer")
+        avg_churn_risk = _f(summary.get("avg_churn_risk"), None)
+        avg_health = _f(summary.get("avg_health_score"), None)
+        total_clv = _f(summary.get("total_clv"), None)
         total_customers = _f(summary.get("total_customers"))
-        avg_clv = _f(summary.get("avg_clv", (total_clv / total_customers) if total_customers else 0))
-        quote_conversion = _f(summary.get("quote_conversion_rate"))
+        avg_clv = _f(summary.get("avg_clv"), None)
+        if avg_clv is None and total_clv is not None and total_customers:
+            avg_clv = total_clv / total_customers
+        quote_conversion = _f(summary.get("quote_conversion_rate"), None)
+        if summary.get("total_quotes") == 0:
+            quote_conversion = None
 
         return {
             "churn_risk": _kpi(
-                round(avg_churn_risk, 1), label=_("Avg Churn Risk"), format="percentage",
-                target=5.0, variance_pct=avg_churn_risk - 5.0,
+                None if avg_churn_risk is None else round(avg_churn_risk, 1),
+                label=_("Avg Churn Risk"), format="percentage",
+                target=5.0, variance_pct=None if avg_churn_risk is None else avg_churn_risk - 5.0,
                 rag=_rag(avg_churn_risk, green=5, amber=15, reverse=True),
             ),
             "health_score": _kpi(
-                round(avg_health, 1), label=_("Avg Customer Health"), format="decimal",
-                target=75, variance_pct=avg_health - 75,
+                None if avg_health is None else round(avg_health, 1),
+                label=_("Avg Customer Health"), format="decimal",
+                target=75, variance_pct=None if avg_health is None else avg_health - 75,
                 rag=_rag(avg_health, green=75, amber=50),
             ),
             "avg_clv": _kpi(
-                round(avg_clv, 2), label=_("Avg Customer LTV"), format="currency",
-                target=100000, variance_pct=((avg_clv / 100000) - 1) * 100 if avg_clv else 0,
+                None if avg_clv is None else round(avg_clv, 2),
+                label=_("Avg Customer LTV"), format="currency",
+                target=100000, variance_pct=((avg_clv / 100000) - 1) * 100 if avg_clv is not None else None,
                 rag=_rag(avg_clv, green=100000, amber=50000),
             ),
             "quote_conversion": _kpi(
-                round(quote_conversion, 1), label=_("Quote Conversion %"),
-                format="percentage", target=30.0, variance_pct=quote_conversion - 30.0,
+                None if quote_conversion is None else round(quote_conversion, 1),
+                label=_("Quote Conversion %"), format="percentage",
+                target=30.0, variance_pct=None if quote_conversion is None else quote_conversion - 30.0,
                 rag=_rag(quote_conversion, green=30, amber=20),
             ),
         }
@@ -406,13 +429,28 @@ def _customer_kpis(data: Dict[str, Any]) -> Dict[str, Any]:
         return _unavailable("Customer")
 
 
+def _trailing_12m_turns(turnover: Dict[str, Any]) -> Optional[float]:
+    """The inventory payload's turns when it already covers 12 months, else the shared 12-month figure."""
+    from nakhoda.intelligence.inventory_intelligence import resolve_window
+    from nakhoda.intelligence.shared_metrics import inventory_turnover
+
+    win = turnover.get("window") or {}
+    if win.get("days") in (365, 366):
+        return _f(turnover.get("overall_turnover_ratio"), None)
+    start, end, days = resolve_window("12m")
+    ratio = inventory_turnover(start, end, days)["turnover_ratio"]
+    return round(ratio, 2) if ratio is not None else None
+
+
 def _operations_kpis(inv: Dict[str, Any], proc: Dict[str, Any]) -> Dict[str, Any]:
     """Operations = inventory + procurement, no per-domain load failure."""
     out: Dict[str, Any] = {}
     try:
         stock = inv.get("stock_overview", {}) or {}
         turnover = inv.get("turnover_analysis", {}) or {}
-        turnover_ratio = _f(turnover.get("overall_turnover_ratio"))
+        # Turns are always the trailing 12 months, whatever the period picker says: a short
+        # window annualises to a different number than the Inventory page's default.
+        turnover_ratio = _trailing_12m_turns(turnover)
         total_items = _f(stock.get("total_skus"))
         total_value = _f(stock.get("total_value"))
         # Stockout rate: InventoryIntelligence exposes
@@ -441,10 +479,18 @@ def _operations_kpis(inv: Dict[str, Any], proc: Dict[str, Any]) -> Dict[str, Any
                 target=2.0, variance_pct=None,
                 extra={"rag_status": "amber", "note": _("No inventory data")},
             )
+        # Above 24 turns a year (stock sold and replaced every 15 days) is rarely real:
+        # it usually means the stock on hand is understated, as beside a 56% stockout rate.
+        # Such a figure is shown but rated "none", so it is neither a strength nor an alert.
+        implausible = turnover_ratio is not None and turnover_ratio > _MAX_PLAUSIBLE_TURNS
         out["inventory_turns"] = _kpi(
-            round(turnover_ratio, 2), label=_("Inventory Turns (Annual)"),
-            format="decimal", target=6.0, variance_pct=turnover_ratio - 6.0,
-            rag=_rag(turnover_ratio, green=6, amber=4),
+            None if turnover_ratio is None else round(turnover_ratio, 2), label=_("Inventory Turns (Annual)"),
+            format="decimal", target=6.0, variance_pct=None if turnover_ratio is None else turnover_ratio - 6.0,
+            rag="none" if implausible else _rag(turnover_ratio, green=6, amber=4),
+            extra={
+                **({"note": _("Unusually high: check stock on hand and cost of goods sold")} if implausible else {}),
+                "basis": _("Trailing 12 months of cost of goods sold / period-average inventory value"),
+            },
         )
         out["inventory_value"] = _kpi(
             total_value, label=_("Inventory Value"), format="currency",
@@ -521,38 +567,35 @@ def _risk_kpis(data: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _hr_kpis(data: Dict[str, Any]) -> Dict[str, Any]:
-    if data.get("error"):
+    if not data or data.get("error") or data.get("status") in ("error", "unavailable"):
         return _unavailable("HR")
     try:
         headcount = data.get("headcount_metrics", {}) or {}
         attrition = data.get("attrition_metrics", {}) or {}
         engagement = data.get("engagement_indicators", {}) or {}
 
-        total_employees = _f(headcount.get("total_employees"))
-        # CORRECTED KEY NAMES: post-rewrite HRIntelligence exposes
-        # headcount_metrics.net_growth (not net_change) and
-        # attrition_metrics.attrition_rate_pct (not attrition_rate).
-        net_growth = _f(headcount.get("net_growth"))
-        attrition_rate_pct = _f(attrition.get("attrition_rate_pct"))
-        engagement_score = _f(engagement.get("engagement_score"))
+        total_employees = _f(headcount.get("total_employees"), None)
+        net_growth = _f(headcount.get("net_growth"), None)
+        attrition_rate_pct = _f(attrition.get("attrition_rate_pct"), None)
+        engagement_score = _f(engagement.get("engagement_score"), None)
 
         return {
             "headcount": _kpi(
-                int(total_employees), label=_("Headcount"), format="decimal",
+                None if total_employees is None else int(total_employees), label=_("Headcount"), format="decimal",
                 target=1, variance_pct=None,
                 extra={
-                    "net_change": int(net_growth),
-                    "rag_status": "green" if total_employees > 0 else "amber",
+                    "net_change": None if net_growth is None else int(net_growth),
+                    "rag_status": "green" if total_employees and total_employees > 0 else "amber",
                 },
             ),
             "attrition_rate": _kpi(
-                round(attrition_rate_pct, 2), label=_("Attrition Rate %"),
-                format="percentage", target=10.0, variance_pct=attrition_rate_pct - 10.0,
+                None if attrition_rate_pct is None else round(attrition_rate_pct, 2), label=_("Attrition Rate %"),
+                format="percentage", target=10.0, variance_pct=None if attrition_rate_pct is None else attrition_rate_pct - 10.0,
                 rag=_rag(attrition_rate_pct, green=10, amber=15, reverse=True),
             ),
             "engagement_score": _kpi(
-                round(engagement_score, 1), label=_("Engagement Score"),
-                format="decimal", target=75, variance_pct=engagement_score - 75,
+                None if engagement_score is None else round(engagement_score, 1), label=_("Engagement Score"),
+                format="decimal", target=75, variance_pct=None if engagement_score is None else engagement_score - 75,
                 rag=_rag(engagement_score, green=75, amber=50),
             ),
         }
@@ -562,48 +605,35 @@ def _hr_kpis(data: Dict[str, Any]) -> Dict[str, Any]:
 
 def _manufacturing_kpis(data: Dict[str, Any]) -> Dict[str, Any]:
 
-    if data.get("error"):
+    if not data or data.get("error") or data.get("status") in ("error", "unavailable"):
         return _unavailable("Manufacturing")
     try:
         oee = data.get("oee_analysis", {}) or {}
         production = data.get("production_metrics", {}) or {}
         capacity = data.get("capacity_utilization", {}) or {}
 
-        # ManufacturingIntelligence returns a `message` field instead of
-        # actual figures when it has no workstation/work-order data (sites
-        # with no Workstation or no Work Order records); the previous
-        # behaviour silently surfaced "0% OEE / 0% on-time / 0% capacity,
-        # all red RAG" -- which was indistinguishable from a manufacturer
-        # in genuine crisis, and dragged the business-health score down by
-        # the 0.10 manufacturing weight (4 points on jkm). Detect the
-        # no-data shape and skip the whole block so the health score
-        # doesn't penalise the company for not tracking manufacturing.
-        has_no_data = (
-            "message" in oee
-            or "message" in capacity
-            or int(production.get("total_work_orders") or 0) == 0
-        )
-        if has_no_data:
+        # Missing equipment denominators do not invalidate measured work-order completion.
+        if _f(production.get("total_work_orders")) <= 0:
             return _unavailable("Manufacturing")
 
-        oee_score = _f(oee.get("oee_score_pct"))
-        completion_rate = _f(production.get("completion_rate_pct"))
-        capacity_util = _f(capacity.get("overall_utilization_pct"))
+        oee_score = _f(oee.get("oee_score_pct"), None)
+        completion_rate = _f(production.get("completion_rate_pct"), None)
+        capacity_util = _f(capacity.get("overall_utilization_pct"), None)
 
         return {
             "oee": _kpi(
-                round(oee_score, 1), label=_("OEE %"), format="percentage",
-                target=85.0, variance_pct=oee_score - 85.0,
+                None if oee_score is None else round(oee_score, 1), label=_("OEE %"), format="percentage",
+                target=85.0, variance_pct=None if oee_score is None else oee_score - 85.0,
                 rag=_rag(oee_score, green=85, amber=60),
             ),
             "on_time_completion": _kpi(
-                round(completion_rate, 1), label=_("On-time Completion %"),
-                format="percentage", target=90.0, variance_pct=completion_rate - 90.0,
+                None if completion_rate is None else round(completion_rate, 1), label=_("Work Order Completion %"),
+                format="percentage", target=90.0, variance_pct=None if completion_rate is None else completion_rate - 90.0,
                 rag=_rag(completion_rate, green=90, amber=80),
             ),
             "capacity_utilization": _kpi(
-                round(capacity_util, 1), label=_("Capacity Utilization %"),
-                format="percentage", target=80.0, variance_pct=capacity_util - 80.0,
+                None if capacity_util is None else round(capacity_util, 1), label=_("Capacity Utilization %"),
+                format="percentage", target=80.0, variance_pct=None if capacity_util is None else capacity_util - 80.0,
                 rag=_rag(capacity_util, green=80, amber=60),
             ),
         }
@@ -611,6 +641,9 @@ def _manufacturing_kpis(data: Dict[str, Any]) -> Dict[str, Any]:
         frappe.log_error(f"Executive: manufacturing KPI build failed: {e}", "Executive Intelligence")
         return _unavailable("Manufacturing")
 
+
+# Overall score at or above this is green; the dashboard marks it on the department bars.
+HEALTH_SCORE_TARGET = 80
 
 _HEALTH_WEIGHTS = {
     "financial": 0.25,
@@ -635,13 +668,13 @@ def _business_health_score(kpis: Dict[str, Any]) -> Dict[str, Any]:
             continue
         rag_values: List[float] = []
         for kpi_data in block.values():
-            if isinstance(kpi_data, dict) and "rag_status" in kpi_data:
-                rag = kpi_data["rag_status"]
+            if isinstance(kpi_data, dict) and _f(kpi_data.get("value"), None) is not None:
+                rag = kpi_data.get("rag_status")
                 if rag == "green":
                     rag_values.append(100.0)
                 elif rag == "amber":
                     rag_values.append(70.0)
-                else:
+                elif rag == "red":
                     rag_values.append(30.0)
         if not rag_values:
             continue
@@ -650,8 +683,10 @@ def _business_health_score(kpis: Dict[str, Any]) -> Dict[str, Any]:
         total_score += avg * weight
         total_weight += weight
 
-    overall = (total_score / total_weight) if total_weight else 50.0
-    if overall >= 80:
+    overall = (total_score / total_weight) if total_weight else None
+    if overall is None:
+        overall_rag = "none"
+    elif overall >= HEALTH_SCORE_TARGET:
         overall_rag = "green"
     elif overall >= 60:
         overall_rag = "amber"
@@ -659,9 +694,19 @@ def _business_health_score(kpis: Dict[str, Any]) -> Dict[str, Any]:
         overall_rag = "red"
 
     return {
-        "overall_score": round(overall, 1),
+        "overall_score": round(overall, 1) if overall is not None else None,
         "overall_rag": overall_rag,
         "department_scores": department_scores,
+        "coverage": {
+            "scored_departments": list(department_scores),
+            "unavailable_departments": [domain for domain in _HEALTH_WEIGHTS if domain not in department_scores],
+            "scored_count": len(department_scores),
+            "total_count": len(_HEALTH_WEIGHTS),
+            "weight_pct": round(total_weight * 100, 1),
+            "summary": _("Health coverage: {0} of {1} departments").format(
+                len(department_scores), len(_HEALTH_WEIGHTS),
+            ),
+        },
         "score_breakdown": {
             "excellent": sum(1 for s in department_scores.values() if s >= 80),
             "good": sum(1 for s in department_scores.values() if 60 <= s < 80),
@@ -670,19 +715,73 @@ def _business_health_score(kpis: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _executive_alerts(kpis: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Build a short list of executive alerts from RAG-flagged KPIs."""
-    alerts: List[Dict[str, Any]] = []
+_MAX_PLAUSIBLE_TURNS = 24
 
-    def _add(priority: str, department: str, message: str, rag: str) -> None:
-        alerts.append(
-            {
-                "priority": priority,
-                "department": department,
-                "message": message,
-                "rag_status": rag,
-            }
-        )
+# KPIs where a lower value is better (everything else: higher is better).
+_LOWER_IS_BETTER = {
+    "churn_risk", "stockout_rate", "attrition_rate",
+    "aggregate_risk", "credit_risk", "operational_risk", "compliance_risk",
+}
+# KPIs whose RAG only says "there is a value" (an amount or a count, no target to
+# beat). They are shown, but they are neither a strength nor a concern.
+_NEUTRAL = {"revenue", "pipeline_value", "inventory_value", "headcount"}
+
+
+def _tag_direction(kpis: Dict[str, Any]) -> None:
+    """Stamp each KPI with `direction`: higher_is_better | lower_is_better | neutral."""
+    for block in kpis.values():
+        if not isinstance(block, dict) or block.get("error") or block.get("status") == "unavailable":
+            continue
+        for key, kpi in block.items():
+            if isinstance(kpi, dict) and "rag_status" in kpi:
+                kpi["direction"] = (
+                    "neutral" if key in _NEUTRAL
+                    else "lower_is_better" if key in _LOWER_IS_BETTER
+                    else "higher_is_better"
+                )
+
+
+def _strengths(kpis: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """KPIs that are on target (green) and have a target to beat: never a neutral amount, never a missing value."""
+    out: List[Dict[str, Any]] = []
+    for domain, block in kpis.items():
+        if not isinstance(block, dict) or block.get("error") or block.get("status") == "unavailable":
+            continue
+        for key, kpi in block.items():
+            if (
+                isinstance(kpi, dict)
+                and kpi.get("rag_status") == "green"
+                and kpi.get("value") is not None
+                and kpi.get("direction") != "neutral"
+                and kpi.get("target")
+            ):
+                label = kpi.get("label", key)
+                if kpi.get("direction") == "lower_is_better":
+                    label = _("{0} (lower is better)").format(label)
+                out.append({"key": f"{domain}-{key}", "domain": domain, "label": label,
+                            "value": kpi["value"], "format": kpi.get("format")})
+    return out
+
+
+def _alert_severity(domain: str, kpi: Dict[str, Any]) -> str:
+    """Severity of a red / amber KPI, in the vocabulary the owning page uses."""
+    if kpi.get("severity"):
+        return kpi["severity"]
+    if kpi.get("format") == "risk_score":
+        return risk_severity(kpi.get("value"))
+    if kpi["rag_status"] == "red":
+        return "critical" if domain in ("financial", "risk") else "high"
+    return "medium"
+
+
+# Alerts shown per RAG colour. Capped per colour, not overall: a shared cap of
+# five lets five red items push every amber one out, so the Watch list was empty.
+_ALERTS_PER_RAG = 5
+
+
+def _executive_alerts(kpis: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Red and amber KPIs as alerts, worst first: up to five of each colour."""
+    alerts: List[Dict[str, Any]] = []
 
     for domain in ("financial", "sales", "customer", "operations", "risk", "hr", "manufacturing"):
         block = kpis.get(domain, {}) or {}
@@ -694,21 +793,124 @@ def _executive_alerts(kpis: Dict[str, Any]) -> List[Dict[str, Any]]:
             rag = kpi.get("rag_status")
             if rag not in ("red", "amber"):
                 continue
-            label = kpi.get("label", kpi_name)
-            if rag == "red":
-                priority = "critical" if domain in ("financial", "risk") else "high"
-            else:
-                priority = "medium"
-            _add(
-                priority,
-                _(_DOMAIN_LABELS.get(domain, domain.capitalize())),
-                _("{0} at {1}").format(label, _spoken_value(kpi)),
-                rag,
+            # No figure, or an amount with no target to miss, is not a concern.
+            if kpi.get("value") is None or kpi.get("direction") == "neutral":
+                continue
+            severity = _alert_severity(domain, kpi)
+            alerts.append(
+                {
+                    "priority": severity,
+                    "severity": severity,
+                    "domain": domain,
+                    "department": _(_DOMAIN_LABELS.get(domain, domain.capitalize())),
+                    "message": _("{0} at {1}").format(kpi.get("label", kpi_name), _spoken_value(kpi)),
+                    "rag_status": rag,
+                }
             )
 
     priority_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     alerts.sort(key=lambda a: priority_order.get(a["priority"], 4))
-    return alerts[:5]
+    return [a for rag in ("red", "amber") for a in [x for x in alerts if x["rag_status"] == rag][:_ALERTS_PER_RAG]]
+
+
+def _monthly_revenue(start, end=None) -> List[tuple]:
+    """`[(YYYY-MM, revenue)]` oldest first: submitted Sales Invoices, base net total, `start`..`end` inclusive."""
+    from nakhoda.intelligence.ibis_source import company_filter, t
+
+    si = company_filter(t("Sales Invoice"), _company())
+    si = si.filter(si.docstatus == 1)
+    if start:
+        si = si.filter(si.posting_date >= start)
+    if end:
+        si = si.filter(si.posting_date <= end)
+    rev = (
+        si.mutate(month=si.posting_date.truncate("month"))
+        .group_by("month")
+        .aggregate(total=si.base_net_total.sum())
+        .order_by("month")
+        .execute()
+    )
+    # strftime on date/Timestamp/str: whatever ibis materialises for a truncated date.
+    return [
+        (m.strftime("%Y-%m") if hasattr(m, "strftime") else str(m)[:7], float(v or 0))
+        for m, v in zip(rev["month"].tolist(), rev["total"].tolist())
+    ]
+
+
+def _revenue_plan(months: List[str], lo, hi) -> List[Optional[float]]:
+    """Monthly revenue plan for `months` (`YYYY-MM`), clipped to the days `lo`..`hi` the actuals cover.
+
+    The plan is what the app already holds: submitted Budgets on Income accounts (the same
+    rows `BudgetVarianceIntelligence` treats as the revenue budget), spread by each Budget's
+    own distribution rows, else evenly by day. null = no Income Budget covers that month."""
+    from calendar import monthrange
+    from datetime import date
+
+    from nakhoda.intelligence.budget_variance_intelligence import BudgetVarianceIntelligence
+    from nakhoda.intelligence.permissions import permitted_companies
+
+    spans = []
+    for m in months:
+        y, mo = int(m[:4]), int(m[5:7])
+        spans.append((max(date(y, mo, 1), lo), min(date(y, mo, monthrange(y, mo)[1]), hi)))
+    if not spans:
+        return []
+
+    company = _company()
+    Budget, Account, Dist = (frappe.qb.DocType(n) for n in ("Budget", "Account", "Budget Distribution"))
+    budgets = (
+        frappe.qb.from_(Budget)
+        .join(Account)
+        .on(Account.name == Budget.account)
+        .select(Budget.name, Budget.budget_amount, Budget.budget_start_date.as_("start"), Budget.budget_end_date.as_("end"))
+        .where(Budget.company.isin(permitted_companies({"company": company} if company else None)))
+        .where(Budget.docstatus == 1)
+        .where(Budget.budget_against == "Cost Center")
+        .where(Account.root_type == "Income")
+        .where(Budget.budget_start_date <= spans[-1][1])
+        .where(Budget.budget_end_date >= spans[0][0])
+        .run(as_dict=True)
+    )
+    if not budgets:
+        return [None] * len(spans)
+
+    dist: Dict[str, list] = {}
+    for d in (
+        frappe.qb.from_(Dist)
+        .select(Dist.parent, Dist.start_date, Dist.end_date, Dist.amount)
+        .where(Dist.parent.isin([b.name for b in budgets]))
+        .run(as_dict=True)
+    ):
+        dist.setdefault(d.parent, []).append(d)
+    for b in budgets:
+        b["distribution"] = dist.get(b.name, [])
+
+    plan: List[Optional[float]] = []
+    for s, e in spans:
+        hit = [b for b in budgets if b["start"] <= e and b["end"] >= s]
+        plan.append(round(sum(BudgetVarianceIntelligence._period_budget(b, s, e) for b in hit), 2) if hit and s <= e else None)
+    return plan
+
+def _months_between(lo, hi) -> List[str]:
+    """`YYYY-MM` of every calendar month touched by `lo`..`hi`."""
+    out, y, m = [], lo.year, lo.month
+    while (y, m) <= (hi.year, hi.month):
+        out.append(f"{y}-{m:02d}")
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
+def revenue_for_window(lo, hi) -> Optional[float]:
+    """Revenue (the dashboard's basis) over `lo`..`hi`; None when no invoice falls in it, so a window before the books began is not read as zero."""
+    rows = _monthly_revenue(lo, hi)
+    return round(sum(v for _m, v in rows), 2) if rows else None
+
+
+def revenue_plan_for_window(lo, hi) -> Optional[float]:
+    """Revenue plan over `lo`..`hi` (submitted Income Budgets); None when no Budget covers any of it."""
+    parts = [p for p in _revenue_plan(_months_between(lo, hi), lo, hi) if p is not None]
+    return round(sum(parts), 2) if parts else None
+
 
 
 def _trend_sparklines(period: str) -> Dict[str, List[float]]:
@@ -718,35 +920,40 @@ def _trend_sparklines(period: str) -> Dict[str, List[float]]:
     we return an empty list so the dashboard renders the placeholder."""
     trends: Dict[str, List[float]] = {}
 
-    # Revenue trend (12 months): tax-exclusive, credit notes excluded -- the
-    # same basis as the Sales dashboard headline the sparkline sits beside.
+    # Revenue trend (12 months): tax-exclusive and net of credit notes -- the
+    # same basis as the Sales dashboard headline the sparkline sits beside, so
+    # `revenue_12m` equals that headline.
+    start = now = None
     try:
-        from nakhoda.intelligence.ibis_source import company_filter, t
         from nakhoda.intelligence.utils import parse_date_filter
 
-        start, _ = parse_date_filter("12m")
-        si = company_filter(t("Sales Invoice"), _company())
-        si = si.filter(si.docstatus == 1).filter(si.is_return == 0)
-        if start:
-            si = si.filter(si.posting_date >= start.date())
-        rev = (
-            si.mutate(month=si.posting_date.truncate("month"))
-            .group_by("month")
-            .aggregate(total=si.base_net_total.sum())
-            .order_by("month")
-            .execute()
-        )
-        trends["revenue"] = [float(v or 0) for v in rev["total"].tolist()]
+        start, now = parse_date_filter("12m")
+        rows = _monthly_revenue(start.date() if start else None)
+        trends["revenue"] = [v for _m, v in rows]
         trends["revenue_12m"] = round(sum(trends["revenue"]), 2)
-        # Month labels for the revenue hero chart (Variant C); safe strftime
-        # on date/Timestamp/str — whatever ibis materialises for a truncated date.
-        trends["revenue_months"] = [
-            m.strftime("%b '%y") if hasattr(m, "strftime") else str(m)[:7]
-            for m in rev["month"].tolist()
-        ]
+        trends["revenue_months"] = [m for m, _v in rows]
     except Exception as e:
         frappe.log_error(f"Executive: revenue trend failed: {e}", "Executive Intelligence")
         trends["revenue"] = []
+
+    # Same days one year earlier, bucketed by the month they fall in one year later, so each
+    # `revenue_py[i]` lines up with `revenue_months[i]`. null = no invoices that month a year ago.
+    try:
+        if trends.get("revenue") and start and now:
+            py = dict(_monthly_revenue(add_months(start.date(), -12), add_months(now.date(), -12)))
+            by_month = [py.get(f"{int(m[:4]) - 1}-{m[5:7]}") for m in trends["revenue_months"]]
+            trends["revenue_py"] = by_month if any(v is not None for v in by_month) else []
+    except Exception as e:
+        frappe.log_error(f"Executive: prior-year revenue failed: {e}", "Executive Intelligence")
+
+    # Plan: submitted Budgets on Income accounts, spread over the same days the actuals cover.
+    try:
+        if trends.get("revenue") and start and now:
+            plan = _revenue_plan(trends["revenue_months"], start.date(), now.date())
+            if any(v is not None for v in plan):
+                trends["revenue_plan"] = plan
+    except Exception as e:
+        frappe.log_error(f"Executive: revenue plan failed: {e}", "Executive Intelligence")
 
     # Sales growth MoM (derived from revenue series above)
     try:
@@ -889,6 +1096,19 @@ def _trend_sparklines(period: str) -> Dict[str, List[float]]:
 
     return trends
 
+def _period_window(period: str) -> Dict[str, Optional[str]]:
+    """The period the rollup actually covers, as ISO dates, so pages print the window rather than the preset code."""
+    try:
+        from nakhoda.intelligence.hr_intelligence import _period_end_date, _period_start_date
+
+        return {
+            "period_start": _period_start_date(period).isoformat(),
+            "period_end": _period_end_date(period).isoformat(),
+        }
+    except Exception:
+        return {"period_start": None, "period_end": None}
+
+
 def _friendly_period_label(period: str) -> str:
     """Human-readable period name for the narrative sentence. The acronyms
     (MTD/QTD/YTD/TTM) read fine verbatim; the raw `custom:<start>:<end>`
@@ -898,8 +1118,8 @@ def _friendly_period_label(period: str) -> str:
     if period.startswith("custom:"):
         try:
             start, end = period[len("custom:"):].split(":")
-            start_label = datetime.strptime(start, "%Y-%m-%d").strftime("%d %b %Y")
-            end_label = datetime.strptime(end, "%Y-%m-%d").strftime("%d %b %Y")
+            start_label = datetime.strptime(start, "%Y-%m-%d").strftime("%Y-%m-%d")
+            end_label = datetime.strptime(end, "%Y-%m-%d").strftime("%Y-%m-%d")
             return f"{start_label} - {end_label}"
         except ValueError:
             return period
@@ -945,11 +1165,19 @@ def _narrative(kpis: Dict[str, Any], health: Dict[str, Any], period: str) -> str
     parts: List[str] = []
     score = health.get("overall_score", 0)
     rag = health.get("overall_rag", "amber")
-    parts.append(
-        _("Business health for the {0} period is {1}/100 ({2}).").format(
-            _friendly_period_label(period), f"{_f(score):,.1f}", _spoken_rag(rag)
+    if score is None:
+        parts.append(_("Business health for the {0} period is not available.").format(_friendly_period_label(period)))
+    else:
+        parts.append(
+            _("Business health for the {0} period is {1}/100 ({2}).").format(
+                _friendly_period_label(period), f"{_f(score):,.1f}", _spoken_rag(rag)
+            )
         )
-    )
+    coverage = health.get("coverage") or {}
+    if coverage:
+        parts.append(_("Coverage: {0} of {1} departments.").format(
+            coverage["scored_count"], coverage["total_count"],
+        ))
 
     for domain, label in (
         ("financial", _("Financially")),
@@ -1026,6 +1254,7 @@ def get_executive_summary(period: str = "YTD") -> Dict[str, Any]:
         "hr": _hr_kpis(hr),
         "manufacturing": _manufacturing_kpis(manufacturing),
     }
+    _tag_direction(kpis)
     health = _business_health_score(kpis)
     alerts = _executive_alerts(kpis)
     trends = _trend_sparklines(period)
@@ -1035,8 +1264,12 @@ def get_executive_summary(period: str = "YTD") -> Dict[str, Any]:
         "period": period,
         "generated_at": _now_iso(),
         "currency": _base_currency(),
+        "company": _company(),
+        **_period_window(period),
+        "revenue_growth": revenue_growth(sales),
         "kpis": kpis,
         "alerts": alerts,
+        "strengths": _strengths(kpis),
         "trends": trends,
         "narrative": narrative,
         "business_health_score": health,
@@ -1060,7 +1293,7 @@ def get_cached_executive_summary(period: str = "YTD") -> Dict[str, Any]:
 
     return cached_run(
         lambda: run(lambda: get_executive_summary(period), "executive_summary"),
-        cache_key=f"insights_ml_executive_summary:{period}",
+        cache_key=f"insights_ml_executive_summary:v2:{period}",
     )
 
 

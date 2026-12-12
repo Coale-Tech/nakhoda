@@ -1,298 +1,99 @@
 <template>
   <div class="space-y-6">
-
-    <p v-if="data?.period" class="text-xs text-ink-gray-6">
+    <p v-if="data?.period" class="text-sm text-ink-gray-7">
       Balances as at {{ formatDate(data.period.end) }}. Days are measured over {{ windowLabel }}.
     </p>
-    <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
-      <!--
-        DSO and DIO: higherIsBetter=false (more days to collect/hold = worse).
-        DPO: higherIsBetter=true (more days before paying suppliers = better cash position).
-        Thresholds from original helpers, preserved exactly.
-      -->
-      <KpiCard
-        label="Days Sales Outstanding"
-        :value="data?.dso == null ? NO_VALUE : `${days(data.dso)} days`"
-        :severity="dsoSeverity"
-        :sublabel="windowLabel"
-        :loading="!data"
+
+    <!--
+      The cycle is a bridge in days: collecting (DSO) and selling (DIO) add to it,
+      paying suppliers (DPO) takes away from it, and what is left is the cycle.
+      Every bar sits on one shared scale that includes zero.
+    -->
+    <div class="rounded-lg border border-outline-gray-1 bg-card p-6">
+      <SectionHeader
+        variant="caption"
+        title="Cash conversion cycle"
+        hint="Days; collect plus sell, less pay suppliers"
+        :level="2"
       />
-      <KpiCard
-        label="Days Inventory Outstanding"
-        :value="data?.dio == null ? NO_VALUE : `${days(data.dio)} days`"
-        :severity="dioSeverity"
-        :sublabel="windowLabel"
-        :loading="!data"
-      />
-      <KpiCard
-        label="Days Payables Outstanding"
-        :value="data?.dpo == null ? NO_VALUE : `${days(data.dpo)} days`"
-        :severity="dpoSeverity"
-        :sublabel="windowLabel"
-        :loading="!data"
-      />
-      <KpiCard
-        label="Cash Conversion Cycle"
-        :value="data?.cash_conversion_cycle == null ? NO_VALUE : `${days(data.cash_conversion_cycle)} days`"
-        :severity="cccSeverity"
-        :loading="!data"
-      />
+      <div v-if="data" class="mt-4 grid gap-6 lg:grid-cols-[minmax(0,15rem)_minmax(0,1fr)]">
+        <div class="min-w-0 space-y-2">
+          <p class="tnum text-3xl font-semibold text-ink-gray-9">{{ cycleBridge.headline }}</p>
+          <p class="text-sm text-ink-gray-8">{{ cycleBridge.verdict }}</p>
+          <p v-if="cycleBridge.longest" class="text-sm text-ink-gray-6">{{ cycleBridge.longest }}</p>
+        </div>
+        <dl class="min-w-0 space-y-3">
+          <div
+            v-for="row in cycleBridge.rows"
+            :key="row.key"
+            class="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)_5.5rem] items-center gap-3 text-sm sm:grid-cols-[minmax(0,13rem)_minmax(0,1fr)_5.5rem]"
+          >
+            <dt class="min-w-0">
+              <span class="block truncate" :class="row.total ? 'font-semibold text-ink-gray-9' : 'text-ink-gray-8'">{{ row.label }}</span>
+              <span v-if="row.hint" class="block truncate text-xs text-ink-gray-6">{{ row.hint }}</span>
+            </dt>
+            <div
+              class="relative h-4 bg-surface-gray-2"
+              role="img"
+              :aria-label="`${row.label}: ${row.text}`"
+            >
+              <div v-if="row.width !== null" class="absolute inset-y-0" :class="row.fill" :style="{ left: `${row.left}%`, width: `${row.width}%` }" />
+              <div v-if="cycleBridge.zero > 0" class="absolute inset-y-0 w-px bg-ink-gray-9" :style="{ left: `${cycleBridge.zero}%` }" />
+            </div>
+            <dd class="tnum text-right font-medium text-ink-gray-9">{{ row.text }}</dd>
+          </div>
+        </dl>
+      </div>
+      <div v-else class="mt-4 h-24 rounded bg-surface-gray-2" />
+    </div>
+
+    <div>
+      <SectionHeader variant="caption" title="Liquidity" :level="2" />
+      <StatStrip class="mt-3" :items="liquidityItems" :currency="currency" />
     </div>
 
     <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-      <SectionHeader variant="caption" title="Cash Conversion Cycle Breakdown" :level="3" />
-      <div class="flex flex-col md:flex-row items-center justify-center gap-4 md:gap-8 mt-6">
-        <div class="text-center">
-          <div
-            class="w-24 h-24 rounded-full bg-surface-gray-2 flex items-center justify-center mx-auto"
-            :aria-label="severityAria('DSO', dsoSeverity, days(data?.dso, 0))"
-            role="img"
-          >
-            <div>
-              <p class="text-xl font-bold text-ink-gray-9">{{ days(data?.dso, 0) }}</p>
-              <p class="text-xs text-ink-gray-6">days</p>
-            </div>
-          </div>
-          <p class="mt-2 text-sm font-medium text-ink-gray-7">DSO</p>
-          <p class="text-xs text-ink-gray-6">Collect Receivables</p>
-        </div>
-
-        <div class="hidden md:block text-2xl text-ink-gray-6">+</div>
-
-        <div class="text-center">
-          <div
-            class="w-24 h-24 rounded-full bg-surface-gray-2 flex items-center justify-center mx-auto"
-            :aria-label="severityAria('DIO', dioSeverity, days(data?.dio, 0))"
-            role="img"
-          >
-            <div>
-              <p class="text-xl font-bold text-ink-gray-9">{{ days(data?.dio, 0) }}</p>
-              <p class="text-xs text-ink-gray-6">days</p>
-            </div>
-          </div>
-          <p class="mt-2 text-sm font-medium text-ink-gray-7">DIO</p>
-          <p class="text-xs text-ink-gray-6">Sell Inventory</p>
-        </div>
-
-        <div class="hidden md:block text-2xl text-ink-gray-6">-</div>
-
-        <div class="text-center">
-          <div
-            class="w-24 h-24 rounded-full bg-surface-gray-2 flex items-center justify-center mx-auto"
-            :aria-label="severityAria('DPO', dpoSeverity, days(data?.dpo, 0))"
-            role="img"
-          >
-            <div>
-              <p class="text-xl font-bold text-ink-gray-9">{{ days(data?.dpo, 0) }}</p>
-              <p class="text-xs text-ink-gray-6">days</p>
-            </div>
-          </div>
-          <p class="mt-2 text-sm font-medium text-ink-gray-7">DPO</p>
-          <p class="text-xs text-ink-gray-6">Pay Suppliers</p>
-        </div>
-
-        <div class="hidden md:block text-2xl text-ink-gray-6">=</div>
-
-        <!-- CCC circle: non-text fill from severity -->
-        <div class="text-center">
-          <div
-            :class="['w-24 h-24 rounded-full flex items-center justify-center mx-auto', severityTint(cccSeverity)]"
-            :aria-label="severityAria('Cash Conversion Cycle', cccSeverity, days(data?.cash_conversion_cycle, 0))"
-            role="img"
-          >
-            <div>
-              <p :class="['text-xl font-bold', cccSeverity === 'high' || cccSeverity === 'critical' ? 'text-ink-red-4' : 'text-ink-gray-9']">
-                {{ days(data?.cash_conversion_cycle, 0) }}
-              </p>
-              <p class="text-xs text-ink-gray-9">days</p>
-            </div>
-          </div>
-          <p class="mt-2 text-sm font-medium text-ink-gray-7">CCC</p>
-          <p class="text-xs text-ink-gray-6">Cash Cycle</p>
-        </div>
-      </div>
-    </div>
-
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-      <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-        <SectionHeader variant="caption" title="Current Assets" :level="3">
-          <template #actions>
-            <ArrowUpCircle class="h-5 w-5 text-ink-gray-5" />
-          </template>
-        </SectionHeader>
-        <div class="space-y-4 mt-4">
-          <div class="flex justify-between items-center p-3 bg-surface-gray-1 rounded-lg">
-            <span class="text-sm font-medium text-ink-gray-7">Cash &amp; Bank</span>
-            <span class="text-sm font-semibold text-ink-gray-9">{{ formatCurrency(data?.cash) }}</span>
-          </div>
-          <div class="flex justify-between items-center p-3 bg-surface-gray-1 rounded-lg">
-            <span class="text-sm font-medium text-ink-gray-7">Accounts Receivable</span>
-            <span class="text-sm font-semibold text-ink-gray-9">{{ formatCurrency(data?.receivables) }}</span>
-          </div>
-          <div class="flex justify-between items-center p-3 bg-surface-gray-1 rounded-lg">
-            <span class="text-sm font-medium text-ink-gray-7">Inventory</span>
-            <span class="text-sm font-semibold text-ink-gray-9">{{ formatCurrency(data?.inventory) }}</span>
-          </div>
-          <div class="flex justify-between items-center p-3 bg-surface-gray-1 rounded-lg border border-outline-gray-2 cursor-pointer hover:bg-surface-gray-2 transition-colors"
-            :tabindex="0"
-            role="button"
-            @click="drillDown.open(finEndpoint, 'Working Capital Accounts', { metric: 'working_capital_components' })"
-            @keydown.enter="drillDown.open(finEndpoint, 'Working Capital Accounts', { metric: 'working_capital_components' })"
-            @keydown.space.prevent="drillDown.open(finEndpoint, 'Working Capital Accounts', { metric: 'working_capital_components' })">
-            <span class="text-sm font-bold text-ink-gray-9">Total Current Assets</span>
-            <span class="text-sm font-bold text-ink-gray-9">{{ formatCurrency(data?.total_current_assets) }}</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-        <SectionHeader variant="caption" title="Current Liabilities" :level="3">
-          <template #actions>
-            <ArrowDownCircle class="h-5 w-5 text-ink-gray-5" />
-          </template>
-        </SectionHeader>
-        <div class="space-y-4 mt-4">
-          <div class="flex justify-between items-center p-3 bg-surface-gray-1 rounded-lg border border-outline-gray-2 cursor-pointer hover:bg-surface-gray-2 transition-colors"
-            :tabindex="0"
-            role="button"
-            @click="drillDown.open(finEndpoint, 'Working Capital Accounts', { metric: 'working_capital_components' })"
-            @keydown.enter="drillDown.open(finEndpoint, 'Working Capital Accounts', { metric: 'working_capital_components' })"
-            @keydown.space.prevent="drillDown.open(finEndpoint, 'Working Capital Accounts', { metric: 'working_capital_components' })">
-            <span class="text-sm font-bold text-ink-gray-9">Total Current Liabilities</span>
-            <span class="text-sm font-bold text-ink-gray-9">
-              {{ formatCurrency(data?.total_current_liabilities) }}
-            </span>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-      <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div>
-          <SectionHeader variant="caption" title="Net Working Capital" :level="3" hint="Current Assets - Current Liabilities" />
-        </div>
-        <div class="text-center md:text-right">
-          <p
-            :class="['text-3xl font-bold', (data?.working_capital ?? 0) >= 0 ? 'text-ink-gray-9' : 'text-ink-red-4']"
-          >
-            {{ formatCurrency(data?.working_capital) }}
-          </p>
-          <p class="text-sm text-ink-gray-6 mt-1">
-            Current Ratio: <span class="font-semibold">{{ ratio(data?.current_ratio) }}</span>
-            | Quick Ratio: <span class="font-semibold">{{ ratio(data?.quick_ratio) }}</span>
-          </p>
-        </div>
-      </div>
-    </div>
-
-    <div v-if="allMonths.length" class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-      <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-        <SectionHeader variant="caption" title="Working Capital: 12-Month Trend" :level="3" />
-        <IntelligenceChart class="mt-4 h-80" :config="wcChartConfig" :value-format="formatCurrency" />
-        <p v-if="wcSummary" class="mt-3 text-xs text-ink-gray-6">{{ wcSummary }}</p>
-      </div>
-      <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-        <SectionHeader variant="caption" title="Current Ratio: 12-Month Trend" :level="3" />
-        <IntelligenceChart class="mt-4 h-80" :config="ratioChartConfig" />
-        <p v-if="ratioSummary" class="mt-3 text-xs text-ink-gray-6">{{ ratioSummary }}</p>
-      </div>
-    </div>
-
-    <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-      <SectionHeader variant="caption" title="Working Capital Trends" hint="Six months to period end" :level="3">
+      <SectionHeader variant="caption" title="Current assets" :level="2">
         <template #actions>
-          <TrendingUp class="h-5 w-5 text-ink-gray-5" />
+          <button
+            type="button"
+            class="text-sm font-medium text-accent-strong underline underline-offset-2"
+            @click="drillDown.open(finEndpoint, 'Working capital accounts', { metric: 'working_capital_components' })"
+          >View accounts</button>
         </template>
       </SectionHeader>
-      <div v-if="trendMonths.length" class="overflow-x-auto mt-4">
-        <table class="min-w-full divide-y divide-outline-gray-1">
-          <thead class="bg-surface-gray-1">
-            <tr>
-              <th
-                scope="col"
-                class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase sticky left-0 bg-surface-gray-1"
-              >
-                Metric
-              </th>
-              <th
-                v-for="month in trendMonths"
-                :key="month.period"
-                scope="col"
-                class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase whitespace-nowrap"
-              >
-                {{ formatPeriod(month.period) }}
-              </th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-outline-gray-1">
-            <tr class="hover:bg-surface-gray-1">
-              <th scope="row" class="px-4 py-3 text-sm font-medium text-ink-gray-9 sticky left-0 bg-surface-white">Current Assets</th>
-              <td
-                v-for="month in trendMonths"
-                :key="'ca-' + month.period"
-                class="px-4 py-3 text-sm text-right text-ink-gray-9 whitespace-nowrap"
-              >
-                {{ formatCompactCurrency(month.current_assets) }}
-              </td>
-            </tr>
-            <tr class="hover:bg-surface-gray-1">
-              <th scope="row" class="px-4 py-3 text-sm font-medium text-ink-gray-9 sticky left-0 bg-surface-white">Current Liabilities</th>
-              <td
-                v-for="month in trendMonths"
-                :key="'cl-' + month.period"
-                class="px-4 py-3 text-sm text-right text-ink-red-4 whitespace-nowrap"
-              >
-                {{ formatCompactCurrency(absOrNull(month.current_liabilities)) }}
-              </td>
-            </tr>
-            <tr class="hover:bg-surface-gray-1 font-semibold">
-              <th scope="row" class="px-4 py-3 text-sm font-medium text-ink-gray-9 sticky left-0 bg-surface-white">Working Capital</th>
-              <td
-                v-for="month in trendMonths"
-                :key="'wc-' + month.period"
-                class="px-4 py-3 text-sm text-right whitespace-nowrap"
-                :class="(month.working_capital ?? -1) >= 0 ? 'text-ink-gray-9' : 'text-ink-red-4'"
-              >
-                {{ formatCompactCurrency(month.working_capital) }}
-              </td>
-            </tr>
-            <tr class="hover:bg-surface-gray-1">
-              <th scope="row" class="px-4 py-3 text-sm font-medium text-ink-gray-9 sticky left-0 bg-surface-white">Current Ratio</th>
-              <td
-                v-for="month in trendMonths"
-                :key="'cr-' + month.period"
-                class="px-4 py-3 text-sm text-right whitespace-nowrap"
-                :class="ratioInk(month.current_ratio)"
-              >
-                {{ ratio(month.current_ratio) }}
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <div v-else class="text-center py-8 text-ink-gray-6 mt-4">No trend data available</div>
+      <dl class="mt-4 divide-y divide-outline-gray-1 text-sm">
+        <div v-for="row in assetRows" :key="row.label" class="flex items-baseline justify-between gap-4 py-2">
+          <dt :class="row.total ? 'font-semibold text-ink-gray-9' : 'text-ink-gray-7'">{{ row.label }}</dt>
+          <dd :class="['tnum text-right', row.total ? 'font-semibold' : 'font-medium', 'text-ink-gray-9']">{{ formatCurrency(row.value) }}</dd>
+        </div>
+      </dl>
     </div>
 
+    <div v-if="allMonths.length" class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+      <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+        <SectionHeader variant="caption" title="Working capital by month" :hint="`${currency}; trailing 12 months`" :level="2" />
+        <IntelligenceChart class="mt-4 h-80" hide-legend :config="wcChartConfig" :value-format="formatCurrency" />
+        <p v-if="wcSummary" class="mt-3 text-sm text-ink-gray-7">{{ wcSummary }}</p>
+      </div>
+      <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+        <SectionHeader variant="caption" title="Current ratio by month" hint="x; trailing 12 months, 1.0 marked" :level="2" />
+        <IntelligenceChart class="mt-4 h-80" hide-legend :config="ratioChartConfig" />
+        <p v-if="ratioSummary" class="mt-3 text-sm text-ink-gray-7">{{ ratioSummary }}</p>
+      </div>
+    </div>
+
+    <TabSource :sources="['ERPNext General Ledger (current asset and liability accounts)', 'Sales Invoice', 'Purchase Invoice']" footnote="Days measures are over the window stated above." />
   </div>
 </template>
 
 <script setup lang="ts">
-import { formatCount, formatMoney, formatPeriodRange, NO_VALUE } from '../../utils/format'
-import { formatDate } from '../financial/format'
-import { computed, type Ref } from 'vue'
+import { computed } from 'vue'
+import { fmtDays, formatCount, formatMoney, formatPeriodRange, NO_VALUE } from '../../utils/format'
+import { formatDate, formatPeriod as isoMonth } from '../financial/format'
+import TabSource from '../financial/TabSource.vue'
 import { useCurrency } from '../../composables/useCurrency'
-import {
-  Repeat,
-  Package,
-  Clock,
-  RefreshCw,
-  ArrowUpCircle,
-  ArrowDownCircle,
-  TrendingUp,
-} from 'lucide-vue-next'
-import { scoreSeverity, severityTint, severityAria, type Severity } from '../../utils/status'
-import KpiCard from '../KpiCard.vue'
+import StatStrip, { type StatItem } from '../StatStrip.vue'
 import SectionHeader from '../SectionHeader.vue'
 import IntelligenceChart from '../IntelligenceChart.vue'
 import { themeColor } from '../../utils/chartTheme'
@@ -315,54 +116,102 @@ const props = defineProps<Props>()
 
 const currency = useCurrency('')
 
-// DSO: higherIsBetter=false (fewer days to collect is better).
-// Thresholds carried from original getDSOHealthClass: <=30 good, <=45 fair, <=60 warn, >60 high
-const dsoSeverity = computed((): Severity =>
-  scoreSeverity(props.data?.dso, { good: 30, warn: 60, higherIsBetter: false })
-)
+const num = (v: number | null | undefined): number | null =>
+  v == null || !Number.isFinite(Number(v)) ? null : Number(v)
 
-// DIO: higherIsBetter=false (fewer days holding inventory is better).
-// Original: <=30 good, <=60 fair, <=90 warn, >90 high
-const dioSeverity = computed((): Severity =>
-  scoreSeverity(props.data?.dio, { good: 30, warn: 90, higherIsBetter: false })
-)
+/**
+ * The cycle as a bridge in days: collect + sell - pay = cycle. Each bar floats from
+ * the running total on one scale that includes zero; a term with no figure has no bar.
+ */
+const cycleBridge = computed(() => {
+  const d = props.data
+  const dso = num(d?.dso)
+  const dio = num(d?.dio)
+  const dpo = num(d?.dpo)
+  const ccc = num(d?.cash_conversion_cycle)
+  const afterSales = dso ?? 0
+  const afterStock = afterSales + (dio ?? 0)
+  const steps = [
+    { key: 'dso', label: 'Days sales outstanding', hint: 'Collect from customers', value: dso, sign: '+', from: 0, to: afterSales, fill: 'bg-surface-gray-5', total: false },
+    { key: 'dio', label: 'Days inventory outstanding', hint: 'Sell the stock', value: dio, sign: '+', from: afterSales, to: afterStock, fill: 'bg-surface-gray-5', total: false },
+    { key: 'dpo', label: 'Days payables outstanding', hint: 'Pay suppliers', value: dpo, sign: '\u2212', from: afterStock, to: afterStock - (dpo ?? 0), fill: 'bg-pos-fill', total: false },
+    { key: 'ccc', label: 'Cash conversion cycle', hint: '', value: ccc, sign: '', from: 0, to: ccc ?? 0, fill: 'bg-accent', total: true },
+  ]
+  const points = [0, ...steps.flatMap((s) => [s.from, s.to])]
+  const lo = Math.min(...points)
+  const span = Math.max(...points) - lo || 1
+  const rows = steps.map((s) => ({
+    ...s,
+    text: s.value == null ? NO_VALUE : `${s.sign}${fmtDays(s.value, 1)}`,
+    left: ((Math.min(s.from, s.to) - lo) / span) * 100,
+    width: s.value == null ? null : Math.max((Math.abs(s.to - s.from) / span) * 100, 0.8),
+  }))
 
-// DPO: higherIsBetter=true (paying later is better for cash position).
-// Original: >=45 good, >=30 fair, >=15 warn, <15 high
-const dpoSeverity = computed((): Severity =>
-  scoreSeverity(props.data?.dpo, { good: 45, warn: 30, higherIsBetter: true })
-)
+  const terms = [
+    { value: dso, text: (n: string) => `Customers take ${n} to pay, the longest of the three terms.` },
+    { value: dio, text: (n: string) => `Stock takes ${n} to sell, the longest of the three terms.` },
+    { value: dpo, text: (n: string) => `Suppliers are paid after ${n}, the longest of the three terms.` },
+  ].filter((t) => t.value != null)
+  const top = terms.length === 3 ? terms.reduce((a, b) => ((b.value ?? 0) > (a.value ?? 0) ? b : a)) : null
 
-// CCC: higherIsBetter=false (lower/negative cycle is better).
-// Original: <=0 excellent, <=30 good, <=60 fair, >60 high
-const cccSeverity = computed((): Severity =>
-  scoreSeverity(props.data?.cash_conversion_cycle, { good: 0, warn: 60, higherIsBetter: false })
-)
+  const verdict =
+    ccc == null
+      ? 'One of the three terms has no figure in this window, so the cycle is not computed.'
+      : ccc > 0
+        ? 'Cash is tied up for this long between paying suppliers and collecting from customers.'
+        : 'Customers pay before suppliers are due, so suppliers fund the cycle.'
+  return {
+    rows,
+    zero: ((0 - lo) / span) * 100,
+    headline: ccc == null ? NO_VALUE : fmtDays(ccc, 1),
+    verdict,
+    longest: top ? top.text(fmtDays(top.value, 1)) : '',
+  }
+})
 
-// Current ratio ink: below 1 is bad (red), 1-2 is neutral, >=2 is good (neutral)
-const ratioInk = (value: number | null | undefined): string =>
-  value !== null && value !== undefined && value < 1 ? 'text-ink-red-4' : 'text-ink-gray-9'
+const ratio = (value: number | null | undefined): string => formatCount(value, { decimals: 2 })
+
+const liquidityItems = computed<StatItem[]>(() => {
+  const d = props.data
+  const wc = num(d?.working_capital)
+  const cr = num(d?.current_ratio)
+  return [
+    { label: 'Net working capital', amount: d?.working_capital, tone: wc != null && wc < 0 ? 'neg' : undefined, sublabel: 'Current assets less current liabilities' },
+    { label: 'Current ratio', value: ratio(d?.current_ratio), tone: cr != null && cr < 1 ? 'neg' : undefined, sublabel: 'Below 1 means short-term debts exceed short-term assets' },
+    { label: 'Quick ratio', value: ratio(d?.quick_ratio), sublabel: 'Current ratio without inventory' },
+    { label: 'Current assets', amount: d?.total_current_assets },
+    { label: 'Current liabilities', amount: d?.total_current_liabilities },
+  ]
+})
+
+const assetRows = computed(() => [
+  { label: 'Cash and bank', value: props.data?.cash, total: false },
+  { label: 'Receivables', value: props.data?.receivables, total: false },
+  { label: 'Inventory', value: props.data?.inventory, total: false },
+  { label: 'Total current assets', value: props.data?.total_current_assets, total: true },
+])
 
 // API trend rows include display fields (period, current_assets, current_liabilities) beyond the
 // shared minimal contract; cast once at this computed boundary.
-const trendMonths = computed(() => (props.data?.trends as unknown as TrendRow[] | undefined)?.slice(-6) || [])
-
 const allMonths = computed(() => (props.data?.trends as unknown as TrendRow[] | undefined) ?? [])
 
 const wcChartConfig = computed(() => ({
   title: '',
-  data: allMonths.value.map((m) => ({ period: formatPeriod(m.period), 'Working Capital': Number(m.working_capital) })),
+  data: allMonths.value.map((m) => ({ period: formatPeriod(m.period), 'Working capital': Number(m.working_capital) })),
   xAxis: { key: 'period', type: 'category' as const },
   yAxis: { title: currency.value },
-  series: [{ name: 'Working Capital', type: 'bar' as const, color: themeColor('--app-pos') }],
+  // Working capital is an absolute amount: AC column, neutral. A negative month extends below zero.
+  series: [{ name: 'Working capital', type: 'bar' as const, scenario: 'AC' as const }],
 }))
 
+// A ratio is a relative measure: thin line, with the 1.0 mark (short-term debts equal short-term assets) as reference.
 const ratioChartConfig = computed(() => ({
   title: '',
-  data: allMonths.value.map((m) => ({ period: formatPeriod(m.period), 'Current Ratio': m.current_ratio == null ? undefined : Number(m.current_ratio) })),
+  data: allMonths.value.map((m) => ({ period: formatPeriod(m.period), 'Current ratio': m.current_ratio == null ? undefined : Number(m.current_ratio) })),
   xAxis: { key: 'period', type: 'category' as const },
-  yAxis: { title: 'x' },
-  series: [{ name: 'Current Ratio', type: 'line' as const, color: themeColor('--app-accent') }],
+  yAxis: { title: 'x', yMin: 0 },
+  series: [{ name: 'Current ratio', type: 'line' as const, color: themeColor('--app-accent') }],
+  reference: [{ value: 1, label: '1.0' }],
 }))
 
 /** Trough, peak and latest straight from the monthly rows. */
@@ -380,29 +229,15 @@ const ratioSummary = computed(() => {
   if (rows.length < 2) return ''
   const lo = rows.reduce((a, b) => (Number(b.current_ratio) < Number(a.current_ratio) ? b : a))
   const last = rows[rows.length - 1]
-  return `Lowest ${Number(lo.current_ratio).toFixed(2)}x (${formatPeriod(lo.period)}), latest ${Number(last.current_ratio).toFixed(2)}x (${formatPeriod(last.period)}).`
+  return `Lowest ${formatCount(Number(lo.current_ratio), { decimals: 2 })}x (${formatPeriod(lo.period)}), latest ${formatCount(Number(last.current_ratio), { decimals: 2 })}x (${formatPeriod(last.period)}).`
 })
 
-const formatPeriod = (period: string | undefined): string => {
-  if (!period) return ''
-  const [year, month] = period.split('-')
-  const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-  return `${monthNames[parseInt(month) - 1]} ${year.slice(2)}`
-}
-
-const formatCompactCurrency = (value: number | null | undefined): string =>
-  formatMoney(value, currency.value, { compact: true })
+const formatPeriod = (period: string | undefined): string => isoMonth(period ?? '')
 
 const formatCurrency = (value: number | null | undefined): string => formatMoney(value, currency.value)
 
-// Absent is not zero: null renders "-" rather than "0 days" / "0.00".
-const days = (value: number | null | undefined, decimals = 1): string =>
-  formatCount(value, { decimals })
 /** The window the cycle days are measured over, as a date range. */
 const windowLabel = computed(
   () => formatPeriodRange(props.data?.period) || 'the 90 days to the last posting',
 )
-const ratio = (value: number | null | undefined): string => formatCount(value, { decimals: 2 })
-const absOrNull = (value: number | null | undefined): number | null =>
-  value === null || value === undefined ? null : Math.abs(value)
 </script>

@@ -28,7 +28,8 @@ if TYPE_CHECKING:
     pass  # no pandas / numpy / sklearn in this rewrite
 
 import frappe
-from frappe.utils import add_months, getdate
+from frappe import _
+from frappe.utils import add_days, add_months, add_years, get_last_day, getdate
 
 from nakhoda.intelligence.ibis_source import (
     base_currency as _base_currency,
@@ -39,6 +40,18 @@ from nakhoda.intelligence.ibis_source import (
 
 def _now_iso() -> str:
     return datetime.now().isoformat()
+
+# Below this many active employees a single person moves a rate by several points,
+# so attrition and attendance are indicative only.
+MIN_RELIABLE_HEADCOUNT = 30
+# The headcount chart keeps the latest 25 points (two years of month ends plus the opening).
+MAX_TREND_POINTS = 25
+
+
+def _as_date(value) -> date | None:
+    """A date from whatever the driver returned: date, datetime, Timestamp, NaT or None."""
+    return None if value is None or value != value else getdate(value)
+
 
 
 def _period_start_date(period: str, company: str | None = None) -> date:
@@ -70,8 +83,8 @@ def _period_start_date(period: str, company: str | None = None) -> date:
         fy = _fiscal_year_for(company or default_company() or "")
         return datetime.strptime(fy["start_date"], "%Y-%m-%d").date()
     # TTM
-    end = today
-    return add_months(end.strftime("%Y-%m-%d"), -12) if isinstance(end, date) else add_months(str(end), -12)
+    # `add_months` returns a string for a string input; every caller treats this as a date.
+    return getdate(add_months(today, -12))
 
 
 def _period_end_date(period: str) -> date:
@@ -84,6 +97,14 @@ def _period_end_date(period: str) -> date:
 
     custom = parse_custom_range(period)
     return custom[1].date() if custom else date.today()
+
+
+# One attrition threshold set, used by the headcount verdict, the attrition
+# tile, the risk score and the recommendations (was 12/15/20 in four places).
+ATTRITION_HIGH_PCT = 15
+ATTRITION_CRITICAL_PCT = 20
+# A quarter, in days. Projections scale the period's own rate to this.
+QUARTER_DAYS = 91.25
 
 
 def _median(values: List[float]) -> float:
@@ -137,12 +158,15 @@ class HRIntelligence:
         return {
             "status": "success",
             "period": self.period,
+            "period_start": self.from_date.isoformat(),
+            "period_end": self.to_date.isoformat(),
             "generated_at": _now_iso(),
             "company": self.company,
             "base_currency": self.base_currency,
             "headcount_metrics": self._analyze_headcount(),
             "attrition_metrics": self._analyze_attrition(),
             "payroll_metrics": self._analyze_payroll(),
+            "payroll_metrics_prior": self._payroll_prior_year(),
             "attendance_metrics": self._analyze_attendance(),
             "leave_metrics": self._analyze_leave(),
             "workforce_composition": self._analyze_workforce_composition(),
@@ -187,22 +211,26 @@ class HRIntelligence:
 
         total_active = _scalar(emp_active.aggregate(n=emp_active.count()))
 
-        # Period hires (any status, with date_of_joining in the window).
+        # Period hires (every status but Inactive, with date_of_joining in the window).
+        # Inactive employees are on no headcount (`_headcount_bounds`), so counting them
+        # here as well broke opening + hires - exits = closing.
         # Use a bound intermediate so the count belongs to the filtered
         # relation; referencing the original `employee` after `.filter()`
         # triggers the documented "belong to another relation" IntegrityError.
         emp_hires = employee.filter(
-            employee["date_of_joining"].between(
+            (employee["status"] != "Inactive")
+            & employee["date_of_joining"].between(
                 str(self.from_date), str(self.to_date)
             )
         )
         new_hires = _scalar(emp_hires.aggregate(n=emp_hires.count()))
 
-        # Period exits (any status, with relieving_date in the window).
+        # Period exits (every status but Inactive, with relieving_date in the window).
         # Same gotcha as above: bind the filtered table to a local so the
         # count and sum belong to that relation.
         emp_exits = employee.filter(
-            employee["relieving_date"].between(
+            (employee["status"] != "Inactive")
+            & employee["relieving_date"].between(
                 str(self.from_date), str(self.to_date)
             )
         )
@@ -231,6 +259,20 @@ class HRIntelligence:
             voluntary_exits = int(exits_df.iloc[0].get("voluntary") or 0)
             involuntary_exits = int(exits_df.iloc[0].get("involuntary") or 0)
 
+        # The window of equal length just before the period, for the overview's
+        # "vs prior period" chips. Same filters as the period counts above.
+        prior_from, prior_to = self._prior_window()
+        prior_hires = employee.filter(
+            (employee["status"] != "Inactive")
+            & employee["date_of_joining"].between(str(prior_from), str(prior_to))
+        )
+        prior_exits = employee.filter(
+            (employee["status"] != "Inactive")
+            & employee["relieving_date"].between(str(prior_from), str(prior_to))
+        )
+        prior_new_hires = _scalar(prior_hires.aggregate(n=prior_hires.count()))
+        prior_total_exits = _scalar(prior_exits.aggregate(n=prior_exits.count()))
+
         # Department composition (active only).
         # Ibis gotcha: count must reference the filtered+grouped relation,
         # not the original `employee` table, or you get the
@@ -255,7 +297,7 @@ class HRIntelligence:
             emp_active_dept
             .group_by(emp_active_dept["_dept"].name("department"))
             .aggregate(count=emp_active_dept.count())
-            .order_by(ibis.desc("count"))
+            .order_by([ibis.desc("count"), "department"])
             .execute()
         )
         dept_breakdown = []
@@ -321,6 +363,8 @@ class HRIntelligence:
         self._corpora_cache = {
             "total_active": int(total_active),
             "new_hires": int(new_hires),
+            "prior_new_hires": int(prior_new_hires),
+            "prior_exits": int(prior_total_exits),
             "total_exits": total_exits,
             "voluntary_exits": voluntary_exits,
             "involuntary_exits": involuntary_exits,
@@ -351,14 +395,81 @@ class HRIntelligence:
 
         return on(getdate(self.from_date) - timedelta(days=1)), on(self.to_date)
 
+    def _prior_window(self) -> tuple[date, date]:
+        """The window of equal length immediately before the period."""
+        start, end = getdate(self.from_date), getdate(self.to_date)
+        prior_end = start - timedelta(days=1)
+        return prior_end - (end - start), prior_end
+
+    def _headcount_trend(self) -> List[Dict[str, Any]]:
+        """Headcount the day before the period, at every month end inside it and on its last day.
+
+        Same rule as `_headcount_bounds` (on the books = not Inactive, joined, not yet
+        relieved), counted from one query of joining and relieving dates.
+        """
+        return self._headcount_trends()[0]
+
+    def _headcount_trend_prior(self) -> List[Dict[str, Any]]:
+        """The same points one year earlier (PY): each date shifted back a year, a month end
+        staying a month end. `aligned_to` is the current-period point it pairs with."""
+        return self._headcount_trends()[1]
+
+    def _headcount_trends(self) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        cached = getattr(self, "_trends_cache", None)
+        if cached is not None:
+            return cached
+        e = t("Employee")
+        on_books = e.filter(e["status"] != "Inactive")
+        df = on_books.select(
+            on_books["date_of_joining"].name("joined"), on_books["relieving_date"].name("left")
+        ).execute()
+        spans = []
+        if df is not None and len(df):
+            for joined, left in zip(df["joined"], df["left"]):
+                joined = _as_date(joined)
+                if joined:
+                    spans.append((joined, _as_date(left)))
+
+        start, end = getdate(self.from_date) - timedelta(days=1), getdate(self.to_date)
+        days = [start]
+        month_end = get_last_day(start)
+        while month_end < end:
+            if month_end > start:
+                days.append(month_end)
+            month_end = get_last_day(add_days(month_end, 1))
+        days.append(end)
+        days = days[-MAX_TREND_POINTS:]
+
+        def label(d: date) -> str:
+            return d.strftime("%b %y") if d == get_last_day(d) else f"{d.day} {d.strftime('%b %y')}"
+
+        def on_books_at(d: date) -> int:
+            return sum(1 for joined, left in spans if joined <= d and (left is None or left > d))
+
+        def year_before(d: date) -> date:
+            p = getdate(add_years(d, -1))
+            return get_last_day(p) if d == get_last_day(d) else p
+
+        current = [{"date": str(d), "label": label(d), "headcount": on_books_at(d)} for d in days]
+        prior = [
+            {"date": str(year_before(d)), "aligned_to": str(d), "headcount": on_books_at(year_before(d))}
+            for d in days
+        ]
+        self._trends_cache = (current, prior)
+        return self._trends_cache
+
     def _analyze_headcount(self) -> Dict[str, Any]:
         c = self._compressed_corpora()
         total_active = c["total_active"]
         new_hires = c["new_hires"]
         exits = c["total_exits"]
-        net_change = new_hires - exits
+        # Net growth is closing minus opening headcount, the same two counts the
+        # headcount chart plots. `new_hires - exits` counted hires who have since
+        # left the books, so it disagreed with the chart ("+1 net" beside "unchanged").
+        opening, closing = self._headcount_bounds()
+        net_change = closing - opening
 
-        growth_rate = (net_change / total_active * 100) if total_active else 0
+        growth_rate = (net_change / opening * 100) if opening else 0
         # Note: `turnover_rate_pct` here uses the *active* headcount
         # denominator (snapshot of currently-employed). `attrition_metrics
         # .attrition_rate_pct` uses the *all* Employee denominator. Both
@@ -382,11 +493,21 @@ class HRIntelligence:
             "growth_rate_pct": round(growth_rate, 2),
             "turnover_rate_pct": round(turnover_rate, 2),
             "hire_rate_pct": round(hire_rate, 2),
-            "opening_headcount": self._headcount_bounds()[0],
+            "opening_headcount": opening,
+            "closing_headcount": closing,
+            "headcount_trend": self._headcount_trend(),
+            "headcount_trend_prior": self._headcount_trend_prior(),
+            "prior_new_hires": c["prior_new_hires"],
+            "prior_exits": c["prior_exits"],
+            "small_sample": total_active < MIN_RELIABLE_HEADCOUNT,
+            "headcount_basis": "Closing minus opening headcount, counted from joining and relieving dates",
+            # opening + hires - exits = closing, one population (Inactive employees excluded everywhere).
+            "headcount_flow_basis": f"{opening} at start + {new_hires} hires - {exits} exits = {closing} at end",
+            "headcount_flow_gap": closing - (opening + new_hires - exits),
             "largest_department": largest_dept.get("department") or "N/A",
             "smallest_department": smallest_dept.get("department") or "N/A",
             "department_count": len(dept),
-            "headcount_health": "healthy" if growth_rate >= 0 and turnover_rate < 15 else "needs_attention",
+            "headcount_health": "healthy" if growth_rate >= 0 and turnover_rate < ATTRITION_HIGH_PCT else "needs_attention",
         }
 
     def _analyze_attrition(self) -> Dict[str, Any]:
@@ -405,12 +526,18 @@ class HRIntelligence:
         involuntary_rate = (involuntary_exits / total_exits * 100) if total_exits else 0
 
         attrition_risk = "low"
-        if attrition_rate > 20:
+        if attrition_rate > ATTRITION_CRITICAL_PCT:
             attrition_risk = "high"
-        elif attrition_rate > 12:
+        elif attrition_rate > ATTRITION_HIGH_PCT:
             attrition_risk = "medium"
 
+        period_label = (
+            f"{self.from_date} to {self.to_date}" if self.period.startswith("custom:") else self.period
+        )
+
         return {
+            "period_label": period_label,
+            "label": _("Attrition rate ({0})").format(period_label),
             "attrition_rate_pct": round(attrition_rate, 2),
             "total_exits": total_exits,
             "voluntary_exits": voluntary_exits,
@@ -418,7 +545,7 @@ class HRIntelligence:
             "voluntary_rate_pct": round(voluntary_rate, 2),
             "involuntary_rate_pct": round(involuntary_rate, 2),
             "attrition_risk_level": attrition_risk,
-            "benchmark_comparison": "above_average" if attrition_rate > 15 else "below_average",
+            "benchmark_comparison": "above_average" if attrition_rate > ATTRITION_HIGH_PCT else "below_average",
         }
 
     def _analyze_payroll(self) -> Dict[str, Any]:
@@ -506,7 +633,7 @@ class HRIntelligence:
                 avg_cost=ss_period["gross_pay"].mean(),
                 employee_count=ss_period["employee"].nunique(),
             )
-            .order_by(ibis.desc("total_cost"))
+            .order_by([ibis.desc("total_cost"), "department"])
             .execute()
         )
         dept_payroll = []
@@ -536,6 +663,17 @@ class HRIntelligence:
             "department_breakdown": dept_payroll,
         }
         return self._payroll_cache
+
+    def _payroll_prior_year(self) -> Dict[str, Any]:
+        """Payroll of the same window one year earlier (PY), by the same rules as the period."""
+        prior = type(self)(period=self.period)
+        prior.from_date = getdate(add_years(self.from_date, -1))
+        prior.to_date = getdate(add_years(self.to_date, -1))
+        return {
+            **prior._analyze_payroll(),
+            "period_start": prior.from_date.isoformat(),
+            "period_end": prior.to_date.isoformat(),
+        }
 
     def _analyze_attendance(self) -> Dict[str, Any]:
         if hasattr(self, '_attendance_cache'):
@@ -653,6 +791,13 @@ class HRIntelligence:
 
         self._attendance_cache = {
             "attendance_rate_pct": round(attendance_rate, 2),
+            "attendance_rate_basis": (
+                f"{effective_present:g} of {total} attendance records counted as attended: "
+                f"{present} present + {work_from_home} work from home + {on_leave} on approved leave + "
+                f"{half_day} half days at 0.5"
+            ),
+            # Fully-present days only, over the same records: the figure behind "188 of 750".
+            "present_rate_pct": round(present / total * 100, 2) if total else 0,
             "late_arrivals": late_arrivals,
             "late_arrival_rate_pct": round(late_arrival_rate, 2),
             "total_attendance_records": total,
@@ -729,7 +874,6 @@ class HRIntelligence:
             "employment_type_distribution": c["employment_type_breakdown"],
             "gender_ratios": gender_ratios,
             "diversity_score": _shannon_normalised([g["count"] for g in gender]),
-            "composition_balance": "balanced" if len(c["department_breakdown"]) > 3 else "concentrated",
         }
 
     def _analyze_department_health(self) -> Dict[str, Any]:
@@ -858,7 +1002,7 @@ class HRIntelligence:
         elif attrition_rate < 10:
             score += 30
             retention_contribution = 30
-        elif attrition_rate < 15:
+        elif attrition_rate < ATTRITION_HIGH_PCT:
             score += 20
             retention_contribution = 20
         else:
@@ -931,10 +1075,10 @@ class HRIntelligence:
         # itself and showing up twice in `risk_factors` as both "High"
         # and "Critical" -- misleading). Same idea for attendance vs
         # engagement-style buckets elsewhere.
-        if current_attrition > 20:
+        if current_attrition > ATTRITION_CRITICAL_PCT:
             risk_factors.append("Critical attrition levels")
             risk_score += 55  # was 30+25 stacked; same single condition
-        elif current_attrition > 15:
+        elif current_attrition > ATTRITION_HIGH_PCT:
             risk_factors.append("High current attrition rate")
             risk_score += 30
         if attendance_rate < 90:
@@ -942,8 +1086,8 @@ class HRIntelligence:
             risk_score += 20
 
 
-        # Apply a heuristic drift to next-period projection: high risk
-        # inflates, low risk holds. Linear, no model needed.
+        # Forecast (FC): the period's actual rate (AC) nudged by a documented
+        # heuristic factor, not a fitted model. Linear, no model needed.
         predicted_attrition = current_attrition
         if risk_score > 50:
             predicted_attrition *= 1.2
@@ -961,7 +1105,11 @@ class HRIntelligence:
             "risk_level": risk_level,
             "risk_score": risk_score,
             "risk_factors": risk_factors,
+            "current_attrition_rate": round(current_attrition, 2),
             "predicted_attrition_rate": round(predicted_attrition, 2),
+            "predicted_attrition_basis": _("Forecast: the {0} attrition rate scaled by x{1} (risk score {2}); a heuristic, not a fitted model").format(
+                attr.get("period_label"), round(predicted_attrition / current_attrition, 1) if current_attrition else 1.0, risk_score
+            ),
             "recommended_actions": self._attrition_recommendations(risk_level),
         }
 
@@ -995,10 +1143,13 @@ class HRIntelligence:
         net_growth = hc.get("net_growth", 0)
         attrition_rate = attr.get("attrition_rate_pct", 0)
 
-        # Quarterly projection: ((attrition_rate / 4) / 100) * current_headcount
-        quarterly_attrition = (attrition_rate / 4) / 100 * current_headcount
-        projected_exits = int(quarterly_attrition)
-        projected_growth_hires = max(0, int(net_growth))
+        # Forecast (FC) of next quarter. The rate and the growth are those of the
+        # selected period, so both are scaled from the period length to a
+        # quarter; assuming a 12-month window made YTD and custom periods wrong.
+        days = max(1, (self.to_date - self.from_date).days + 1)
+        factor = QUARTER_DAYS / days
+        projected_exits = int(attrition_rate / 100 * factor * current_headcount)
+        projected_growth_hires = max(0, int(net_growth * factor))
         total_hiring_need = projected_exits + projected_growth_hires
 
         return {
@@ -1006,6 +1157,9 @@ class HRIntelligence:
             "growth_based_hiring": projected_growth_hires,
             "total_hiring_need": total_hiring_need,
             "hiring_urgency": "high" if total_hiring_need > current_headcount * 0.1 else "normal",
+            "period_days": days,
+            "exits_in_period": attr.get("total_exits", 0),
+            "projection_basis": _("Forecast: the {0} rate ({1} days) scaled to one quarter").format(attr.get("period_label"), days),
         }
 
     def _generate_hr_recommendations(self) -> List[Dict[str, Any]]:
@@ -1014,7 +1168,7 @@ class HRIntelligence:
         hc = self._analyze_headcount()
 
         recs: List[Dict[str, Any]] = []
-        if attr.get("attrition_rate_pct", 0) > 15:
+        if attr.get("attrition_rate_pct", 0) > ATTRITION_HIGH_PCT:
             recs.append({
                 "priority": "high",
                 "category": "Retention",

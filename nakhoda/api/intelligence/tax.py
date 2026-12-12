@@ -392,6 +392,7 @@ def get_tax_detail(metric: str, filters: str) -> dict:
         # `JKM Action` carries no company column: it is scoped through the
         # linked `JKM Weekly Report`, exactly as the engine's action queue is
         # (an action with no plan belongs to no company and is listed).
+        from nakhoda.intelligence.ibis_source import base_currency
         A = frappe.qb.DocType("JKM Action")
         R = frappe.qb.DocType("JKM Weekly Report")
         query = (
@@ -400,7 +401,7 @@ def get_tax_detail(metric: str, filters: str) -> dict:
             .on(R.name == A.plan)
             .select(
                 A.name, A.title, A.priority, A.status, A.owner_role,
-                A.due_date, A.impact_kes, A.area,
+                A.due_date, A.impact_kes.as_("exposure"), A.area,
             )
             .where((A.plan_type == "Tax") & (A.status.isin(["To Do", "In Progress", "Blocked"])))
             .where(R.company.isin(companies) | A.plan.isnull() | (A.plan == ""))
@@ -415,6 +416,7 @@ def get_tax_detail(metric: str, filters: str) -> dict:
         total = query.select(Count("*").as_("total")).run(as_dict=True)[0].get("total", 0)
 
         return {
+            "base_currency": base_currency(companies[0]) if companies else None,
             "columns": [
                 {"label": _("Action"), "fieldname": "name", "fieldtype": "Link",
                  "options": "JKM Action"},
@@ -422,7 +424,7 @@ def get_tax_detail(metric: str, filters: str) -> dict:
                 {"label": _("Risk"), "fieldname": "priority", "fieldtype": "Data"},
                 {"label": _("Owner"), "fieldname": "owner_role", "fieldtype": "Data"},
                 {"label": _("Due"), "fieldname": "due_date", "fieldtype": "Date"},
-                {"label": _("Tax / Cash at Risk"), "fieldname": "impact_kes",
+                {"label": _("Tax / Cash at Risk"), "fieldname": "exposure",
                  "fieldtype": "Currency"},
                 {"label": _("Status"), "fieldname": "status", "fieldtype": "Data"},
             ],

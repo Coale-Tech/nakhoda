@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from . import action, brief, detail, money
+from . import action, brief, detail, group_label, money
 
 # Same cut-points as RevenueSections.vue `dsoSeverity` (good <= 30, warn <= 60).
 DSO_TARGET, DSO_HIGH = 30, 60
@@ -18,11 +18,11 @@ def _pct(x: float, nd: int = 1) -> str:
 
 def _month(period: str) -> str:
     y, m = period.split("-")
-    return date(int(y), int(m), 1).strftime("%b %Y")
+    return date(int(y), int(m), 1).strftime("%Y-%m")
 
 
 def _day(iso: str) -> str:
-    return date.fromisoformat(iso).strftime("%d %b %Y")
+    return date.fromisoformat(iso).strftime("%Y-%m-%d")
 
 
 def _rev_payment(p: dict, cur):
@@ -167,8 +167,8 @@ def _rev_margins(p: dict, cur):
     if len(groups) >= 2 and total:
         hi, lo = max(groups, key=lambda g: g["margin_pct"]), min(groups, key=lambda g: g["margin_pct"])
         text += (
-            f" {hi['item_group']} is the margin outlier at {_pct(hi['margin_pct'])} on "
-            f"{_pct(hi['revenue'] / total * 100)} of revenue; the lowest margin is {lo['item_group']} at {_pct(lo['margin_pct'])}."
+            f" {group_label(hi['item_group'])} is the margin outlier at {_pct(hi['margin_pct'])} on "
+            f"{_pct(hi['revenue'] / total * 100)} of revenue; the lowest margin is {group_label(lo['item_group'])} at {_pct(lo['margin_pct'])}."
         )
         root = next((g for g in groups if g["item_group"] == ROOT_ITEM_GROUP), None)
         if root:
@@ -185,7 +185,7 @@ def _rev_margins(p: dict, cur):
             ))
         if lo["item_group"] != ROOT_ITEM_GROUP:
             actions.append(action(
-                f"Review pricing in {lo['item_group']}",
+                f"Review pricing in {group_label(lo['item_group'])}",
                 f"Margin is {_pct(lo['margin_pct'])} on {money(lo['revenue'], cur)} of revenue.",
                 impact=f"{money(lo['revenue'] / 100, cur)} per margin point",
             ))
@@ -202,7 +202,7 @@ def _rev_forecasts(p: dict, cur):
     days = summary.get("days", 30)
     text = f"The {days}-day point forecast of {money(total, cur)} is directional, not a plan number."
     if smape is not None:
-        text += f" sMAPE is {_pct(smape)} fitting the trend to its own {sf['metrics'].get('n_points', 'daily')} days of history."
+        text += f" Forecast error is {_pct(smape)} when the trend is fitted to its own {sf['metrics'].get('n_points', 'daily')} days of history."
     if stale:
         text += f" Training data ends {stale} days before the forecast starts."
     details, actions = [], []

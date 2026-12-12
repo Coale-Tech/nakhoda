@@ -3,6 +3,7 @@ import { Badge, Button, call, FormControl, LoadingIndicator, toast } from "frapp
 import { computed, onMounted, ref } from "vue";
 import SettingItem from "./SettingItem.vue";
 import { useAgents } from "../composables/useAgents.js";
+import { fmtInt, formatDateTime } from "../intelligence/utils/format";
 import { useSettings } from "../composables/useSettings.js";
 
 /**
@@ -41,16 +42,6 @@ const quotaPercent = computed(() => {
 	const total = Number(settings.doc.daily_ai_quota) || 100;
 	return Math.min(100, ((status.value.quota_used || 0) / total) * 100);
 });
-const quotaColor = computed(() => {
-	if (quotaPercent.value >= 90) return "bg-surface-red-5";
-	if (quotaPercent.value >= 70) return "bg-surface-amber-5";
-	return "bg-surface-blue-5";
-});
-
-function formatDate(value) {
-	const date = value ? new Date(value) : null;
-	return date && !Number.isNaN(date.getTime()) ? date.toLocaleString() : "Never";
-}
 
 async function applyModel() {
 	applying.value = true;
@@ -118,7 +109,7 @@ async function applyModel() {
 					<div>
 						<label class="mb-1.5 block text-sm font-medium text-ink-gray-6">Request Quota</label>
 						<div class="flex items-center gap-2">
-							<FormControl type="number" v-model="settings.doc.daily_ai_quota" :min="0" class="w-24" />
+							<FormControl type="number" v-model.number="settings.doc.daily_ai_quota" :min="0" class="w-24" />
 							<span class="text-sm text-ink-gray-5">questions per window (0 = no cap)</span>
 						</div>
 					</div>
@@ -129,21 +120,21 @@ async function applyModel() {
 				<h2 class="mb-3 text-base font-medium text-ink-gray-8">Usage</h2>
 				<div class="grid grid-cols-2 gap-3">
 					<div class="rounded-lg border border-outline-gray-1 bg-surface-gray-1 p-3.5">
-						<p class="text-xs font-medium uppercase tracking-wide text-ink-gray-6">Quota This Window</p>
+						<p class="text-xs font-medium text-ink-gray-6">Quota this window</p>
 						<p class="mt-1 text-lg font-semibold text-ink-gray-9">
-							{{ status.quota_used || 0 }}<span class="text-sm font-normal text-ink-gray-5">
+							{{ fmtInt(status.quota_used) }}<span class="text-sm font-normal text-ink-gray-5">
 								/ {{ status.unlimited ? "∞" : settings.doc.daily_ai_quota || 100 }}</span>
 						</p>
 						<div class="mt-2 h-1.5 w-full rounded-full bg-surface-gray-3">
 							<div
-								:class="[quotaColor, 'h-1.5 rounded-full transition-all motion-reduce:transition-none']"
+								class="h-1.5 rounded-full bg-surface-gray-7"
 								:style="`width: ${status.unlimited ? 0 : quotaPercent}%`"
 							></div>
 						</div>
 					</div>
 					<div class="rounded-lg border border-outline-gray-1 bg-surface-gray-1 p-3.5">
-						<p class="text-xs font-medium uppercase tracking-wide text-ink-gray-6">Last Answer</p>
-						<p class="mt-1 text-sm font-medium text-ink-gray-9">{{ formatDate(status.last_answer) }}</p>
+						<p class="text-xs font-medium text-ink-gray-6">Last answer</p>
+						<p class="mt-1 text-sm font-medium text-ink-gray-9">{{ formatDateTime(status.last_answer) }}</p>
 					</div>
 				</div>
 			</div>

@@ -1,6 +1,7 @@
 <script setup>
 import { Button, FormControl, LoadingIndicator, TabButtons } from "frappe-ui";
 import SettingItem from "./SettingItem.vue";
+import QueryEngineSettings from "./QueryEngineSettings.vue";
 import { useSettings } from "../composables/useSettings.js";
 import { useTheme } from "../intelligence/composables/useTheme";
 
@@ -49,7 +50,7 @@ const appearanceOptions = [
 			<SettingItem label="Appearance" description="Light or dark. System follows this device. Saved in this browser.">
 				<TabButtons
 					:model-value="preference"
-					:buttons="appearanceOptions"
+					:options="appearanceOptions"
 					@update:model-value="setPreference"
 				/>
 			</SettingItem>
@@ -58,14 +59,14 @@ const appearanceOptions = [
 				label="Max Rows Returned"
 				description="Hard cap applied to every result, after permissions."
 			>
-				<FormControl type="number" class="w-28" v-model="settings.doc.max_rows" />
+				<FormControl type="number" class="w-28" v-model.number="settings.doc.max_rows" />
 			</SettingItem>
 
 			<SettingItem
 				label="Result Cache TTL (Seconds)"
 				description="How long a pipeline's result stays cached before re-executing."
 			>
-				<FormControl type="number" class="w-28" v-model="settings.doc.cache_ttl" />
+				<FormControl type="number" class="w-28" v-model.number="settings.doc.cache_ttl" />
 			</SettingItem>
 
 			<div
@@ -84,6 +85,10 @@ const appearanceOptions = [
 					:loading="settings.saving.value"
 					@click="settings.save()"
 				/>
+			</div>
+
+			<div class="border-t border-outline-gray-2 pt-6">
+				<QueryEngineSettings />
 			</div>
 		</template>
 	</div>

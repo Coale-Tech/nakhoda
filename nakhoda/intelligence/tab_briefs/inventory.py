@@ -1,6 +1,6 @@
 """Tab briefs for the Inventory dashboard (Rule 7: server-built sentences)."""
 
-from . import action, brief, detail, money, plural, to_float as _f
+from . import action, brief, detail, group_label, money, plural, to_float as _f
 
 STALE_PO_DAYS = 90
 REORDER_WARN, PENDING_WARN = 5, 10  # same cut-points as the Overview badges in the Vue
@@ -18,11 +18,13 @@ def _turnover(p: dict):
         return None
     slow = min(groups, key=lambda g: g["turnover_ratio"])
     text = (
-        f"{slow['item_group']} turns at {_num(slow['turnover_ratio'])}× against {_num(overall)}× overall, "
+        f"{group_label(slow['item_group'])} turns at {_num(slow['turnover_ratio'])}× against {_num(overall)}× overall, "
         f"holding {money(slow.get('current_stock_value'), p.get('base_currency'))} of stock"
     )
     if slow.get("dsi") is not None:
-        text += f" for {plural(int(slow['dsi']), 'day')} of sales"
+        text += f" for {plural(int(slow['dsi']), 'day')} of that group's sales"
+        if t.get("days_sales_inventory") is not None:
+            text += f" (all stock: {plural(int(t['days_sales_inventory']), 'day')})"
     sev = "medium" if slow["turnover_ratio"] < overall else "low"
     cur = p.get("base_currency")
     details = []
@@ -30,12 +32,12 @@ def _turnover(p: dict):
         details.append(detail(
             "Stock against sales",
             f"Inventory is {money(t['current_inventory_value'], cur)} against {money(t['cogs_12m'], cur)} of 12-month cost of goods sold"
-            + (f", {t['days_sales_inventory']:g} days of sales." if t.get("days_sales_inventory") is not None else "."),
+            + (f", {t['days_sales_inventory']:g} days of sales across all stock ({t.get('window_label') or '12 months'})." if t.get("days_sales_inventory") is not None else "."),
         ))
     actions = []
     if slow["turnover_ratio"] < overall:
         actions.append(action(
-            f"Review stock levels in {slow['item_group']}",
+            f"Review stock levels in {group_label(slow['item_group'])}",
             f"It turns at {_num(slow['turnover_ratio'])}× against {_num(overall)}× overall.",
             impact=money(slow.get("current_stock_value"), cur),
         ))

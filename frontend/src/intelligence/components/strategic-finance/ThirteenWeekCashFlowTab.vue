@@ -16,19 +16,12 @@
     <template v-else>
       <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
-          <SectionHeader variant="caption" title="13-Week Rolling Cash Flow Forecast" :level="3"
+          <SectionHeader variant="caption" title="13-week rolling cash flow forecast" :level="2"
             hint="Current week plus the next 12 weeks: projected inflows and outflows by week" />
         </div>
         <div class="flex items-center gap-4">
-          <Badge
-            v-if="data?.payroll_detection?.detected"
-            theme="gray"
-            variant="subtle"
-            :label="payrollLabel"
-            size="sm"
-          />
           <FormControl
-            label="Min Cash Threshold"
+            label="Minimum cash threshold"
             type="number"
             :model-value="threshold"
             placeholder="0"
@@ -37,47 +30,10 @@
         </div>
       </div>
 
-      <div class="grid grid-cols-2 md:grid-cols-3 wide:grid-cols-6 gap-4">
-        <KpiCard label="Opening Balance" :amount="data?.opening_balance" :currency="currency" />
-        <KpiCard label="Total Inflows" :amount="data?.summary?.total_inflows" :currency="currency" />
-        <KpiCard label="Total Outflows" :amount="data?.summary?.total_outflows" :currency="currency" />
-        <KpiCard label="Ending Cash" :amount="data?.summary?.ending_cash" :currency="currency" />
-        <KpiCard
-          label="Min Balance"
-          :amount="data?.summary?.minimum_balance"
-          :currency="currency"
-          :sublabel="data?.summary?.minimum_balance_week != null ? 'Week ' + data.summary.minimum_balance_week : undefined"
-          :severity="isMinBalanceCritical ? 'critical' : 'none'"
-        />
-        <KpiCard
-          label="Weeks Below Threshold"
-          :value="weeksBelowThreshold"
-          :severity="hasThresholdWarning ? 'critical' : 'none'"
-        />
-      </div>
-
-      <div class="flex flex-wrap items-center gap-4 px-4 py-2 bg-surface-gray-1 rounded-lg">
-        <span class="text-sm font-medium text-ink-gray-7">Legend:</span>
-        <div class="flex items-center gap-2">
-          <div class="w-4 h-4 bg-surface-blue-3 rounded" aria-hidden="true"></div>
-          <span class="text-sm text-ink-gray-7">Actual (Historical)</span>
-        </div>
-        <div class="flex items-center gap-2">
-          <div class="w-4 h-4 bg-surface-white border border-outline-gray-2 rounded" aria-hidden="true"></div>
-          <span class="text-sm text-ink-gray-7">Forecast</span>
-        </div>
-        <div class="flex items-center gap-2">
-          <div class="w-4 h-4 bg-surface-amber-3 rounded" aria-hidden="true"></div>
-          <span class="text-sm text-ink-gray-7">Current Week</span>
-        </div>
-        <div class="flex items-center gap-2">
-          <div class="w-4 h-4 bg-surface-red-5 rounded" aria-hidden="true"></div>
-          <span class="text-sm text-ink-gray-7">Below Threshold</span>
-        </div>
-      </div>
+      <StatStrip :items="stripItems" :currency="currency" />
 
       <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-        <SectionHeader variant="caption" title="Cash Flow Visualization" :level="4" />
+        <SectionHeader variant="caption" title="Weekly flows and closing balance" :hint="`${currency}; AC actual weeks, FC projected weeks`" :level="2" />
         <div v-if="chartData" class="mt-4">
           <ThirteenWeekChart :data="chartData" :threshold="threshold" />
         </div>
@@ -97,275 +53,261 @@
 
       <div class="bg-surface-white rounded-lg border border-outline-gray-1 overflow-hidden">
         <div class="p-4 border-b border-outline-gray-1">
-          <SectionHeader variant="caption" title="Weekly Cash Flow Detail" :level="4" />
+          <SectionHeader variant="caption" title="Weekly cash flow detail" :hint="`${currency}, compact; outflows are negative`" :level="2" />
+          <div class="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-ink-gray-7">
+            <span class="font-medium">Column shading</span>
+            <span class="flex items-center gap-2"><span class="h-4 w-4 rounded border border-outline-gray-2 bg-surface-gray-1" aria-hidden="true"></span>Actual</span>
+            <span class="flex items-center gap-2"><span class="h-4 w-4 rounded border border-outline-gray-2 bg-surface-gray-2" aria-hidden="true"></span>Current week</span>
+            <span class="flex items-center gap-2"><span class="h-4 w-4 rounded border border-outline-gray-2 bg-surface-white" aria-hidden="true"></span>Forecast</span>
+            <span class="flex items-center gap-2 text-ink-red-4"><span class="h-4 w-4 rounded-sm bg-surface-red-5" aria-hidden="true"></span>Closing balance below threshold</span>
+          </div>
         </div>
-        <div class="overflow-x-auto">
-          <table class="min-w-full divide-y divide-outline-gray-1">
-            <thead class="bg-surface-gray-1">
-              <tr>
-                <th
-                  scope="col"
-                  class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase tracking-wider sticky left-0 bg-surface-gray-1 z-10 min-w-[140px]"
-                >
-                  Category
-                </th>
-                <th
-                  v-for="week in displayWeeks"
-                  :key="'h-' + week.week_number"
-                  scope="col"
-                  :class="[
-                    'px-3 py-3 text-center text-xs font-medium uppercase tracking-wider min-w-[100px]',
-                    getWeekHeaderClass(week),
-                  ]"
-                >
-                  <div>{{ week.week_label }}</div>
-                  <div class="font-normal text-ink-gray-6 normal-case">{{ formatDateShort(week.week_start) }}</div>
-                </th>
-              </tr>
-            </thead>
-            <tbody class="bg-surface-white divide-y divide-outline-gray-1">
-              <tr class="bg-surface-gray-1">
-                <th scope="row" class="px-4 py-2 text-sm font-medium text-ink-gray-9 sticky left-0 bg-surface-gray-1 text-left">
-                  Opening Balance
-                </th>
-                <td
-                  v-for="week in displayWeeks"
-                  :key="'ob-' + week.week_number"
-                  :class="['px-3 py-2 text-sm text-right font-medium text-ink-gray-9', getWeekCellClass(week)]"
-                >
-                  {{ formatCompact(week.opening_balance) }}
-                </td>
-              </tr>
-
-              <tr
-                class="cursor-pointer hover:bg-surface-gray-1"
-                tabindex="0"
-                :aria-expanded="expandedSections.inflows"
-                @click="toggleSection('inflows')"
-                @keydown.enter.prevent="toggleSection('inflows')"
-                @keydown.space.prevent="toggleSection('inflows')"
+        <ScrollX label="Weekly cash flow detail">
+          <List
+            :columns="weekColumns"
+            class="list-row-px-3 w-full"
+            :style="{ minWidth: `${12 + displayWeeks.length * 7}rem` }"
+            aria-label="Weekly cash flow detail"
+          >
+            <ListHeader class="!h-auto min-h-12 bg-surface-gray-1">
+              <ListHeaderCell class="sticky left-0 z-10 self-stretch bg-surface-gray-1">Category</ListHeaderCell>
+              <ListHeaderCell
+                v-for="week in displayWeeks"
+                :key="'h-' + week.week_number"
+                :class="['flex-col justify-center self-stretch text-center', getWeekHeaderClass(week)]"
               >
-                <td class="px-4 py-2 text-sm font-semibold text-ink-gray-8 sticky left-0 bg-surface-white">
-                  <div class="flex items-center gap-2">
-                    <ChevronDown
-                      :class="[
-                        'h-4 w-4 text-ink-gray-5 transition-transform motion-reduce:transition-none',
-                        expandedSections.inflows ? '' : '-rotate-90',
-                      ]"
-                    />
-                    <ArrowUpCircle class="h-4 w-4 text-ink-gray-5" />
-                    Total Inflows
-                  </div>
-                </td>
-                <td
-                  v-for="week in displayWeeks"
-                  :key="'ti-' + week.week_number"
-                  :class="['px-3 py-2 text-sm text-right font-semibold text-ink-gray-8', getWeekCellClass(week)]"
-                >
-                  {{ formatCompact(week.inflows?.total || 0) }}
-                </td>
-              </tr>
-              <template v-if="expandedSections.inflows">
-                <tr class="bg-surface-gray-1">
-                  <th scope="row" class="px-4 py-1.5 text-xs text-ink-gray-6 sticky left-0 bg-surface-gray-1 pl-10 font-normal text-left">
-                    AR Collections
-                  </th>
-                  <td
-                    v-for="week in displayWeeks"
-                    :key="'ar-' + week.week_number"
-                    class="px-3 py-1.5 text-xs text-right text-ink-gray-7"
-                  >
-                    {{ formatCompact(week.inflows?.ar_collections || 0) }}
-                  </td>
-                </tr>
-                <tr class="bg-surface-gray-1">
-                  <th scope="row" class="px-4 py-1.5 text-xs text-ink-gray-6 sticky left-0 bg-surface-gray-1 pl-10 font-normal text-left">
-                    Other Receipts
-                  </th>
-                  <td
-                    v-for="week in displayWeeks"
-                    :key="'or-' + week.week_number"
-                    class="px-3 py-1.5 text-xs text-right text-ink-gray-7"
-                  >
-                    {{ formatCompact(week.inflows?.other_receipts || 0) }}
-                  </td>
-                </tr>
-              </template>
+                <div>{{ week.week_label }}</div>
+                <div class="font-normal text-ink-gray-7">{{ formatDateShort(week.week_start) }}</div>
+              </ListHeaderCell>
+            </ListHeader>
 
-              <tr
-                class="cursor-pointer hover:bg-surface-gray-1"
-                tabindex="0"
-                :aria-expanded="expandedSections.outflows"
-                @click="toggleSection('outflows')"
-                @keydown.enter.prevent="toggleSection('outflows')"
-                @keydown.space.prevent="toggleSection('outflows')"
+            <ListRow class="min-h-10 bg-surface-gray-1">
+              <ListCell class="sticky left-0 self-stretch bg-surface-gray-1 py-2 text-sm font-medium text-ink-gray-9">
+                Opening balance
+              </ListCell>
+              <ListCell
+                v-for="week in displayWeeks"
+                :key="'ob-' + week.week_number"
+                :class="['justify-end self-stretch py-2 text-sm font-medium tabular-nums text-ink-gray-9', getWeekCellClass(week)]"
               >
-                <td class="px-4 py-2 text-sm font-semibold text-ink-gray-8 sticky left-0 bg-surface-white">
-                  <div class="flex items-center gap-2">
-                    <ChevronDown
-                      :class="[
-                        'h-4 w-4 text-ink-gray-5 transition-transform motion-reduce:transition-none',
-                        expandedSections.outflows ? '' : '-rotate-90',
-                      ]"
-                    />
-                    <ArrowDownCircle class="h-4 w-4 text-ink-gray-5" />
-                    Total Outflows
-                  </div>
-                </td>
-                <td
-                  v-for="week in displayWeeks"
-                  :key="'to-' + week.week_number"
-                  :class="['px-3 py-2 text-sm text-right font-semibold text-ink-gray-8', getWeekCellClass(week)]"
-                >
-                  ({{ formatCompact(week.outflows?.total || 0) }})
-                </td>
-              </tr>
-              <template v-if="expandedSections.outflows">
-                <tr class="bg-surface-gray-1">
-                  <th scope="row" class="px-4 py-1.5 text-xs text-ink-gray-6 sticky left-0 bg-surface-gray-1 pl-10 font-normal text-left">
-                    AP Payments
-                  </th>
-                  <td
-                    v-for="week in displayWeeks"
-                    :key="'ap-' + week.week_number"
-                    class="px-3 py-1.5 text-xs text-right text-ink-gray-7"
-                  >
-                    {{ formatCompact(week.outflows?.ap_payments || 0) }}
-                  </td>
-                </tr>
-                <tr class="bg-surface-gray-1">
-                  <th scope="row" class="px-4 py-1.5 text-xs text-ink-gray-6 sticky left-0 bg-surface-gray-1 pl-10 font-normal text-left">
-                    <div class="flex items-center gap-1">
-                      <Users class="h-3 w-3 text-ink-gray-5" />
-                      Payroll
-                    </div>
-                  </th>
-                  <td
-                    v-for="week in displayWeeks"
-                    :key="'pr-' + week.week_number"
-                    class="px-3 py-1.5 text-xs text-right text-ink-gray-7"
-                  >
-                    {{ formatCompact(week.outflows?.payroll || 0) }}
-                  </td>
-                </tr>
-                <tr class="bg-surface-gray-1">
-                  <th scope="row" class="px-4 py-1.5 text-xs text-ink-gray-6 sticky left-0 bg-surface-gray-1 pl-10 font-normal text-left">
-                    Operating Expenses
-                  </th>
-                  <td
-                    v-for="week in displayWeeks"
-                    :key="'oe-' + week.week_number"
-                    class="px-3 py-1.5 text-xs text-right text-ink-gray-7"
-                  >
-                    {{ formatCompact(week.outflows?.operating_expenses || 0) }}
-                  </td>
-                </tr>
-                <tr class="bg-surface-gray-1">
-                  <th scope="row" class="px-4 py-1.5 text-xs text-ink-gray-6 sticky left-0 bg-surface-gray-1 pl-10 font-normal text-left">
-                    Taxes
-                  </th>
-                  <td
-                    v-for="week in displayWeeks"
-                    :key="'tx-' + week.week_number"
-                    class="px-3 py-1.5 text-xs text-right text-ink-gray-7"
-                  >
-                    {{ formatCompact(week.outflows?.taxes || 0) }}
-                  </td>
-                </tr>
-              </template>
+                {{ fmtCompact(week.opening_balance) }}
+              </ListCell>
+            </ListRow>
 
-              <tr class="border-t-2 border-outline-gray-2">
-                <th scope="row" class="px-4 py-2 text-sm font-semibold text-ink-gray-9 sticky left-0 bg-surface-white text-left">
-                  Net Cash Flow
-                </th>
-                <td
-                  v-for="week in displayWeeks"
-                  :key="'nf-' + week.week_number"
-                  :class="[
-                    'px-3 py-2 text-sm text-right font-semibold',
-                    deltaInk(week.net_flow),
-                    getWeekCellClass(week),
-                  ]"
-                >
-                  {{ week.net_flow >= 0 ? '+' : '' }}{{ formatCompact(week.net_flow) }}
-                </td>
-              </tr>
-
-              <tr class="bg-surface-gray-2">
-                <th scope="row" class="px-4 py-3 text-sm font-bold text-ink-gray-9 sticky left-0 bg-surface-gray-2 text-left">
-                  Closing Balance
-                </th>
-                <td
-                  v-for="week in displayWeeks"
-                  :key="'cb-' + week.week_number"
-                  :class="[
-                    'px-3 py-3 text-sm text-right font-bold',
-                    week.below_threshold ? 'text-ink-red-4' : 'text-ink-gray-9',
-                    getWeekCellClass(week, true),
-                  ]"
-                >
-                  {{ formatCompact(week.closing_balance) }}
-                  <Badge
-                    v-if="week.below_threshold"
-                    label="Low"
-                    theme="red"
-                    variant="subtle"
-                    size="sm"
-                    class="block mt-1"
+            <ListRow
+              class="min-h-10"
+              :aria-expanded="expandedSections.inflows"
+              @click="toggleSection('inflows')"
+            >
+              <ListCell class="sticky left-0 self-stretch bg-surface-white py-2 text-sm font-semibold text-ink-gray-8">
+                <div class="flex items-center gap-2">
+                  <ChevronDown
+                    :class="[
+                      'h-4 w-4 text-ink-gray-5 transition-transform motion-reduce:transition-none',
+                      expandedSections.inflows ? '' : '-rotate-90',
+                    ]"
                   />
-                </td>
-              </tr>
-
-              <!-- Variance Row (for actual weeks) -->
-              <tr v-if="hasVariance" class="bg-surface-gray-1">
-                <th scope="row" class="px-4 py-2 text-sm font-medium text-ink-gray-8 sticky left-0 bg-surface-gray-1 text-left">
-                  Variance (Actual - Forecast)
-                </th>
-                <td
+                  <!-- icon dropped -->
+                  Total inflows
+                </div>
+              </ListCell>
+              <ListCell
+                v-for="week in displayWeeks"
+                :key="'ti-' + week.week_number"
+                :class="['justify-end self-stretch py-2 text-sm font-semibold tabular-nums text-ink-gray-8', getWeekCellClass(week)]"
+              >
+                {{ fmtCompact(week.inflows?.total || 0) }}
+              </ListCell>
+            </ListRow>
+            <template v-if="expandedSections.inflows">
+              <ListRow class="min-h-8 bg-surface-gray-1">
+                <ListCell class="sticky left-0 self-stretch bg-surface-gray-1 py-1.5 pl-6 text-sm text-ink-gray-7">
+                  Receivable collections
+                </ListCell>
+                <ListCell
                   v-for="week in displayWeeks"
-                  :key="'var-' + week.week_number"
-                  class="px-3 py-2 text-sm text-right"
+                  :key="'ar-' + week.week_number"
+                  class="justify-end py-1.5 text-sm tabular-nums text-ink-gray-7"
                 >
-                  <template v-if="week.variance">
-                    <span :class="deltaInk(week.variance.net)">
-                      {{ week.variance.net >= 0 ? '+' : '' }}{{ formatCompact(week.variance.net) }}
-                    </span>
-                  </template>
-                  <span v-else class="text-ink-gray-6">-</span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+                  {{ fmtCompact(week.inflows?.ar_collections || 0) }}
+                </ListCell>
+              </ListRow>
+              <ListRow class="min-h-8 bg-surface-gray-1">
+                <ListCell class="sticky left-0 self-stretch bg-surface-gray-1 py-1.5 pl-6 text-sm text-ink-gray-7">
+                  Other receipts
+                </ListCell>
+                <ListCell
+                  v-for="week in displayWeeks"
+                  :key="'or-' + week.week_number"
+                  class="justify-end py-1.5 text-sm tabular-nums text-ink-gray-7"
+                >
+                  {{ fmtCompact(week.inflows?.other_receipts || 0) }}
+                </ListCell>
+              </ListRow>
+            </template>
+
+            <ListRow
+              class="min-h-10"
+              :aria-expanded="expandedSections.outflows"
+              @click="toggleSection('outflows')"
+            >
+              <ListCell class="sticky left-0 self-stretch bg-surface-white py-2 text-sm font-semibold text-ink-gray-8">
+                <div class="flex items-center gap-2">
+                  <ChevronDown
+                    :class="[
+                      'h-4 w-4 text-ink-gray-5 transition-transform motion-reduce:transition-none',
+                      expandedSections.outflows ? '' : '-rotate-90',
+                    ]"
+                  />
+                  <!-- icon dropped -->
+                  Total outflows
+                </div>
+              </ListCell>
+              <ListCell
+                v-for="week in displayWeeks"
+                :key="'to-' + week.week_number"
+                :class="['justify-end self-stretch py-2 text-sm font-semibold tabular-nums text-ink-gray-8', getWeekCellClass(week)]"
+              >
+                {{ fmtCompact(-(week.outflows?.total || 0) || 0) }}
+              </ListCell>
+            </ListRow>
+            <template v-if="expandedSections.outflows">
+              <ListRow class="min-h-8 bg-surface-gray-1">
+                <ListCell class="sticky left-0 self-stretch bg-surface-gray-1 py-1.5 pl-6 text-sm text-ink-gray-7">
+                  Payable payments
+                </ListCell>
+                <ListCell
+                  v-for="week in displayWeeks"
+                  :key="'ap-' + week.week_number"
+                  class="justify-end py-1.5 text-sm tabular-nums text-ink-gray-7"
+                >
+                  {{ fmtCompact(-(week.outflows?.ap_payments || 0) || 0) }}
+                </ListCell>
+              </ListRow>
+              <ListRow class="min-h-8 bg-surface-gray-1">
+                <ListCell class="sticky left-0 self-stretch bg-surface-gray-1 py-1.5 pl-6 text-sm text-ink-gray-7">
+                  Payroll
+                </ListCell>
+                <ListCell
+                  v-for="week in displayWeeks"
+                  :key="'pr-' + week.week_number"
+                  class="justify-end py-1.5 text-sm tabular-nums text-ink-gray-7"
+                >
+                  {{ fmtCompact(-(week.outflows?.payroll || 0) || 0) }}
+                </ListCell>
+              </ListRow>
+              <ListRow class="min-h-8 bg-surface-gray-1">
+                <ListCell class="sticky left-0 self-stretch bg-surface-gray-1 py-1.5 pl-6 text-sm text-ink-gray-7">
+                  Operating expenses
+                </ListCell>
+                <ListCell
+                  v-for="week in displayWeeks"
+                  :key="'oe-' + week.week_number"
+                  class="justify-end py-1.5 text-sm tabular-nums text-ink-gray-7"
+                >
+                  {{ fmtCompact(-(week.outflows?.operating_expenses || 0) || 0) }}
+                </ListCell>
+              </ListRow>
+              <ListRow class="min-h-8 bg-surface-gray-1">
+                <ListCell class="sticky left-0 self-stretch bg-surface-gray-1 py-1.5 pl-6 text-sm text-ink-gray-7">
+                  Taxes
+                </ListCell>
+                <ListCell
+                  v-for="week in displayWeeks"
+                  :key="'tx-' + week.week_number"
+                  class="justify-end py-1.5 text-sm tabular-nums text-ink-gray-7"
+                >
+                  {{ fmtCompact(-(week.outflows?.taxes || 0) || 0) }}
+                </ListCell>
+              </ListRow>
+            </template>
+
+            <ListRow class="min-h-10 border-t-2 border-outline-gray-2">
+              <ListCell class="sticky left-0 self-stretch bg-surface-white py-2 text-sm font-semibold text-ink-gray-9">
+                Net cash flow
+              </ListCell>
+              <ListCell
+                v-for="week in displayWeeks"
+                :key="'nf-' + week.week_number"
+                class="justify-end self-stretch py-2 text-sm font-semibold tabular-nums text-ink-gray-9"
+                :class="getWeekCellClass(week)"
+              >
+                {{ fmtCompact(week.net_flow) }}
+              </ListCell>
+            </ListRow>
+
+            <ListRow class="min-h-12 bg-surface-gray-2">
+              <ListCell class="sticky left-0 self-stretch bg-surface-gray-2 py-3 text-sm font-bold text-ink-gray-9">
+                Closing balance
+              </ListCell>
+              <ListCell
+                v-for="week in displayWeeks"
+                :key="'cb-' + week.week_number"
+                :class="[
+                  'flex-col items-end justify-center self-stretch py-3 text-sm font-bold tabular-nums',
+                  week.below_threshold ? 'text-ink-red-4' : 'text-ink-gray-9',
+                  getWeekCellClass(week, true),
+                ]"
+              >
+                {{ fmtCompact(week.closing_balance) }}
+                <StatusDot v-if="week.below_threshold" severity="high" label="Low" class="mt-1" />
+              </ListCell>
+            </ListRow>
+
+            <!-- Variance Row (for actual weeks) -->
+            <ListRow v-if="hasVariance" class="min-h-10 bg-surface-gray-1">
+              <ListCell class="sticky left-0 self-stretch bg-surface-gray-1 py-2 text-sm font-medium text-ink-gray-8">
+                ΔFC (actual less forecast)
+              </ListCell>
+              <ListCell
+                v-for="week in displayWeeks"
+                :key="'var-' + week.week_number"
+                class="justify-end py-2 text-sm tabular-nums"
+              >
+                <template v-if="week.variance">
+                  <span :class="deltaInk(week.variance.net)">
+                    {{ week.variance.net >= 0 ? '+' : '' }}{{ fmtCompact(week.variance.net) }}
+                  </span>
+                </template>
+                <span v-else class="text-ink-gray-7">-</span>
+              </ListCell>
+            </ListRow>
+          </List>
+        </ScrollX>
       </div>
 
       <div
         v-if="data?.payroll_detection?.detected"
         class="bg-surface-gray-1 rounded-lg p-4 border border-outline-gray-1"
       >
-        <h4 class="text-sm font-semibold text-ink-gray-9 flex items-center gap-2 mb-2">
-          <Users class="h-4 w-4 text-ink-gray-5" />
-          Auto-Detected Payroll Schedule
-        </h4>
+        <h3 class="flex items-center gap-2 mb-2 text-sm font-semibold text-ink-gray-9">
+          <!-- icon dropped -->
+          Auto-detected payroll schedule
+        </h3>
         <div class="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
           <div>
-            <span class="text-ink-gray-6">Frequency:</span>
+            <span class="text-ink-gray-7">Frequency:</span>
             <span class="ml-2 font-medium text-ink-gray-9 capitalize">{{ data.payroll_detection.frequency }}</span>
           </div>
           <div>
-            <span class="text-ink-gray-6">Typical Amount:</span>
+            <span class="text-ink-gray-7">Typical amount:</span>
             <span class="ml-2 font-medium text-ink-gray-9">{{ formatCurrency(data.payroll_detection.typical_amount) }}</span>
           </div>
           <div>
-            <span class="text-ink-gray-6">Next Payroll:</span>
+            <span class="text-ink-gray-7">Next payroll:</span>
             <span class="ml-2 font-medium text-ink-gray-9">{{ formatDate(data.payroll_detection.next_date) }}</span>
           </div>
           <div>
-            <span class="text-ink-gray-6">Confidence:</span>
+            <span class="text-ink-gray-7">Confidence:</span>
             <span class="ml-2 font-medium text-ink-gray-9">{{ Math.round((data.payroll_detection.confidence || 0) * 100) }}%</span>
           </div>
         </div>
       </div>
+
+      <TabSource
+        :sources="['Bank and cash accounts (ERPNext General Ledger)', 'Sales Invoice', 'Purchase Invoice', 'Payment Entry', 'Salary Slip']"
+        footnote="AC: weeks already closed. FC: projection from open receivables and payables, detected payroll and average operating expenses."
+      />
     </template>
   </div>
 </template>
@@ -373,21 +315,19 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
 import { useCurrency } from '../../composables/useCurrency'
-import { Badge, FormControl } from 'frappe-ui'
-import {
-  CalendarDays,
-  ArrowUpCircle,
-  ArrowDownCircle,
-  ChevronDown,
-  Users,
-} from 'lucide-vue-next'
+import { FormControl } from 'frappe-ui'
+import { List, ListCell, ListHeader, ListHeaderCell, ListRow } from 'frappe-ui/list'
+import { CalendarDays, ChevronDown } from 'lucide-vue-next'
 import { deltaInk } from '../../utils/status'
-import { formatCompact, formatDate, formatDateShort, formatMoney } from '../../utils/format'
+import { fmtCompact, formatDate, formatDateShort, formatMoney } from '../../utils/format'
 import ThirteenWeekChart from './ThirteenWeekChart.vue'
 import CashFlowScenarioPanel from './CashFlowScenarioPanel.vue'
 import CashFlowVariancePanel from './CashFlowVariancePanel.vue'
-import KpiCard from '../KpiCard.vue'
+import ScrollX from '../financial/ScrollX.vue'
+import StatStrip, { type StatItem } from '../StatStrip.vue'
+import StatusDot from '../StatusDot.vue'
 import SectionHeader from '../SectionHeader.vue'
+import TabSource from '../financial/TabSource.vue'
 import { ThirteenWeekData, ThirteenWeekRow } from './types'
 
 /** Chart week with inflows/outflows required; ThirteenWeekRow has them optional (shell skips sub-fields). */
@@ -454,16 +394,31 @@ const displayWeeks = computed(() => {
 
 const hasVariance = computed(() => props.data?.weeks?.some((w) => w.variance))
 const weeksBelowThreshold = computed(() => displayWeeks.value.filter((w) => w.below_threshold).length)
+
+// Category label column, then one equal track per displayed week.
+const weekColumns = computed(() => ['11rem', ...displayWeeks.value.map(() => 'minmax(6.5rem,1fr)')])
 const hasThresholdWarning = computed(() => weeksBelowThreshold.value > 0)
 const isMinBalanceCritical = computed(() => {
   const minBalance = props.data?.summary?.minimum_balance || 0
   return minBalance < threshold.value
 })
 
-const payrollLabel = computed(() => {
-  const pattern = props.data?.payroll_detection
-  if (!pattern?.detected) return ''
-  return `${pattern.frequency} payroll: ${formatCurrency(pattern.typical_amount)}`
+const stripItems = computed<StatItem[]>(() => {
+  const s = props.data?.summary
+  const minWeek = s?.minimum_balance_week
+  return [
+    { label: 'Opening balance', amount: props.data?.opening_balance, sublabel: props.data?.current_cash_basis },
+    { label: 'Total inflows', amount: s?.total_inflows },
+    { label: 'Total outflows', amount: s?.total_outflows },
+    { label: 'Ending cash', amount: s?.ending_cash },
+    {
+      label: 'Minimum balance',
+      amount: s?.minimum_balance,
+      sublabel: minWeek != null ? `Week ${minWeek}` : undefined,
+      tone: isMinBalanceCritical.value ? 'neg' : undefined,
+    },
+    { label: 'Weeks below threshold', value: weeksBelowThreshold.value, tone: hasThresholdWarning.value ? 'neg' : undefined },
+  ]
 })
 
 const chartData = computed(() => {

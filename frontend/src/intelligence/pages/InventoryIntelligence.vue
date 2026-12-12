@@ -1,39 +1,47 @@
 <script setup lang="ts">
 defineOptions({ name: 'InventoryIntelligence' })
-import { Breadcrumbs, Button, Badge, Tabs, Spinner } from 'frappe-ui'
+import { Button, Tabs, Spinner } from 'frappe-ui'
+import { List, ListCell, ListHeader, ListHeaderCell, ListRow, ListRows } from 'frappe-ui/list'
 import { apiCall, ignoreRejection } from '../helpers/api'
-import {
-  RefreshCcw, Package, Warehouse, ArrowRightLeft, Clock,
-  TrendingUp, TrendingDown, Activity, BarChart3,
-  PieChart, ShoppingCart, Truck, DollarSign, Archive, Boxes,
-  ArrowRight, Layers,
-} from 'lucide-vue-next'
+import { ArrowRight, ArrowRightLeft, Layers } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { useQueryIndex, useQueryParam } from '../composables/useQueryParam'
 import { createToast } from '../helpers/toasts'
 import {
-  scoreSeverity, severityBadge, severityFill, severityAria,
-  ragSeverity, deltaInk, deltaGlyph, prioritySeverity, type Severity,
+  severityFill,
+  ragSeverity, prioritySeverity, type Severity,
 } from '../utils/status'
-import { formatDate, formatDateTime, formatCount, formatMoney, formatPercent, asNumber, NO_VALUE } from '../utils/format'
+import { fmtDays, fmtInt, formatDate, formatCount, formatMoney, formatPercent, asNumber, NO_VALUE } from '../utils/format'
+import IntelligenceChart from '../components/IntelligenceChart.vue'
+import { themeColor } from '../utils/chartTheme'
+import type { AxisChartConfig } from '../utils/chartConfig'
 import { isCustomRange } from '../utils/dateRangePresets'
 import IntelligenceDateFilter from '../components/IntelligenceDateFilter.vue'
 import { useDrillDown } from '../composables/useDrillDown'
 import IntelligenceDrillDown from '../components/IntelligenceDrillDown.vue'
-import KpiCard from '../components/KpiCard.vue'
+import OverviewTemplate from '../components/OverviewTemplate.vue'
+import OverviewEmptyState from '../components/OverviewEmptyState.vue'
 import SectionHeader from '../components/SectionHeader.vue'
-import TabBrief, { type Brief } from '../components/TabBrief.vue'
-import TabActions from '../components/TabActions.vue'
+import type { Brief } from '../components/TabBrief.vue'
+import InsightBanner from '../components/InsightBanner.vue'
+import AttentionList, { type AttentionItem } from '../components/AttentionList.vue'
+import StatusDot from '../components/StatusDot.vue'
+import { dashboardTitle } from '../helpers/dashboards'
+import { briefActionItems, headlineOnly, headlineOnlyBriefs } from '../helpers/briefActions'
 import StatStrip, { type StatItem } from '../components/StatStrip.vue'
+import RefreshButton from '../components/RefreshButton.vue'
 import IntelligenceDashboardShell from '../components/IntelligenceDashboardShell.vue'
 import { useIntelligenceDashboard } from '../composables/useIntelligenceDashboard'
+import ShowAllRow from '../components/ShowAllRow.vue'
+import { tidyName } from '../helpers/names'
 
 
 const INV_ENDPOINT = 'nakhoda.api.intelligence.inventory.get_inventory_detail'
 const drillDown = useDrillDown()
 
 const dateFilter = useQueryParam('range', '12m')
-const lastUpdated = ref('')
+const route = useRoute()
 
 // Training state
 const isTraining = ref(false)
@@ -45,24 +53,24 @@ const tabIds = ['overview', 'turnover', 'abc-xyz', 'itemwise-be', 'aging', 'ware
 const tabIndex = useQueryIndex('tab', tabIds)
 
 const tabDefs = [
-  { label: 'Stock Overview' },
-  { label: 'Turnover' },
-  { label: 'ABC/XYZ' },
-  { label: 'Itemwise BE' },
-  { label: 'Aging (FIFO)' },
-  { label: 'Warehouses & Transfers' },
-  { label: 'Procurement' },
+  { label: 'Stock overview', value: 0 },
+  { label: 'Turnover', value: 1 },
+  { label: 'ABC/XYZ', value: 2 },
+  { label: 'Itemwise break-even', value: 3 },
+  { label: 'Aging (FIFO)', value: 4 },
+  { label: 'Warehouses and transfers', value: 5 },
+  { label: 'Procurement', value: 6 },
 ]
 
 const activeTab = computed(() => tabIds[tabIndex.value] ?? 'overview')
 
-const tabBriefs = computed(() => inventoryData.value?.tab_briefs ?? {})
-const itemwiseBeBrief = computed(() => itemwiseBeData.value?.brief as Brief | undefined)
+const tabBriefs = computed(() => headlineOnlyBriefs(inventoryData.value?.tab_briefs))
+const itemwiseBeBrief = computed(() => headlineOnly(itemwiseBeData.value?.brief as Brief | undefined))
 const turnoverStrip = computed<StatItem[]>(() => [
-  { label: `ITR (${windowText.value})`, value: asNumber(turnoverAnalysis.value.overall_turnover_ratio), unit: '×', sublabel: 'COGS ÷ Avg Inventory' },
-  { label: `Days Sales Inventory (${windowText.value})`, value: asNumber(turnoverAnalysis.value.days_sales_inventory), unit: ' days', sublabel: '365 ÷ ITR' },
-  { label: `Gross Margin (${windowText.value})`, percent: asNumber(turnoverAnalysis.value.gross_margin_pct), sublabel: '(Revenue − COGS) ÷ Revenue' },
-  { label: 'Inventory Value', amount: asNumber(turnoverAnalysis.value.current_inventory_value), sublabel: 'On-hand at period end' },
+  { label: 'Stock turns', value: asNumber(turnoverAnalysis.value.overall_turnover_ratio), unit: '×', sublabel: `COGS ÷ average stock value, last ${windowText.value}`, ...deltaBasis.value, delta: asNumber(turnoverAnalysis.value.turnover_change) },
+  { label: 'Days of sales in stock', value: fmtDays(asNumber(turnoverAnalysis.value.days_sales_inventory)), sublabel: `365 ÷ stock turns, all groups, last ${windowText.value}`, higherIsBetter: false, ...deltaBasis.value, delta: asNumber(turnoverAnalysis.value.dsi_change) },
+  { label: 'Gross margin', percent: asNumber(turnoverAnalysis.value.gross_margin_pct), sublabel: `(Revenue − COGS) ÷ revenue, last ${windowText.value}`, deltaUnit: 'pp' as const, ...deltaBasis.value, delta: asNumber(turnoverAnalysis.value.gross_margin_change) },
+  { label: 'Stock value', amount: asNumber(turnoverAnalysis.value.current_inventory_value), sublabel: 'On hand at period end', ...deltaBasis.value, delta: asNumber(turnoverAnalysis.value.inventory_value_change) },
 ])
 
 interface TurnoverRow {
@@ -81,7 +89,7 @@ const turnoverRows = computed<TurnoverRow[]>(() =>
   ((turnoverAnalysis.value.by_product_group as Record<string, unknown>[]) ?? []).map((g) => {
     const sales = asNumber(g.sales_12m)
     const cogs = asNumber(g.cogs_12m)
-    return { group: String(g.item_group), sales, cogs, stock: asNumber(g.current_stock_value), itr: asNumber(g.turnover_ratio), dsi: asNumber(g.dsi), gm: groupGm(sales, cogs) }
+    return { group: tidyName(g.item_group), sales, cogs, stock: asNumber(g.current_stock_value), itr: asNumber(g.turnover_ratio), dsi: asNumber(g.dsi), gm: groupGm(sales, cogs) }
   }),
 )
 const turnoverTotal = computed<TurnoverRow>(() => ({
@@ -96,6 +104,14 @@ const turnoverTotal = computed<TurnoverRow>(() => ({
 
 // Itemwise BE state (supplementary fetch — not the primary payload)
 const itemwiseBeData = ref<Record<string, unknown> | null>(null)
+
+// Tables past 10 rows (20 for itemwise) are capped; each has a "Show all" flag here.
+const expanded = ref<Record<string, boolean>>({})
+const capRows = <T,>(key: string, rows: readonly T[] | undefined, limit = 10): T[] =>
+  expanded.value[key] ? [...(rows ?? [])] : (rows ?? []).slice(0, limit)
+const itemwiseItems = computed(() => (itemwiseBeData.value?.items as unknown[] | undefined) ?? [])
+// Every row can come back without a break-even quantity; ranking 600 dashes tells nobody anything.
+const itemwiseHasCoverage = computed(() => itemwiseItems.value.some((i) => coveragePct(i) !== undefined))
 const itemwiseBeLoading = ref(false)
 const itemwiseBeError = ref<string | null>(null)
 
@@ -112,6 +128,8 @@ interface InventoryIntelligenceData {
   abc_xyz?: AbcXyzData
   demand_planning?: Record<string, unknown> | null
   generated_at?: string
+  company?: string
+  period?: { start: string | null; end: string }
   tab_briefs?: Record<string, Brief>
   [k: string]: unknown
 }
@@ -134,10 +152,6 @@ const {
   cache: 'inventory-intelligence',
 })
 
-// Stamp lastUpdated when the primary payload lands successfully.
-watch(inventoryData, (payload) => {
-  if (payload) lastUpdated.value = new Date().toISOString()
-})
 
 // Train/refresh inventory intelligence
 async function trainInventoryIntelligence() {
@@ -225,14 +239,6 @@ const transferRecommendations = computed(() => (inventoryData.value?.transfer_re
 const deadStock = computed(() => (inventoryData.value?.dead_stock as Record<string, unknown>) || {})
 const procurementInsights = computed(() => (inventoryData.value?.procurement_insights as Record<string, unknown>) || {})
 const abcXyz = computed(() => (inventoryData.value?.abc_xyz as AbcXyzData | null) ?? null)
-/** Share of total classified sales value per ABC class, from abc_summary. */
-const abcShare = computed(() => {
-  const rows = (abcXyz.value?.abc_summary ?? []) as { class?: string; total_value?: number }[]
-  const total = rows.reduce((s, r) => s + (r.total_value || 0), 0)
-  const out: Record<string, string> = {}
-  for (const r of rows) out[r.class ?? ''] = total > 0 ? `${formatPercent(((r.total_value || 0) / total) * 100)} of sales` : NO_VALUE
-  return out
-})
 /** ABC rows by XYZ columns for the management grid; each cell is the payload `matrix` row for that class. */
 const abcGrid = computed(() => {
   const m = (abcXyz.value?.matrix ?? []) as { class?: string; item_count?: number; total_value?: number; stock_value?: number }[]
@@ -256,16 +262,9 @@ const abcPareto = computed(() => {
 })
 const demandPlanning = computed(() => (inventoryData.value?.demand_planning as Record<string, unknown> | null) ?? null)
 
-// Max value for age bucket bars (avoids inline template Math.max)
-const maxAgeBucketValue = computed(() => {
-  const buckets = agingAnalysis.value.age_buckets as Record<string, { value: number }> | undefined
-  if (!buckets) return 1
-  return Math.max(...Object.values(buckets).map(b => b.value || 1))
-})
-
 // Format helpers
 const baseCurrency = computed(() => inventoryData.value?.base_currency)
-const money = (value: number | null | undefined) => formatMoney(value, baseCurrency.value)
+const money = (value: number | null | undefined) => formatMoney(value, baseCurrency.value, { compact: true })
 
 // Windowed sections follow the selected filter. Dead stock (180d no-sale) and
 // aging buckets are fixed by definition and keep their own labels.
@@ -290,16 +289,12 @@ function suffixed(value: unknown, suffix: string): string {
 /** Coefficient of variation; the server sends 999 when it could not be computed. */
 function itemCv(value: unknown): string {
   const n = asNumber(value)
-  return n === undefined || n >= 999 ? NO_VALUE : n.toFixed(2)
+  return n === undefined || n >= 999 ? NO_VALUE : formatCount(n, { decimals: 2 })
 }
 
 function coveragePct(item: unknown): number | undefined {
   const c = asNumber((item as Record<string, unknown>).coverage)
   return c === undefined ? undefined : c * 100
-}
-function coverageInk(item: unknown): string {
-  const c = asNumber((item as Record<string, unknown>).coverage)
-  return c === undefined ? 'text-ink-gray-6' : deltaInk(c >= 1 ? 1 : -1, { higherIsBetter: true })
 }
 
 const reorderRows = computed(() => (procurementInsights.value.reorder_needed as Record<string, unknown>[] | undefined) ?? [])
@@ -319,34 +314,16 @@ const heroGroups = computed(
 const heroTotalValue = computed(() =>
   heroGroups.value.reduce((s, g) => s + (g.stock_value as number || 0), 0)
 )
-const heroMaxValue = computed(() =>
-  Math.max(...heroGroups.value.map(g => g.stock_value as number || 0), 1)
-)
 /** Dominant group's share of total on-hand value (0–100). */
 const heroDominantPct = computed(() => {
   if (!heroTotalValue.value || !heroGroups.value[0]) return 0
   return Math.round((heroGroups.value[0].stock_value as number || 0) / heroTotalValue.value * 100)
 })
-function heroBarPct(value: number): number {
-  return heroMaxValue.value > 0 ? Math.round((value / heroMaxValue.value) * 100) : 0
-}
+/** One group's share of total on-hand value (0-100). */
+const heroSharePct = (value: number): number => (heroTotalValue.value > 0 ? (value / heroTotalValue.value) * 100 : 0)
 const heroInStockCount = computed(() =>
   heroGroups.value.reduce((s, g) => s + (g.item_count as number || 0), 0)
 )
-const heroOosText = computed(() => {
-  const oos = asNumber(stockOverview.value.out_of_stock_count)
-  const total = asNumber(stockOverview.value.total_skus)
-  if (!oos || !total) return ''
-  return `${oos} SKU${oos === 1 ? '' : 's'} (${Math.round(oos / total * 100)}%) out of stock, excluded from chart`
-})
-
-/** Sublabel for OOS KpiCard: e.g. '56% of SKUs'. */
-const oosSubLabel = computed((): string | undefined => {
-  const oos = asNumber(stockOverview.value.out_of_stock_count)
-  const total = asNumber(stockOverview.value.total_skus)
-  if (oos === undefined || !total) return undefined
-  return `${Math.round(oos / total * 100)}% of SKUs`
-})
 
 /** Reorder sublabel: denominator for the attention-rail item. */
 const reorderSubLabel = computed((): string | undefined => {
@@ -376,7 +353,7 @@ const agingZones = computed(() => {
   if (!b) return []
   const sum = (names: string[], k: 'value' | 'count') => names.reduce((s, n) => s + (Number(b[n]?.[k]) || 0), 0)
   const zones = [
-    { label: 'Safe stock (0-180d)', names: ['0-30 days', '31-60 days', '61-90 days', '91-180 days'], fill: 'bg-pos-fill' },
+    { label: 'Safe stock (0-180d)', names: ['0-30 days', '31-60 days', '61-90 days', '91-180 days'], fill: 'bg-muted-fill' },
     { label: 'At risk (181-365d)', names: ['181-365 days'], fill: 'bg-warn-fill' },
     { label: 'Write-off (365+d)', names: ['365+ days'], fill: 'bg-neg-fill' },
   ].map(z => ({ label: z.label, fill: z.fill, value: sum(z.names, 'value'), count: sum(z.names, 'count') }))
@@ -384,31 +361,83 @@ const agingZones = computed(() => {
   return zones.map(z => ({ ...z, pct: total > 0 ? (z.value / total) * 100 : null, total }))
 })
 
-/** Proportional segments for the C+aging heat-strip in the hero caption. */
-const agingHeatSegments = computed(() => {
-  const b = agingBuckets.value
-  if (!b) return []
-  const names = ['31-60 days', '61-90 days', '91-180 days', '181-365 days', '365+ days'] as const
-  const segs = names
-    .map(name => ({ name, value: b[name]?.value ?? 0, count: b[name]?.count ?? 0 }))
-    .filter(s => s.value > 0)
-  const total = segs.reduce((s, sg) => s + sg.value, 0)
-  if (!total) return []
-  return segs.map(s => ({ ...s, fill: severityFill(ageBucketSeverity(s.name)), pct: s.value / total }))
+/** One-line overview brief built from payload figures already on the page. */
+const overviewSummary = computed(() => {
+  const oos = asNumber(stockOverview.value.out_of_stock_count)
+  const total = asNumber(stockOverview.value.total_skus)
+  if (oos === undefined || !total) return ''
+  if (oos === 0) return 'No active SKUs are out of stock.'
+  return `${formatCount(oos)} of ${formatCount(total)} active SKUs are out of stock, ${formatPercent((oos / total) * 100)}.`
 })
+
+/** Prior-period change; a 12-month window compares with the prior year, any other window with the prior period of equal length. */
+const deltaBasis = computed(() => (dateFilter.value === '12m' ? { deltaBasis: 'PY' as const } : { deltaLabel: 'vs prior period' }))
+
+const overviewStrip = computed<StatItem[]>(() => {
+  const t = turnoverAnalysis.value
+  const basis = deltaBasis.value
+  return [
+    { label: 'Stock value', amount: asNumber(stockOverview.value.total_value), delta: asNumber(t.inventory_value_change), ...basis },
+    { label: 'Stock turns', value: asNumber(t.overall_turnover_ratio), unit: '×', delta: asNumber(t.turnover_change), ...basis },
+    { label: 'Days of sales in stock', value: fmtDays(asNumber(t.days_sales_inventory)), delta: asNumber(t.dsi_change), higherIsBetter: false, ...basis },
+    { label: 'Gross margin', percent: asNumber(t.gross_margin_pct), delta: asNumber(t.gross_margin_change), deltaUnit: 'pp' as const, ...basis },
+  ]
+})
+
+/** Chart and section titles describe the content; the finding sits in the lead line and the tab brief. */
+const heroTitle = 'Stock value by item group'
+const heroLead = computed(() => {
+  const top = heroGroups.value[0]
+  return top && heroDominantPct.value > 0 ? `${tidyName(top.item_group)} holds ${heroDominantPct.value}% of stock value.` : ''
+})
+const agingTitle = 'Stock value by age of stock'
+const paretoTitle = 'Sales concentration by ABC class'
+
+const agingStrip = computed<StatItem[]>(() => {
+  const z = agingZones.value
+  const risk = hasAgingData.value ? agingRiskValue.value : undefined
+  return [
+    { label: 'Aged 181+ days', amount: risk, tone: (risk ?? 0) > 0 ? 'warn' : undefined, sublabel: itemsLabel(agingRiskCount.value) },
+    { label: 'Aged 365+ days, write-off risk', amount: z[2]?.value, tone: (z[2]?.value ?? 0) > 0 ? 'neg' : undefined, sublabel: itemsLabel(z[2]?.count) },
+    { label: 'Stock value, FIFO snapshot', amount: z[0]?.total, sublabel: 'Positive-stock items' },
+    { label: 'Items analyzed', value: formatCount(asNumber(agingAnalysis.value.total_items_analyzed)) },
+  ]
+})
+
+const topWarehouse = computed(() =>
+  ((warehouseAnalysis.value.by_warehouse as Record<string, unknown>[] | undefined) ?? [])
+    .reduce<Record<string, unknown> | undefined>((m, w) => (!m || Number(w.stock_value) > Number(m.stock_value) ? w : m), undefined),
+)
+const warehouseStrip = computed<StatItem[]>(() => [
+  { label: 'Stock value', amount: asNumber(warehouseAnalysis.value.total_stock_value) },
+  { label: 'Warehouses', value: formatCount(asNumber(warehouseAnalysis.value.total_warehouses)) },
+  { label: 'Largest warehouse', percent: asNumber(topWarehouse.value?.pct_of_total), sublabel: topWarehouse.value ? String(topWarehouse.value.warehouse) : undefined },
+  { label: 'Transfers suggested', value: formatCount(transferRecommendations.value.length) },
+])
+
+const procurementStrip = computed<StatItem[]>(() => {
+  const reorderNow = asNumber(demandSummary.value?.reorder_now_count)
+  const monitor = asNumber(demandSummary.value?.monitor_count)
+  return [
+    { label: 'Items to reorder', value: formatCount(reorderTotal.value), tone: (reorderTotal.value ?? 0) > 0 ? 'neg' : undefined, sublabel: reorderSubLabel.value },
+    { label: 'Reorder now (forecast)', value: formatCount(reorderNow), tone: (reorderNow ?? 0) > 0 ? 'neg' : undefined },
+    { label: 'Pending POs', value: formatCount(pendingTotal.value) },
+    { label: 'Monitor', value: formatCount(monitor) },
+    { label: 'Adequate', value: formatCount(asNumber(demandSummary.value?.adequate_count)) },
+    { label: 'Items forecast', value: formatCount(demandTotal.value) },
+  ]
+})
+
 
 /** One-line OOS description for the attention rail. */
 const oosDescription = computed(() => {
-  const oos = asNumber(stockOverview.value.out_of_stock_count)
-  const total = asNumber(stockOverview.value.total_skus)
-  if (oos === undefined) return ''
-  const pct = total ? Math.round(oos / total * 100) : 0
+  if (asNumber(stockOverview.value.out_of_stock_count) === undefined) return ''
   const top3 = reorderRows.value
     .filter(r => (r.current_stock as number) <= 0)
     .slice(0, 3)
     .map(r => String(r.item_name ?? r.item_code))
     .join(', ')
-  return `${pct}% of active base has zero on-hand${top3 ? `. Top demand: ${top3}` : ''}.`
+  return top3 ? `Top demand: ${top3}.` : ''
 })
 
 /** Top item with positive stock below 14d threshold (for low-stock rail entry). */
@@ -422,14 +451,219 @@ function goToTab(id: string) {
   if (idx >= 0) tabIndex.value = idx
 }
 
+const itemsLabel = (n: unknown) => {
+  const v = asNumber(n)
+  return v === undefined ? NO_VALUE : `${formatCount(v)} ${v === 1 ? 'item' : 'items'}`
+}
+/** Only stock past 180 days is at risk; younger ages stay neutral. */
+const ageInk = (days: unknown) => ((asNumber(days) ?? 0) > 180 ? 'text-neg' : 'text-ink-gray-9')
+const RAG_WORDS: Record<Severity, string> = { critical: 'Off track', high: 'Off track', medium: 'Watch', low: 'On track', none: '' }
+const ragLabel = (rag: unknown) => RAG_WORDS[ragSeverity(rag as string)]
 
-// Age bucket: severity by bucket name
+const overviewBrief = computed<Brief | null>(() => {
+  if (!overviewSummary.value) return null
+  const so = stockOverview.value
+  const severity = (asNumber(so.out_of_stock_count) ?? 0) > 0 ? 'high' : (asNumber(so.low_stock_count) ?? 0) > 0 ? 'medium' : 'none'
+  return { severity, headline: overviewSummary.value }
+})
+
+const rowName = (r: Record<string, unknown>) => String(r.item_name ?? r.item_code)
+/** Ranked by consequence; every row links to the detail that resolves it. */
+const attentionItems = computed<AttentionItem[]>(() => {
+  const so = stockOverview.value
+  const items: AttentionItem[] = []
+  const reorder = reorderTotal.value ?? 0
+  if (reorder > 0) {
+    const top = reorderRows.value[0]
+    items.push({
+      severity: 'high',
+      text: `${formatCount(reorder)} items need reorder`,
+      consequence: [
+        reorderSubLabel.value,
+        top && `${rowName(top)}: ${formatCount(asNumber(top.current_stock))} on hand, ${formatCount(asNumber(top.avg_daily_demand), { decimals: 1 })} a day`,
+      ].filter(Boolean).join('. ') + '.',
+      link: { label: 'View reorder list', onClick: () => openDetail('Items Needing Reorder', 'reorder_items') },
+    })
+  }
+  const pending = pendingTotal.value ?? 0
+  if (pending > 0) {
+    const p = pendingRows.value[0]
+    items.push({
+      severity: 'medium',
+      text: `${formatCount(pending)} purchase orders pending`,
+      consequence: p ? `Oldest: ${String(p.supplier_name ?? p.supplier)}, ${money(asNumber(p.grand_total))}, ${fmtDays(asNumber(p.days_pending))} pending.` : undefined,
+      link: { label: 'View procurement tab', onClick: () => goToTab('procurement') },
+    })
+  }
+  const low = asNumber(so.low_stock_count) ?? 0
+  if (low > 0) {
+    const t = lowStockTop.value
+    items.push({
+      severity: 'medium',
+      text: `${formatCount(low)} low-stock items`,
+      consequence: `Below 14 days of supply.${t ? ` ${rowName(t)}: ${formatCount(asNumber(t.current_stock))} units against ${formatCount(asNumber(t.avg_daily_demand), { decimals: 1 })} a day.` : ''}`,
+      link: { label: 'View low-stock items', onClick: () => openDetail('Low Stock Items', 'low_stock_items') },
+    })
+  }
+  if (agingRiskCount.value > 0) {
+    const o = (agingAnalysis.value.oldest_items as Record<string, unknown>[] | undefined)?.[0]
+    items.push({
+      severity: 'medium',
+      text: `${itemsLabel(agingRiskCount.value)} aged 181+ days`,
+      consequence: `${money(agingRiskValue.value)} at write-off risk.${o ? ` Oldest: ${rowName(o)}, ${fmtDays(asNumber(o.avg_age_days))}.` : ''}`,
+      link: { label: 'View aging tab', onClick: () => goToTab('aging') },
+    })
+  }
+  const dead = asNumber(deadStock.value.total_value) ?? 0
+  if (dead > 0) {
+    items.push({
+      severity: 'medium',
+      text: `Dead stock worth ${money(dead)}`,
+      consequence: `${itemsLabel(deadStock.value.total_items)} with no sales in 180+ days.`,
+    })
+  }
+  return items
+})
+
+
+// Age bucket: only stock past 180 days is at risk; everything younger is neutral
 function ageBucketSeverity(name: string): Severity {
-  if (name.includes('0-30')) return 'none'
-  if (name.includes('31-60')) return 'low'
-  if (name.includes('61-90')) return 'medium'
-  if (name.includes('91-180')) return 'high'
-  return 'critical'
+  if (name.includes('365+')) return 'high'
+  if (name.includes('181-365')) return 'medium'
+  return 'none'
+}
+
+const SOURCES = ['ERPNext Bin', 'ERPNext Stock Ledger Entry', 'ERPNext Sales Invoice', 'ERPNext Purchase Order']
+const FOOTNOTE = 'Stock turns = COGS ÷ average stock value. Days of sales in stock = 365 ÷ stock turns. Gross margin = (revenue − COGS) ÷ revenue. Changes compare with the prior period of equal length.'
+const snapshotDate = computed(() => (inventoryData.value?.generated_at ?? '').slice(0, 10) || NO_VALUE)
+const retrievedDate = snapshotDate
+/** Page descriptor "when": stock is a snapshot, flows follow the date filter. */
+const periodText = computed(() => {
+  const p = inventoryData.value?.period
+  const flows = p?.start ? `${p.start}..${p.end}` : `to ${p?.end ?? snapshotDate.value}`
+  return `Snapshot ${snapshotDate.value}, flows ${flows}, AC`
+})
+
+/** Age class widths in days. The 365+ class has no upper bound, so it gets no fixed width (see `openEndWidth`). */
+const AGE_WIDTH: Record<string, number> = {
+  '0-30 days': 30, '31-60 days': 30, '61-90 days': 30, '91-180 days': 90, '181-365 days': 185,
+}
+const OPEN_CLASS = '365+ days'
+const OPEN_END_MIN_WIDTH = 30
+/** Right edge cut as a zigzag: the class continues past the drawn end. */
+const OPEN_END_CLIP = 'polygon(0 0, 100% 0, 90% 12%, 100% 25%, 90% 38%, 100% 50%, 90% 62%, 100% 75%, 90% 88%, 100% 100%, 0 100%)'
+/** Average age of the oldest item: the observed extent of the open class (payload lists the oldest first). */
+const oldestAgeDays = computed(() =>
+  asNumber((agingAnalysis.value.oldest_items as Record<string, unknown>[] | undefined)?.[0]?.avg_age_days),
+)
+/** Days past 365 up to the oldest item's average age, never narrower than one short class. */
+const openEndWidth = computed(() => Math.max(OPEN_END_MIN_WIDTH, Math.round((oldestAgeDays.value ?? 0) - 365)))
+/** Variable-width columns: height is value per day of the class, so the area is the value. */
+const agingColumns = computed(() => {
+  const cols = Object.entries(agingBuckets.value ?? {}).map(([name, v]) => {
+    const open = name === OPEN_CLASS
+    const width = open ? openEndWidth.value : AGE_WIDTH[name] ?? 30
+    const value = Number(v.value) || 0
+    return { name, width, open, value, count: v.count, density: value / width, severity: ageBucketSeverity(name) }
+  })
+  const max = Math.max(0, ...cols.map(c => c.density))
+  return cols.map(c => ({ ...c, heightPct: max > 0 ? Math.round((c.density / max) * 85) : 0 }))
+})
+const agingHint = computed(() => {
+  const oldest = oldestAgeDays.value === undefined ? '' : ` (${formatCount(Math.round(oldestAgeDays.value))} days)`
+  return `FIFO snapshot ${snapshotDate.value}, ${baseCurrency.value ?? ''}, positive-stock items only. Column width is the age class in days and height is value per day, so area is value. The 365+ class has no upper bound: its column runs to the average age of the oldest item${oldest}, at least ${OPEN_END_MIN_WIDTH} days wide, and its broken end marks it as open.`
+})
+const agingAria = computed(() => `Stock value by age class: ${agingColumns.value.map(c => `${c.name} ${money(c.value)}`).join(', ')}`)
+
+/** Fill is actual units, tick is break-even units; both on one 0 to max(actual, break-even) scale. */
+function bulletBar(item: unknown): { bar: number; mark: number } | null {
+  const r = item as Record<string, unknown>
+  const be = asNumber(r.be_qty)
+  const actual = asNumber(r.actual_qty)
+  if (be === undefined || actual === undefined || be <= 0) return null
+  const top = Math.max(be, actual)
+  return { bar: (actual / top) * 100, mark: (be / top) * 100 }
+}
+
+const paretoConfig = computed<AxisChartConfig>(() => {
+  let cum = 0
+  return {
+    title: '',
+    data: abcPareto.value.map(p => {
+      cum += p.pct ?? 0
+      return { cls: `Class ${p.cls}`, 'Share of sales': p.pct ?? 0, 'Cumulative share': Math.min(100, cum) }
+    }),
+    xAxis: { key: 'cls', type: 'category' as const },
+    yAxis: { title: 'Share of sales value, %', yMin: 0 },
+    series: [
+      { name: 'Share of sales', type: 'bar' as const, scenario: 'AC' as const, showDataLabels: true },
+      { name: 'Cumulative share', type: 'line' as const, color: themeColor('--app-accent'), showDataPoints: true },
+    ],
+    reference: [{ value: 100, label: '100%' }],
+    // Each class's share of items: the finding that sat as a sentence under the chart.
+    annotations: abcPareto.value.map(p => ({
+      x: `Class ${p.cls}`,
+      series: 'Share of sales',
+      text: `Class ${p.cls} is ${p.itemPct === null ? NO_VALUE : formatPercent(p.itemPct)} of items`,
+    })),
+  }
+})
+
+interface StockPoint { month: string; value: number | null; py_value: number | null }
+interface TurnPoint { month: string; itr: number | null; py_itr: number | null; partial: boolean }
+const stockPoints = computed(() => (turnoverAnalysis.value.stock_value_series as StockPoint[] | undefined) ?? [])
+/** The running month's COGS covers fewer days than its stock base, so its turns are left out. */
+const turnPoints = computed(() => ((turnoverAnalysis.value.turnover_series as TurnPoint[] | undefined) ?? []).filter(p => !p.partial))
+const hasPy = (rows: (number | null)[]) => rows.some(v => v !== null && v !== undefined)
+
+/** Month-end stock value: prior year as the wide light column, actual overlaid in front (IBCS overlapped columns). */
+const stockValueConfig = computed<AxisChartConfig | null>(() => {
+  const rows = stockPoints.value
+  if (rows.length < 2) return null
+  const py = hasPy(rows.map(r => r.py_value))
+  const last = rows[rows.length - 1]
+  return {
+    title: '',
+    data: rows.map(r => ({ month: r.month, 'Prior year': r.py_value, Actual: r.value })),
+    xAxis: { key: 'month', type: 'category' as const },
+    yAxis: { title: `Stock value at month end, ${baseCurrency.value ?? ''}`, yMin: 0 },
+    series: [
+      ...(py ? [{ name: 'Prior year', type: 'bar' as const, scenario: 'PY' as const }] : []),
+      { name: 'Actual', type: 'bar' as const, scenario: 'AC' as const, overlay: py },
+    ],
+    annotations: last.value !== null && last.py_value !== null
+      ? [{ x: last.month, series: 'Actual', text: `${last.month}: ${money(last.value)} against ${money(last.py_value)} a year earlier` }]
+      : [],
+  }
+})
+
+/** Annualised stock turns per month: actual line against the same month a year earlier. */
+const turnsConfig = computed<AxisChartConfig | null>(() => {
+  const rows = turnPoints.value
+  if (rows.length < 2 || !hasPy(rows.map(r => r.itr))) return null
+  const py = hasPy(rows.map(r => r.py_itr))
+  const last = [...rows].reverse().find(r => r.itr !== null)
+  return {
+    title: '',
+    data: rows.map(r => ({ month: r.month, 'Prior year': r.py_itr, Actual: r.itr })),
+    xAxis: { key: 'month', type: 'category' as const },
+    yAxis: { title: 'Stock turns, annualised ×', yMin: 0 },
+    series: [
+      ...(py ? [{ name: 'Prior year', type: 'line' as const, scenario: 'PY' as const }] : []),
+      { name: 'Actual', type: 'line' as const, scenario: 'AC' as const },
+    ],
+    annotations: last && last.py_itr !== null
+      ? [{ x: last.month, series: 'Actual', text: `${last.month}: ${formatCount(last.itr as number, { decimals: 1 })}× against ${formatCount(last.py_itr, { decimals: 1 })}× a year earlier` }]
+      : [],
+  }
+})
+
+/** Matrix cell shade grows with the cell's sales value. */
+const abcCellMax = computed(() => Math.max(0, ...((abcXyz.value?.matrix ?? []) as { total_value?: number }[]).map(r => Number(r.total_value) || 0)))
+const abcCellFill = (value: unknown): string | undefined => {
+  const v = asNumber(value)
+  if (v === undefined || abcCellMax.value <= 0) return undefined
+  return `color-mix(in srgb, var(--app-accent) ${Math.round(4 + (v / abcCellMax.value) * 36)}%, transparent)`
 }
 
 // Load itemwise break-even data
@@ -458,56 +692,17 @@ watch(activeTab, (tab) => {
   }
 })
 
-// Breadcrumbs
-const breadcrumbs = [
-  { label: 'Inventory Intelligence' },
-]
 
 </script>
 
 <template>
-  <div class="ink-fix flex flex-col h-full bg-surface-gray-1">
-    <!-- Header -->
-    <div class="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between px-6 py-4 bg-surface-white border-b border-outline-gray-1">
-      <div>
-        <Breadcrumbs :items="breadcrumbs" />
-        <h1 class="text-2xl font-bold text-ink-gray-9 mt-1">Inventory Intelligence</h1>
-      </div>
-      <div class="flex flex-wrap items-center gap-3">
-        <span v-if="lastUpdated" class="text-sm text-ink-gray-6">
-          Updated: {{ formatDateTime(lastUpdated) }}
-        </span>
-        <IntelligenceDateFilter v-model="dateFilter" />
-        <Button
-          variant="subtle"
-          :loading="isTraining"
-          @click="trainInventoryIntelligence"
-        >
-          <template #prefix><Activity class="w-4 h-4" /></template>
-          {{ isTraining ? 'Retraining...' : 'Retrain Model' }}
-        </Button>
-        <Button
-          variant="solid"
-          :loading="refreshing"
-          @click="reload"
-          aria-label="Refresh inventory data"
-        >
-          <template #prefix><RefreshCcw class="w-4 h-4" /></template>
-          Refresh Data
-        </Button>
-      </div>
-    </div>
-
-    <!-- Training Status -->
-    <div v-if="trainingStatus" class="mx-6 mt-4">
-      <div class="px-4 py-2 rounded-lg text-sm border border-outline-gray-1 flex items-center gap-2 bg-surface-white">
-        <Badge v-bind="severityBadge(trainingSuccess ? 'none' : 'high')"
-               :label="trainingSuccess ? 'Success' : 'Error'" size="sm" />
-        <span class="text-ink-gray-7">{{ trainingStatus }}</span>
-      </div>
-    </div>
-
+  <div class="flex min-h-0 flex-1 flex-col">
     <IntelligenceDashboardShell
+      :title="dashboardTitle(route.name)"
+      :unit="inventoryData?.company"
+      :measure="`Stock value in ${baseCurrency ?? ''}`"
+      :period="periodText"
+      :updated-at="inventoryData?.generated_at"
       :loading="loading"
       :refreshing="refreshing"
       :error="error"
@@ -518,348 +713,120 @@ const breadcrumbs = [
       :not-implemented-message="notImplementedMessage"
       subject="inventory data"
       permission-hint="Ask an administrator for inventory read access."
-      :kpi-count="0"
+      :kpi-count="4"
       @retry="retry"
     >
-    <!-- Main Content -->
-    <div class="flex-1 overflow-auto">
-      <!-- Tabs -->
-      <div class="mx-6">
+      <template #actions>
+        <IntelligenceDateFilter v-model="dateFilter" />
+        <RefreshButton :loading="refreshing" @click="reload" />
+      </template>
+
+      <div class="flex min-w-0 flex-col gap-6 p-4 md:p-6">
+        <div
+          v-if="trainingStatus"
+          class="flex items-center gap-2 rounded-lg border border-outline-gray-1 bg-surface-white px-4 py-2 text-sm"
+        >
+          <StatusDot :severity="trainingSuccess ? 'low' : 'high'" :label="trainingSuccess ? 'Success' : 'Error'" />
+          <span class="text-ink-gray-7">{{ trainingStatus }}</span>
+        </div>
+
         <Tabs v-model="tabIndex" :tabs="tabDefs" />
-      </div>
 
-      <!-- Tab Content -->
-      <div class="flex-1 p-6 overflow-auto">
-          <!-- Stock Overview Tab — Variant C: Hero + Attention Rail -->
-          <div v-if="activeTab === 'overview'">
-            <div class="grid lg:grid-cols-3 gap-5">
+          <!-- Stock overview -->
+          <OverviewTemplate
+            v-if="activeTab === 'overview'"
+            :brief="overviewBrief"
+            :as-of="inventoryData?.generated_at"
+            :kpis="overviewStrip"
+            :currency="baseCurrency"
+            :chart-title="heroTitle"
+            :chart-hint="`Stock value in ${baseCurrency ?? ''}, snapshot ${snapshotDate}. Bar spans 0 to 100% of total stock value`"
+            :sources="SOURCES"
+            :footnote="FOOTNOTE"
+            :retrieved="retrievedDate"
+            :exceptions="attentionItems"
+            :empty="!overviewBrief"
+          >
+            <template #hero>
+              <div v-if="(asNumber(stockOverview.out_of_stock_count) ?? 0) > 0" class="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <span v-if="oosDescription">{{ oosDescription }}</span>
+                <Button size="sm" variant="subtle" @click="openDetail('Out of Stock Items', 'out_of_stock_items')">View out-of-stock items</Button>
+              </div>
+            </template>
 
-              <!-- Left 2/3: hero chart + compact KPI stat grid -->
-              <div class="lg:col-span-2 flex flex-col gap-4">
+            <template #empty>
+              <OverviewEmptyState
+                :icon="Layers"
+                title="No stock on record yet"
+                text="Stock levels, turns and ageing appear here once items have stock ledger entries."
+                :steps="['Stock value', 'Turnover', 'Age of stock', 'Reorders']"
+              />
+            </template>
 
-                <!-- Hero panel: stock-by-group horizontal bar chart -->
-                <div class="bg-surface-white border border-outline-gray-1 rounded-lg overflow-hidden">
-                  <div class="px-5 pt-5 pb-3">
-                    <SectionHeader variant="caption" title="Stock Value by Item Group" hint="On-Hand Inventory" :level="3" />
-                    <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-gray-6">
-                      <span>{{ heroInStockCount }} items in-stock · {{ money(asNumber(stockOverview.total_value)) }} · {{ baseCurrency ?? NO_VALUE }}</span>
-                      <span v-if="heroOosText" class="text-ink-red-4">{{ heroOosText }}</span>
-                      <!-- C+aging: heat-strip per note.md recommendation -->
-                      <span v-if="hasAgingData && agingHeatSegments.length" class="flex items-center gap-1 ml-auto" aria-hidden="true">
-                        <span class="text-xs text-ink-gray-6">Age risk:</span>
-                        <span class="inline-flex h-1.5 w-10 rounded-full overflow-hidden">
-                          <span
-                            v-for="seg in agingHeatSegments"
-                            :key="seg.name"
-                            :class="seg.fill"
-                            :style="{ width: `${Math.round(seg.pct * 100)}%` }"
-                          ></span>
-                        </span>
-                      </span>
-                    </div>
+            <template #chart-actions>
+              <Button size="sm" variant="ghost" @click="openDetail('Active SKUs', 'total_skus')">View all rows</Button>
+            </template>
+
+            <template #chart>
+              <p class="text-sm text-ink-gray-7">{{ formatCount(heroInStockCount) }} items in stock, {{ money(asNumber(stockOverview.total_value)) }} in total. {{ heroLead }}</p>
+              <div class="flex flex-col gap-2" role="list" aria-label="Stock value by item group">
+                <div
+                  v-for="(group, idx) in capRows('hero', heroGroups, 5)"
+                  :key="idx"
+                  class="flex items-center gap-3"
+                  role="listitem"
+                >
+                  <div class="w-44 shrink-0 text-right">
+                    <p class="break-words text-sm font-medium text-ink-gray-8">{{ tidyName(group.item_group) }}</p>
+                    <p class="text-sm text-ink-gray-7">{{ itemsLabel(group.item_count) }} · {{ formatCount(group.total_qty as number) }} units</p>
                   </div>
-                  <!-- Ranked horizontal bar list (Rule 2: share-of-total → ranked bar) -->
-                  <div class="px-5 pb-4 space-y-2" role="list" aria-label="Stock value by item group">
+                  <div
+                    class="h-7 min-w-0 flex-1 overflow-hidden rounded bg-surface-gray-2"
+                    role="img"
+                    :aria-label="`${String(group.item_group)}: ${money(group.stock_value as number)}`"
+                  >
                     <div
-                      v-for="(group, idx) in heroGroups"
-                      :key="idx"
-                      class="flex items-center gap-3"
-                      role="listitem"
-                    >
-                      <div class="w-40 shrink-0 text-right">
-                        <p class="text-xs font-medium text-ink-gray-8 truncate" :title="String(group.item_group ?? '')">{{ group.item_group }}</p>
-                        <p class="text-xs text-ink-gray-6">{{ formatCount(group.item_count as number) }} item{{ (group.item_count as number) === 1 ? '' : 's' }} · {{ formatCount(group.total_qty as number) }} qty</p>
-                      </div>
-                      <div
-                        class="relative flex-1 h-7 bg-surface-gray-1 rounded overflow-hidden"
-                        role="img"
-                        :aria-label="`${String(group.item_group)}: ${money(group.stock_value as number)}`"
-                      >
-                        <div
-                          class="h-full bg-surface-blue-3 rounded transition-[width] duration-300 motion-reduce:transition-none"
-                          :style="{ width: `${heroBarPct(group.stock_value as number)}%` }"
-                        ></div>
-                        <span
-                          v-if="idx === 0 && heroDominantPct > 0"
-                          class="absolute right-2 top-1/2 -translate-y-1/2 text-xs font-semibold text-ink-gray-9"
-                        >{{ heroDominantPct }}% of portfolio</span>
-                      </div>
-                      <div class="w-20 shrink-0 text-right text-xs font-semibold text-ink-gray-9 tabular-nums">{{ money(group.stock_value as number) }}</div>
-                    </div>
-                    <p v-if="!heroGroups.length" class="text-sm text-ink-gray-6 py-4 text-center">No in-stock items</p>
+                      class="h-full rounded bg-accent"
+                      :style="{ width: `${Math.min(100, heroSharePct(group.stock_value as number))}%` }"
+                    ></div>
                   </div>
-                  <div class="px-5 pb-3 pt-1 border-t border-outline-gray-1 flex justify-end">
-                    <Button size="sm" variant="ghost" @click="openDetail('Active SKUs', 'total_skus')">View all rows ↗</Button>
+                  <div class="w-28 shrink-0 text-right">
+                    <p class="tnum text-sm font-semibold text-ink-gray-9">{{ money(group.stock_value as number) }}</p>
+                    <p class="tnum text-sm text-ink-gray-7">{{ formatPercent(heroSharePct(group.stock_value as number)) }}</p>
                   </div>
                 </div>
-
-                <!-- Compact KPI stat grid (2 rows × 3 cols) — replaces global KPI strip -->
-                <div>
-                  <p class="text-xs font-medium uppercase tracking-wider text-ink-gray-6 mb-2">Inventory Health Indicators</p>
-                  <div class="grid grid-cols-3 gap-px rounded-lg overflow-hidden bg-surface-gray-3 border border-outline-gray-1">
-                    <KpiCard
-                      label="Health Score"
-                      :value="asNumber(stockOverview.health_score)"
-                      :severity="stockOverview.health_score != null ? scoreSeverity(stockOverview.health_score as number, { good: 80, warn: 60, higherIsBetter: true }) : 'none'"
-                      sublabel="0–100 scale"
-                      variant="tile"
-                    />
-                    <KpiCard
-                      label="Active SKUs"
-                      :value="formatCount(stockOverview.total_skus as number)"
-                      variant="tile"
-                      :clickable="true"
-                      @click="openDetail('Active SKUs', 'total_skus')"
-                    />
-                    <KpiCard
-                      label="Stock Value"
-                      :amount="asNumber(stockOverview.total_value)"
-                      :currency="baseCurrency"
-                      variant="tile"
-                    />
-                    <KpiCard
-                      label="Out of Stock"
-                      :value="formatCount(stockOverview.out_of_stock_count as number)"
-                      :sublabel="oosSubLabel"
-                      :severity="(stockOverview.out_of_stock_count as number) > 0 ? 'high' : 'none'"
-                      variant="tile"
-                      :clickable="true"
-                      @click="openDetail('Out of Stock Items', 'out_of_stock_items')"
-                    />
-                    <KpiCard
-                      label="Low Stock"
-                      :value="formatCount(stockOverview.low_stock_count as number)"
-                      :severity="(stockOverview.low_stock_count as number) > 0 ? 'medium' : 'none'"
-                      variant="tile"
-                      :clickable="true"
-                      @click="openDetail('Low Stock Items', 'low_stock_items')"
-                    />
-                    <KpiCard
-                      label="Overstock"
-                      :value="formatCount(stockOverview.overstock_count as number)"
-                      :severity="(stockOverview.overstock_count as number) > 0 ? 'low' : 'none'"
-                      variant="tile"
-                      :clickable="true"
-                      @click="openDetail('Overstock Items', 'overstock_items')"
-                    />
-                  </div>
-                </div>
-
-              </div><!-- end left column -->
-
-              <!-- Right 1/3: Attention rail (ranked by consequence) -->
-              <div class="bg-surface-white border border-outline-gray-1 rounded-lg overflow-hidden flex flex-col">
-                <div class="px-4 py-3 border-b border-outline-gray-1">
-                  <SectionHeader variant="caption" title="Needs Attention" hint="ranked by consequence" :level="3" />
-                </div>
-
-                <!-- 1. Out of stock -->
-                <div v-if="(stockOverview.out_of_stock_count as number) > 0" class="px-4 py-3 border-b border-outline-gray-1">
-                  <div class="flex items-center gap-2 mb-1.5">
-                    <Badge v-bind="severityBadge('high')" label="HIGH" size="sm" />
-                    <span class="text-sm font-semibold text-ink-red-4">{{ formatCount(stockOverview.out_of_stock_count as number) }} SKUs out of stock</span>
-                  </div>
-                  <p class="text-xs text-ink-gray-6 leading-relaxed">{{ oosDescription }}</p>
-                  <Button size="sm" variant="ghost" class="mt-1 -ml-2" @click="openDetail('Out of Stock Items', 'out_of_stock_items')">View out-of-stock items ↗</Button>
-                </div>
-
-                <!-- 2. Reorder queue -->
-                <div v-if="reorderTotal !== undefined && reorderTotal > 0" class="px-4 py-3 border-b border-outline-gray-1">
-                  <div class="flex items-center gap-2 mb-1.5">
-                    <Badge v-bind="severityBadge('high')" label="HIGH" size="sm" />
-                    <span class="text-sm font-semibold text-ink-red-4">{{ formatCount(reorderTotal) }} items need reorder</span>
-                  </div>
-                  <p class="text-xs text-ink-gray-6 leading-relaxed">
-                    {{ reorderSubLabel }}.
-                    <template v-if="reorderRows[0]">
-                      {{ String((reorderRows[0] as Record<string, unknown>).item_name ?? (reorderRows[0] as Record<string, unknown>).item_code) }}:
-                      {{ formatCount(asNumber((reorderRows[0] as Record<string, unknown>).current_stock)) }} on-hand,
-                      {{ formatCount(asNumber((reorderRows[0] as Record<string, unknown>).avg_daily_demand), { decimals: 1 }) }}/day.
-                    </template>
-                  </p>
-                  <Button size="sm" variant="ghost" class="mt-1 -ml-2" @click="openDetail('Items Needing Reorder', 'reorder_items')">View reorder list ↗</Button>
-                </div>
-
-                <!-- 3. Pending POs -->
-                <div v-if="pendingTotal !== undefined && pendingTotal > 0" class="px-4 py-3 border-b border-outline-gray-1">
-                  <div class="flex items-center gap-2 mb-1.5">
-                    <Badge v-bind="severityBadge('medium')" label="WARN" size="sm" />
-                    <span class="text-sm font-semibold text-ink-gray-9">{{ formatCount(pendingTotal) }} POs pending</span>
-                  </div>
-                  <p class="text-xs text-ink-gray-6 leading-relaxed">
-                    <template v-if="pendingRows[0]">
-                      Oldest: {{ String((pendingRows[0] as Record<string, unknown>).supplier_name ?? (pendingRows[0] as Record<string, unknown>).supplier) }}
-                      {{ money(asNumber((pendingRows[0] as Record<string, unknown>).grand_total)) }}
-                      ({{ (pendingRows[0] as Record<string, unknown>).days_pending }} days pending).
-                    </template>
-                  </p>
-                  <Button size="sm" variant="ghost" class="mt-1 -ml-2" @click="goToTab('procurement')">View Procurement tab ↗</Button>
-                </div>
-
-                <!-- 4. Low stock -->
-                <div v-if="(stockOverview.low_stock_count as number) > 0" class="px-4 py-3 border-b border-outline-gray-1">
-                  <div class="flex items-center gap-2 mb-1.5">
-                    <Badge v-bind="severityBadge('medium')" label="WARN" size="sm" />
-                    <span class="text-sm font-semibold text-ink-gray-9">{{ formatCount(stockOverview.low_stock_count as number) }} low-stock items</span>
-                  </div>
-                  <p class="text-xs text-ink-gray-6 leading-relaxed">
-                    Below 14 days of supply.
-                    <template v-if="lowStockTop">
-                      {{ String(lowStockTop.item_name ?? lowStockTop.item_code) }}:
-                      {{ formatCount(asNumber(lowStockTop.current_stock)) }} units vs
-                      {{ formatCount(asNumber(lowStockTop.avg_daily_demand), { decimals: 1 }) }}/day.
-                    </template>
-                  </p>
-                  <Button size="sm" variant="ghost" class="mt-1 -ml-2" @click="openDetail('Low Stock Items', 'low_stock_items')">View low-stock items ↗</Button>
-                </div>
-
-                <!-- 5. Aging risk -->
-                <div v-if="agingRiskCount > 0" class="px-4 py-3 border-b border-outline-gray-1">
-                  <div class="flex items-center gap-2 mb-1.5">
-                    <Badge v-bind="severityBadge('medium')" label="WARN" size="sm" />
-                    <span class="text-sm font-semibold text-ink-gray-9">{{ agingRiskCount }} items aged 181+ days</span>
-                  </div>
-                  <p class="text-xs text-ink-gray-6 leading-relaxed">
-                    {{ money(agingRiskValue) }} at write-off risk.
-                    <template v-if="(agingAnalysis.oldest_items as Record<string, unknown>[] | undefined)?.[0]">
-                      Oldest: {{ String((agingAnalysis.oldest_items as Record<string, unknown>[])[0].item_name ?? (agingAnalysis.oldest_items as Record<string, unknown>[])[0].item_code) }}
-                      ({{ (agingAnalysis.oldest_items as Record<string, unknown>[])[0].avg_age_days }} days).
-                    </template>
-                  </p>
-                  <Button size="sm" variant="ghost" class="mt-1 -ml-2" @click="goToTab('aging')">View Aging (FIFO) tab ↗</Button>
-                </div>
-
-                <!-- 6. Dead stock status -->
-                <div class="px-4 py-3 border-b border-outline-gray-1">
-                  <div class="flex items-center gap-2 mb-1.5">
-                    <Badge
-                      v-bind="severityBadge((deadStock.total_value as number) > 0 ? 'medium' : 'none')"
-                      :label="(deadStock.total_value as number) > 0 ? 'WARN' : 'CLEAR'"
-                      size="sm"
-                    />
-                    <span class="text-sm font-semibold text-ink-gray-9">Dead stock: {{ money(asNumber(deadStock.total_value)) }}</span>
-                  </div>
-                  <p class="text-xs text-ink-gray-6 leading-relaxed">
-                    <template v-if="(deadStock.total_value as number) > 0">
-                      {{ formatCount(deadStock.total_items as number) }} items with no sales in 180+ days.
-                    </template>
-                    <template v-else>Zero items with no sales in 180+ days.</template>
-                  </p>
-                </div>
-
-                <!-- Turnover context footer -->
-                <div class="mt-auto px-4 py-3 bg-surface-gray-1 border-t border-outline-gray-1">
-                  <p class="text-xs font-medium uppercase tracking-wider text-ink-gray-6 mb-2">Turnover Context</p>
-                  <div class="space-y-1.5">
-                    <div class="flex justify-between items-baseline">
-                      <span class="text-xs text-ink-gray-6">Turnover Ratio ({{ windowText }})</span>
-                      <span class="text-sm font-semibold text-ink-gray-9 tabular-nums">{{ suffixed(turnoverAnalysis.overall_turnover_ratio, '×') }}</span>
-                    </div>
-                    <div class="flex justify-between items-baseline">
-                      <span class="text-xs text-ink-gray-6">Days Sales Inventory</span>
-                      <span class="text-sm font-semibold text-ink-gray-9 tabular-nums">{{ suffixed(turnoverAnalysis.days_sales_inventory, ' days') }}</span>
-                    </div>
-                    <div class="flex justify-between items-baseline">
-                      <span class="text-xs text-ink-gray-6">COGS ({{ windowText }})</span>
-                      <span class="text-sm font-semibold text-ink-gray-9 tabular-nums">{{ money(asNumber(turnoverAnalysis.cogs_12m)) }}</span>
-                    </div>
-                  </div>
-                  <Button size="sm" variant="ghost" class="mt-2 -ml-2" @click="goToTab('turnover')">Full analysis in Turnover tab ↗</Button>
-                </div>
-              </div><!-- end attention rail -->
-
-            </div><!-- end 3-col grid -->
-          </div>
+                <p v-if="!heroGroups.length" class="py-4 text-center text-sm text-ink-gray-7">No in-stock items</p>
+              </div>
+              <ShowAllRow v-model="expanded.hero" :total="heroGroups.length" :limit="5" class="-mx-5 -mb-5" />
+            </template>
+          </OverviewTemplate>
 
           <!-- Warehouses & Transfers -->
           <div v-if="activeTab === 'warehouses'">
-            <TabBrief class="mb-6" :brief="tabBriefs.warehouses" :as-of="inventoryData?.generated_at" />
+            <InsightBanner class="mb-6" :brief="tabBriefs.warehouses" />
+            <StatStrip class="mb-6" :items="warehouseStrip" :currency="baseCurrency" />
+            <AttentionList class="mb-6" v-if="briefActionItems(tabBriefs.warehouses).length" :items="briefActionItems(tabBriefs.warehouses)" title="Next steps" :level="2" />
           <div>
             <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              <!-- Warehouse Stock -->
-              <div class="lg:col-span-2">
-                <SectionHeader variant="caption" title="Stock by Warehouse" :level="3" />
-                <div class="mt-4 bg-surface-white rounded-lg border border-outline-gray-1 overflow-hidden">
-                  <table class="w-full text-sm">
-                    <thead class="bg-surface-gray-1">
-                      <tr>
-                        <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Warehouse</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Items</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">On hand</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Reserved</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">On order</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Value</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">% Total</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr
-                        v-for="(wh, idx) in warehouseAnalysis.by_warehouse as unknown[]"
-                        :key="idx"
-                        class="border-b border-outline-gray-1 hover:bg-surface-gray-1 cursor-pointer"
-                        role="button"
-                        tabindex="0"
-                        @click="openWarehouse(wh)"
-                        @keydown.enter="openWarehouse(wh)"
-                        @keydown.space.prevent="openWarehouse(wh)"
-                      >
-                        <td class="px-4 py-2 font-medium text-ink-gray-9 truncate max-w-[200px]">{{ (wh as Record<string, unknown>).warehouse }}</td>
-                        <td class="px-4 py-2 text-right text-ink-gray-6">{{ formatCount((wh as Record<string, unknown>).item_count as number) }}</td>
-                        <td class="px-4 py-2 text-right text-ink-gray-6">{{ formatCount(Number((wh as Record<string, unknown>).total_qty)) }}</td>
-                        <td class="px-4 py-2 text-right text-ink-gray-6">{{ formatCount(Number((wh as Record<string, unknown>).reserved_qty)) }}</td>
-                        <td class="px-4 py-2 text-right text-ink-gray-6">{{ formatCount(Number((wh as Record<string, unknown>).ordered_qty)) }}</td>
-                        <td class="px-4 py-2 text-right font-bold text-ink-gray-9">{{ money((wh as Record<string, unknown>).stock_value as number) }}</td>
-                        <td class="px-4 py-2 text-right">
-                          <div class="flex items-center justify-end gap-2">
-                            <div class="w-16 bg-surface-gray-2 rounded-full h-2">
-                              <div class="bg-surface-blue-3 h-2 rounded-full"
-                                   :style="{ width: `${(wh as Record<string, unknown>).pct_of_total}%` }"
-                                   role="img"
-                                   :aria-label="`${formatPercent((wh as Record<string, unknown>).pct_of_total as number)} of total`"></div>
-                            </div>
-                            <span class="text-xs text-ink-gray-6">{{ formatPercent((wh as Record<string, unknown>).pct_of_total as number) }}</span>
-                          </div>
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-
-                <!-- Summary -->
-                <div class="mt-4 grid grid-cols-2 gap-4">
-                  <KpiCard
-                    label="Total Warehouses"
-                    :value="asNumber(warehouseAnalysis.total_warehouses)"
-                    variant="tile"
-                  />
-                  <KpiCard
-                    label="Total Stock Value"
-                    :amount="asNumber(warehouseAnalysis.total_stock_value)"
-                    :currency="baseCurrency"
-                    variant="tile"
-                  />
-                </div>
-              </div>
-
               <!-- Transfer Recommendations -->
               <div>
-                <SectionHeader variant="caption" title="Transfer Recommendations" :level="3"
-                               hint="Suggested transfers to balance inventory" />
+                <SectionHeader variant="caption" title="Transfer recommendations" :level="2"
+                               :hint="`Suggested transfers to balance inventory, snapshot ${snapshotDate}`" />
                 <div v-if="(transferRecommendations as unknown[]).length > 0" class="mt-4 space-y-3">
                   <div
                     v-for="(rec, idx) in (transferRecommendations as unknown[]).slice(0, 8)"
                     :key="idx"
-                    class="bg-surface-white rounded-lg border border-outline-gray-1 p-4 hover:shadow-md transition-shadow motion-reduce:transition-none"
+                    class="bg-surface-white rounded-lg border border-outline-gray-1 p-4 transition-shadow motion-reduce:transition-none"
                   >
                     <div class="flex items-center justify-between mb-2">
                       <span class="font-medium text-ink-gray-9 truncate max-w-[200px]"
                             :title="(rec as Record<string, unknown>).item_name as string">
                         {{ (rec as Record<string, unknown>).item_code }}
                       </span>
-                      <Badge v-bind="severityBadge(prioritySeverity((rec as Record<string, unknown>).priority as string))"
-                        :label="(rec as Record<string, unknown>).priority as string" size="sm" />
+                      <StatusDot :severity="prioritySeverity((rec as Record<string, unknown>).priority as string)"
+                                 :label="String((rec as Record<string, unknown>).priority ?? '')" />
                     </div>
-                    <div class="flex items-center gap-2 text-sm text-ink-gray-6">
+                    <div class="flex items-center gap-2 text-sm text-ink-gray-7">
                       <span class="truncate max-w-[100px]"
                             :title="(rec as Record<string, unknown>).from_warehouse as string">
                         {{ (rec as Record<string, unknown>).from_warehouse }}
@@ -871,645 +838,571 @@ const breadcrumbs = [
                       </span>
                     </div>
                     <div class="mt-2 flex justify-between items-center">
-                      <span class="text-xs text-ink-gray-6">{{ (rec as Record<string, unknown>).reason }}</span>
+                      <span class="text-xs text-ink-gray-7">{{ (rec as Record<string, unknown>).reason }}</span>
                       <span class="text-sm font-bold text-ink-gray-9">{{ formatCount((rec as Record<string, unknown>).recommended_qty as number) }} units</span>
                     </div>
                   </div>
                 </div>
                 <div v-else class="mt-4 text-center py-8 bg-surface-gray-1 rounded-lg border border-outline-gray-1">
                   <ArrowRightLeft class="w-8 h-8 mx-auto text-ink-gray-5" aria-hidden="true" />
-                  <p class="mt-2 text-ink-gray-6">No transfer recommendations</p>
-                  <p class="text-sm text-ink-gray-6">Stock is well-balanced across warehouses</p>
+                  <p class="mt-2 text-ink-gray-7">No transfer recommendations</p>
+                  <p class="text-sm text-ink-gray-7">Stock is well-balanced across warehouses</p>
                 </div>
               </div>
+              <!-- Warehouse Stock -->
+              <div class="lg:col-span-2">
+                <SectionHeader variant="caption" title="Stock by warehouse" :hint="`Snapshot ${snapshotDate}, ${baseCurrency ?? ''}. Bar spans 0 to 100% of total stock value`" :level="2" />
+                <div class="mt-4 bg-surface-white rounded-lg border border-outline-gray-1 overflow-hidden">
+                  <List class="list-row-px-4 text-sm" :columns="['minmax(0,1.6fr)', 'minmax(0,0.7fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,1.1fr)', '8rem']">
+                    <ListHeader class="bg-surface-gray-1">
+                      <ListHeaderCell class="text-ink-gray-7">Warehouse</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">Items</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">On hand, units</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">Reserved, units</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">On order, units</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">Stock value</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">Share of total stock value, %</ListHeaderCell>
+                    </ListHeader>
+                    <ListRows :items="capRows('warehouses', warehouseAnalysis.by_warehouse as unknown[])" :row-key="(_, i) => i" v-slot="{ item: wh }">
+                      <ListRow class="py-2" @click="openWarehouse(wh)">
+                        <ListCell class="font-medium text-ink-gray-9"><span class="truncate">{{ (wh as Record<string, unknown>).warehouse }}</span></ListCell>
+                        <ListCell class="tnum justify-end text-ink-gray-7">{{ formatCount((wh as Record<string, unknown>).item_count as number) }}</ListCell>
+                        <ListCell class="tnum justify-end text-ink-gray-7">{{ formatCount(Number((wh as Record<string, unknown>).total_qty)) }}</ListCell>
+                        <ListCell class="tnum justify-end text-ink-gray-7">{{ formatCount(Number((wh as Record<string, unknown>).reserved_qty)) }}</ListCell>
+                        <ListCell class="tnum justify-end text-ink-gray-7">{{ formatCount(Number((wh as Record<string, unknown>).ordered_qty)) }}</ListCell>
+                        <ListCell class="tnum justify-end font-bold text-ink-gray-9">{{ money((wh as Record<string, unknown>).stock_value as number) }}</ListCell>
+                        <ListCell class="justify-end">
+                          <div class="flex items-center justify-end gap-2">
+                            <div class="w-24 bg-surface-gray-2 h-2">
+                              <div class="bg-accent h-2"
+                                   :style="{ width: `${(wh as Record<string, unknown>).pct_of_total}%` }"
+                                   role="img"
+                                   :aria-label="`${formatPercent((wh as Record<string, unknown>).pct_of_total as number)} of total`"></div>
+                            </div>
+                            <span class="tnum text-xs text-ink-gray-7">{{ formatPercent((wh as Record<string, unknown>).pct_of_total as number) }}</span>
+                          </div>
+                        </ListCell>
+                      </ListRow>
+                    </ListRows>
+                  </List>
+                  <ShowAllRow v-model="expanded.warehouses" :total="(warehouseAnalysis.by_warehouse as unknown[] | undefined)?.length ?? 0" />
+                </div>
+
+              </div>
+
             </div>
 
             <!-- Multi-Warehouse Items -->
             <div class="mt-6">
-              <SectionHeader variant="caption" title="Items in Multiple Warehouses" :level="3" />
+              <SectionHeader variant="caption" title="Items held in more than one warehouse" :hint="`Snapshot ${snapshotDate}, 10 items with the most warehouses`" :level="2" />
               <div class="mt-4 bg-surface-white rounded-lg border border-outline-gray-1 overflow-hidden">
-                <table class="w-full text-sm">
-                  <thead class="bg-surface-gray-1">
-                    <tr>
-                      <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Item Code</th>
-                      <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Item Name</th>
-                      <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Warehouses</th>
-                      <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Total Qty</th>
-                      <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Distribution</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr
-                      v-for="(item, idx) in (warehouseAnalysis.multi_warehouse_items as unknown[])?.slice(0, 10)"
-                      :key="idx"
-                      class="border-b border-outline-gray-1 hover:bg-surface-gray-1"
-                    >
-                      <td class="px-4 py-2 font-medium text-ink-gray-9">{{ (item as Record<string, unknown>).item_code }}</td>
-                      <td class="px-4 py-2 text-ink-gray-6 truncate max-w-[150px]">{{ (item as Record<string, unknown>).item_name }}</td>
-                      <td class="px-4 py-2 text-right">
-                        <Badge v-bind="severityBadge('none')"
-                               :label="String((item as Record<string, unknown>).warehouse_count)" size="sm" />
-                      </td>
-                      <td class="px-4 py-2 text-right font-bold text-ink-gray-9">{{ formatCount((item as Record<string, unknown>).total_qty as number) }}</td>
-                      <td class="px-4 py-2 text-xs text-ink-gray-6 truncate max-w-[200px]"
-                          :title="((item as Record<string, unknown>).distribution as string) || undefined">
-                        {{ (item as Record<string, unknown>).distribution || NO_VALUE }}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
+                <List class="list-row-px-4 text-sm" :columns="['minmax(0,1fr)', 'minmax(0,1.4fr)', 'minmax(0,0.8fr)', 'minmax(0,0.8fr)', 'minmax(0,1.6fr)']">
+                  <ListHeader class="bg-surface-gray-1">
+                    <ListHeaderCell class="text-ink-gray-7">Item code</ListHeaderCell>
+                    <ListHeaderCell class="text-ink-gray-7">Item name</ListHeaderCell>
+                    <ListHeaderCell class="justify-end text-ink-gray-7">Warehouses</ListHeaderCell>
+                    <ListHeaderCell class="justify-end text-ink-gray-7">Total, units</ListHeaderCell>
+                    <ListHeaderCell class="text-ink-gray-7">Distribution</ListHeaderCell>
+                  </ListHeader>
+                  <ListRows :items="(warehouseAnalysis.multi_warehouse_items as unknown[])?.slice(0, 10) ?? []" :row-key="(_, i) => i" v-slot="{ item }">
+                    <ListRow class="py-2">
+                      <ListCell class="font-medium text-ink-gray-9"><span class="truncate">{{ (item as Record<string, unknown>).item_code }}</span></ListCell>
+                      <ListCell class="text-ink-gray-7"><span class="truncate">{{ (item as Record<string, unknown>).item_name }}</span></ListCell>
+                      <ListCell class="tnum justify-end text-ink-gray-7">
+                        {{ formatCount((item as Record<string, unknown>).warehouse_count as number) }}
+                      </ListCell>
+                      <ListCell class="tnum justify-end font-bold text-ink-gray-9">{{ formatCount((item as Record<string, unknown>).total_qty as number) }}</ListCell>
+                      <ListCell class="text-xs text-ink-gray-7"
+                                :title="((item as Record<string, unknown>).distribution as string) || undefined">
+                        <span class="truncate">{{ (item as Record<string, unknown>).distribution || NO_VALUE }}</span>
+                      </ListCell>
+                    </ListRow>
+                  </ListRows>
+                </List>
               </div>
             </div>
           </div>
-          <TabActions class="mt-6" :actions="tabBriefs.warehouses?.actions" />
 
           </div>
 
           <!-- Turnover Tab -->
           <div v-if="activeTab === 'turnover'">
-            <TabBrief class="mb-6" :brief="tabBriefs.turnover" :as-of="inventoryData?.generated_at" />
+            <InsightBanner class="mb-6" :brief="tabBriefs.turnover" />
             <StatStrip class="mb-6" :items="turnoverStrip" :currency="baseCurrency" />
+            <AttentionList class="mb-6" v-if="briefActionItems(tabBriefs.turnover).length" :items="briefActionItems(tabBriefs.turnover)" title="Next steps" :level="2" />
+
+            <div v-if="stockValueConfig || turnsConfig" class="mb-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
+              <div v-if="stockValueConfig" class="min-w-0">
+                <SectionHeader title="Stock value by month" :hint="`Month-end value in ${baseCurrency ?? ''}, actual in front of the same month a year earlier where the ledger reaches back`" :level="2" class="mb-3" />
+                <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-4">
+                  <IntelligenceChart class="h-60" :config="stockValueConfig" :value-format="(v) => money(v)" />
+                </div>
+              </div>
+              <div v-if="turnsConfig" class="min-w-0">
+                <SectionHeader title="Stock turns by month" hint="Month COGS ÷ average of opening and closing stock value, annualised. The running month is left out; the strip above uses a daily average over the whole window" :level="2" class="mb-3" />
+                <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-4">
+                  <IntelligenceChart class="h-60" :config="turnsConfig" :value-format="(v) => `${formatCount(v, { decimals: 1 })}×`" />
+                </div>
+              </div>
+            </div>
 
             <!-- Turnover by Product Group -->
-            <SectionHeader variant="caption" title="Turnover by Product Group" :level="3" />
+            <SectionHeader variant="caption" title="Stock turns by item group" :hint="`Sales and COGS over the last ${windowText}, stock value at period end, ${baseCurrency ?? ''}`" :level="2" />
             <div class="mt-4 bg-surface-white rounded-lg border border-outline-gray-1 overflow-x-auto">
-              <table class="w-full text-sm">
-                <thead class="bg-surface-gray-1">
-                  <tr>
-                    <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Item Group</th>
-                    <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Sales ({{ windowText }})</th>
-                    <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">COGS ({{ windowText }})</th>
-                    <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Inventory Value</th>
-                    <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">ITR</th>
-                    <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">DSI</th>
-                    <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">GM%</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr
-                    v-for="row in turnoverRows"
-                    :key="row.group"
-                    class="border-b border-outline-gray-1 hover:bg-surface-gray-1"
-                  >
-                    <td class="px-4 py-2 font-medium text-ink-gray-9">{{ row.group }}</td>
-                    <td class="tnum px-4 py-2 text-right text-ink-gray-6">{{ money(row.sales) }}</td>
-                    <td class="tnum px-4 py-2 text-right text-ink-gray-6">{{ money(row.cogs) }}</td>
-                    <td class="tnum px-4 py-2 text-right text-ink-gray-6">{{ money(row.stock) }}</td>
-                    <td class="tnum px-4 py-2 text-right font-bold text-ink-gray-9">{{ suffixed(row.itr, 'x') }}</td>
-                    <td class="tnum px-4 py-2 text-right text-ink-gray-6">{{ suffixed(row.dsi, ' days') }}</td>
-                    <td class="tnum px-4 py-2 text-right text-ink-gray-6">{{ suffixed(row.gm, '%') }}</td>
-                  </tr>
-                  <tr class="bg-surface-gray-1 font-semibold text-ink-gray-9">
-                    <td class="px-4 py-2">{{ turnoverTotal.group }}</td>
-                    <td class="tnum px-4 py-2 text-right">{{ money(turnoverTotal.sales) }}</td>
-                    <td class="tnum px-4 py-2 text-right">{{ money(turnoverTotal.cogs) }}</td>
-                    <td class="tnum px-4 py-2 text-right">{{ money(turnoverTotal.stock) }}</td>
-                    <td class="tnum px-4 py-2 text-right">{{ suffixed(turnoverTotal.itr, 'x') }}</td>
-                    <td class="tnum px-4 py-2 text-right">{{ suffixed(turnoverTotal.dsi, ' days') }}</td>
-                    <td class="tnum px-4 py-2 text-right">{{ suffixed(turnoverTotal.gm, '%') }}</td>
-                  </tr>
-                </tbody>
-              </table>
+              <List class="list-row-px-4 min-w-[760px] text-sm" :columns="['minmax(0,1.4fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,0.7fr)', 'minmax(0,0.9fr)', 'minmax(0,0.7fr)']">
+                <ListHeader class="bg-surface-gray-1">
+                  <ListHeaderCell class="text-ink-gray-7">Item group</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-ink-gray-7">Sales</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-ink-gray-7">COGS</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-ink-gray-7">Stock value</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-ink-gray-7">Stock turns, ×</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-ink-gray-7">Days of sales in stock</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-ink-gray-7">Gross margin, %</ListHeaderCell>
+                </ListHeader>
+                <ListRows :items="capRows('turnover', turnoverRows)" row-key="group" v-slot="{ item: row }">
+                  <ListRow class="py-2">
+                    <ListCell class="font-medium text-ink-gray-9"><span class="truncate">{{ row.group }}</span></ListCell>
+                    <ListCell class="tnum justify-end text-ink-gray-7">{{ money(row.sales) }}</ListCell>
+                    <ListCell class="tnum justify-end text-ink-gray-7">{{ money(row.cogs) }}</ListCell>
+                    <ListCell class="tnum justify-end text-ink-gray-7">{{ money(row.stock) }}</ListCell>
+                    <ListCell class="tnum justify-end font-bold text-ink-gray-9">{{ suffixed(row.itr, '×') }}</ListCell>
+                    <ListCell class="tnum justify-end text-ink-gray-7">{{ fmtDays(row.dsi) }}</ListCell>
+                    <ListCell class="tnum justify-end text-ink-gray-7">{{ suffixed(row.gm, '%') }}</ListCell>
+                  </ListRow>
+                </ListRows>
+                <ListRow class="bg-surface-gray-1 py-2 font-semibold text-ink-gray-9">
+                  <ListCell>{{ turnoverTotal.group }}</ListCell>
+                  <ListCell class="tnum justify-end">{{ money(turnoverTotal.sales) }}</ListCell>
+                  <ListCell class="tnum justify-end">{{ money(turnoverTotal.cogs) }}</ListCell>
+                  <ListCell class="tnum justify-end">{{ money(turnoverTotal.stock) }}</ListCell>
+                  <ListCell class="tnum justify-end">{{ suffixed(turnoverTotal.itr, '×') }}</ListCell>
+                  <ListCell class="tnum justify-end">{{ fmtDays(turnoverTotal.dsi) }}</ListCell>
+                  <ListCell class="tnum justify-end">{{ suffixed(turnoverTotal.gm, '%') }}</ListCell>
+                </ListRow>
+              </List>
+              <ShowAllRow v-model="expanded.turnover" :total="turnoverRows.length" />
             </div>
 
             <div class="mt-6 grid grid-cols-1 lg:grid-cols-2 gap-6">
               <!-- Fast Moving -->
               <div class="min-w-0">
-                <SectionHeader variant="caption" :title="`Fast Moving Items (${windowText})`" :level="3" />
+                <SectionHeader variant="caption" title="Fast moving items" :hint="`Last ${windowText}, ${baseCurrency ?? ''}`" :level="2" />
                 <div class="mt-4 bg-surface-white rounded-lg border border-outline-gray-1 overflow-x-auto">
-                  <table class="w-full text-sm">
-                    <thead class="bg-surface-gray-1">
-                      <tr>
-                        <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Item</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Qty Sold</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Sales Value</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Stock Now</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr
-                        v-for="(item, idx) in (turnoverAnalysis.fast_moving as Record<string, unknown>[])"
-                        :key="idx"
-                        class="border-b border-outline-gray-1 hover:bg-surface-gray-1"
-                      >
-                        <td class="px-4 py-2">
-                          <p class="font-medium text-ink-gray-9">{{ item.item_code }}</p>
-                          <p class="truncate max-w-[200px] text-xs text-ink-gray-6">{{ item.item_name }}</p>
-                        </td>
-                        <td class="tnum px-4 py-2 text-right font-bold text-ink-gray-9">{{ formatCount(item.qty_sold as number) }}</td>
-                        <td class="tnum px-4 py-2 text-right text-ink-gray-6">{{ money(item.sales_value as number) }}</td>
-                        <td class="tnum px-4 py-2 text-right text-ink-gray-6">{{ formatCount(item.current_stock as number) }}</td>
-                      </tr>
-                    </tbody>
-                  </table>
+                  <List class="list-row-px-4 min-w-[420px] text-sm" :columns="['minmax(0,1.6fr)', 'minmax(0,0.8fr)', 'minmax(0,1fr)', 'minmax(0,0.9fr)']">
+                    <ListHeader class="bg-surface-gray-1">
+                      <ListHeaderCell class="text-ink-gray-7">Item</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">Sold, units</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">Sales value</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">Stock now, units</ListHeaderCell>
+                    </ListHeader>
+                    <ListRows :items="(turnoverAnalysis.fast_moving as Record<string, unknown>[])" :row-key="(_, i) => i" v-slot="{ item }">
+                      <ListRow class="py-2">
+                        <ListCell>
+                          <div class="min-w-0">
+                            <p class="font-medium text-ink-gray-9">{{ item.item_code }}</p>
+                            <p class="truncate text-xs text-ink-gray-7">{{ item.item_name }}</p>
+                          </div>
+                        </ListCell>
+                        <ListCell class="tnum justify-end font-bold text-ink-gray-9">{{ formatCount(item.qty_sold as number) }}</ListCell>
+                        <ListCell class="tnum justify-end text-ink-gray-7">{{ money(item.sales_value as number) }}</ListCell>
+                        <ListCell class="tnum justify-end text-ink-gray-7">{{ formatCount(item.current_stock as number) }}</ListCell>
+                      </ListRow>
+                    </ListRows>
+                  </List>
                 </div>
               </div>
 
               <!-- Slow Moving -->
               <div class="min-w-0">
-                <SectionHeader variant="caption" :title="`Slow Moving Items (${windowText})`" :level="3" />
+                <SectionHeader variant="caption" title="Slow moving items" :hint="`Last ${windowText}, ${baseCurrency ?? ''}`" :level="2" />
                 <div class="mt-4 bg-surface-white rounded-lg border border-outline-gray-1 overflow-x-auto">
-                  <table class="w-full text-sm">
-                    <thead class="bg-surface-gray-1">
-                      <tr>
-                        <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Item</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">On Hand</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Valuation Rate</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Stock Value</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr
-                        v-for="(item, idx) in (turnoverAnalysis.slow_moving as Record<string, unknown>[])"
-                        :key="idx"
-                        class="border-b border-outline-gray-1 hover:bg-surface-gray-1"
-                      >
-                        <td class="px-4 py-2">
-                          <p class="font-medium text-ink-gray-9">{{ item.item_code }}</p>
-                          <p class="truncate max-w-[200px] text-xs text-ink-gray-6">{{ item.item_name }}</p>
-                        </td>
-                        <td class="tnum px-4 py-2 text-right text-ink-gray-6">{{ formatCount(item.current_stock as number) }}</td>
-                        <td class="tnum px-4 py-2 text-right text-ink-gray-6">{{ money(item.valuation_rate as number) }}</td>
-                        <td class="tnum px-4 py-2 text-right font-bold text-ink-gray-9">{{ money(item.stock_value as number) }}</td>
-                      </tr>
-                    </tbody>
-                  </table>
+                  <List class="list-row-px-4 min-w-[420px] text-sm" :columns="['minmax(0,1.6fr)', 'minmax(0,0.8fr)', 'minmax(0,1fr)', 'minmax(0,1fr)']">
+                    <ListHeader class="bg-surface-gray-1">
+                      <ListHeaderCell class="text-ink-gray-7">Item</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">On hand, units</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">Valuation rate per unit</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">Stock value</ListHeaderCell>
+                    </ListHeader>
+                    <ListRows :items="(turnoverAnalysis.slow_moving as Record<string, unknown>[])" :row-key="(_, i) => i" v-slot="{ item }">
+                      <ListRow class="py-2">
+                        <ListCell>
+                          <div class="min-w-0">
+                            <p class="font-medium text-ink-gray-9">{{ item.item_code }}</p>
+                            <p class="truncate text-xs text-ink-gray-7">{{ item.item_name }}</p>
+                          </div>
+                        </ListCell>
+                        <ListCell class="tnum justify-end text-ink-gray-7">{{ formatCount(item.current_stock as number) }}</ListCell>
+                        <ListCell class="tnum justify-end text-ink-gray-7">{{ money(item.valuation_rate as number) }}</ListCell>
+                        <ListCell class="tnum justify-end font-bold text-ink-gray-9">{{ money(item.stock_value as number) }}</ListCell>
+                      </ListRow>
+                    </ListRows>
+                  </List>
                 </div>
               </div>
             </div>
-            <TabActions class="mt-6" :actions="tabBriefs.turnover?.actions" />
           </div>
 
           <!-- ABC/XYZ Tab -->
-          <div v-if="activeTab === 'abc-xyz'">
-            <TabBrief class="mb-6" :brief="tabBriefs['abc-xyz']" :as-of="inventoryData?.generated_at" />
-            <div v-if="abcXyz">
-              <!-- Summary Cards -->
-              <div class="grid grid-cols-2 md:grid-cols-3 wide:grid-cols-6 gap-4 mb-6">
-                <KpiCard label="Class A Items" :value="formatCount(abcXyz.summary?.a_count as number)"
-                         :sublabel="`High value, ${abcShare.A ?? NO_VALUE}`" />
-                <KpiCard label="Class B Items" :value="formatCount(abcXyz.summary?.b_count as number)"
-                         :sublabel="`Medium value, ${abcShare.B ?? NO_VALUE}`" />
-                <KpiCard label="Class C Items" :value="formatCount(abcXyz.summary?.c_count as number)"
-                         :sublabel="`Low value, ${abcShare.C ?? NO_VALUE}`" />
-                <KpiCard label="Class X Items" :value="formatCount(abcXyz.summary?.x_count as number)"
-                         sublabel="Stable Demand" />
-                <KpiCard label="Class Y Items" :value="formatCount(abcXyz.summary?.y_count as number)"
-                         sublabel="Variable Demand" />
-                <KpiCard label="Class Z Items" :value="formatCount(abcXyz.summary?.z_count as number)"
-                         sublabel="Irregular Demand" />
-              </div>
-
-              <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div v-if="activeTab === 'abc-xyz'" class="flex min-w-0 flex-col gap-6">
+            <InsightBanner :brief="tabBriefs['abc-xyz']" />
+            <AttentionList v-if="briefActionItems(tabBriefs['abc-xyz']).length" :items="briefActionItems(tabBriefs['abc-xyz'])" title="Next steps" :level="2" />
+            <div v-if="abcXyz" class="flex min-w-0 flex-col gap-6">
+              <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
                 <!-- ABC/XYZ Matrix -->
-                <div>
-                  <SectionHeader variant="caption" title="ABC/XYZ Classification Matrix" :level="3"
-                                 :hint="`${formatCount(abcXyz.total_items as number)} items, ${formatDate(abcXyz.classification_date as string)}`" />
+                <div class="min-w-0">
+                  <SectionHeader variant="caption" title="ABC/XYZ classification matrix" :level="2"
+                                 :hint="`${formatCount(abcXyz.total_items as number)} items, classified ${formatDate(abcXyz.classification_date as string)}. Sales value and stock value in ${baseCurrency ?? ''}; darker cells hold more sales`" />
                   <div class="mt-4 grid grid-cols-[auto_repeat(3,minmax(0,1fr))] gap-px overflow-hidden rounded-lg border border-outline-gray-1 bg-surface-gray-3 text-sm">
                     <div class="bg-surface-gray-1 px-3 py-2" />
-                    <div v-for="h in ['X: Stable', 'Y: Variable', 'Z: Erratic']" :key="h" class="bg-surface-gray-1 px-3 py-2 text-xs font-medium uppercase tracking-wide text-ink-gray-6">{{ h }}</div>
+                    <div v-for="h in ['X: stable demand', 'Y: variable demand', 'Z: irregular demand']" :key="h" class="bg-surface-gray-1 px-3 py-2 text-sm font-medium text-ink-gray-7">{{ h }}</div>
                     <template v-for="r in abcGrid" :key="r.abc">
-                      <div class="bg-surface-gray-1 px-3 py-2 text-xs font-medium uppercase tracking-wide text-ink-gray-6">{{ r.abc }}</div>
-                      <div v-for="c in r.cells" :key="c.cls" class="bg-surface-white px-3 py-2">
+                      <div class="bg-surface-gray-1 px-3 py-2 text-sm font-medium text-ink-gray-7">{{ r.abc }}</div>
+                      <div v-for="c in r.cells" :key="c.cls" class="bg-surface-white px-3 py-2" :style="{ backgroundColor: abcCellFill(c.row?.total_value) }">
                         <p class="font-semibold text-ink-gray-9">{{ c.cls }}</p>
-                        <p class="text-ink-gray-7">{{ formatCount(c.row?.item_count as number) }} items</p>
+                        <p class="text-ink-gray-7">{{ itemsLabel(c.row?.item_count) }}</p>
                         <p class="tnum text-ink-gray-8">{{ money(c.row?.total_value as number) }} sales</p>
-                        <p class="tnum text-xs text-ink-gray-6">{{ money(c.row?.stock_value as number) }} stock</p>
+                        <p class="tnum text-sm text-ink-gray-7">{{ money(c.row?.stock_value as number) }} stock</p>
                       </div>
                     </template>
                   </div>
-
-                  <!-- ABC Summary -->
-                  <SectionHeader variant="caption" title="Pareto concentration (by value)" :level="4" class="mt-6 mb-3" />
-                  <div class="space-y-3 rounded-lg border border-outline-gray-1 bg-surface-white p-4">
-                    <div v-for="p in abcPareto" :key="p.cls">
-                      <div class="flex items-baseline justify-between gap-3 text-sm">
-                        <span class="font-medium text-ink-gray-8">Class {{ p.cls }}</span>
-                        <span class="tnum text-ink-gray-7">
-                          {{ money(p.value) }} · {{ p.pct === null ? NO_VALUE : formatPercent(p.pct) }} · {{ formatCount(p.items) }} items<template v-if="p.itemPct !== null"> ({{ formatPercent(p.itemPct) }})</template>
-                        </span>
-                      </div>
-                      <div class="mt-1 h-2 w-full overflow-hidden rounded-full bg-surface-gray-2">
-                        <div class="h-full rounded-full bg-muted-fill" :style="{ width: `${p.pct ?? 0}%` }" />
-                      </div>
-                    </div>
-                  </div>
                 </div>
 
-                <!-- Top Items with Strategy -->
-                <div>
-                  <SectionHeader variant="caption" title="Top Items with Strategy Recommendations" :level="3" />
-                  <div class="mt-4 bg-surface-white rounded-lg border border-outline-gray-1 overflow-hidden max-h-[600px] overflow-y-auto">
-                    <table class="w-full text-sm">
-                      <thead class="bg-surface-gray-1 sticky top-0">
-                        <tr>
-                          <th scope="col" class="px-3 py-2 text-left text-ink-gray-6">Item</th>
-                          <th scope="col" class="px-3 py-2 text-center text-ink-gray-6">Class</th>
-                          <th scope="col" class="px-3 py-2 text-right text-ink-gray-6">Sales value</th>
-                          <th scope="col" class="px-3 py-2 text-right text-ink-gray-6">CV (demand var.)</th>
-                          <th scope="col" class="px-3 py-2 text-right text-ink-gray-6">Stock</th>
-                          <th scope="col" class="px-3 py-2 text-left text-ink-gray-6">Strategy</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <tr
-                          v-for="(item, idx) in (abcXyz.top_items as unknown[])?.slice(0, 20)"
-                          :key="idx"
-                          class="border-b border-outline-gray-1 hover:bg-surface-gray-1"
-                        >
-                          <td class="px-3 py-2">
-                            <div class="font-medium text-ink-gray-9 truncate max-w-[120px]"
+                <!-- Pareto and strategy guide -->
+                <div class="flex min-w-0 flex-col gap-6">
+                  <div>
+                    <SectionHeader :title="paretoTitle" hint="Share of sales value by class, %. The line is the cumulative share and ends at 100%" :level="2" class="mb-3" />
+                    <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-4">
+                      <IntelligenceChart v-if="abcPareto.length" class="h-48" :config="paretoConfig" :value-format="(v) => formatPercent(v)" />
+                      <!-- Share of items is carried by the numbered annotations under the chart. -->
+                    </div>
+                  </div>
+
+                  <!-- Strategy legend, collapsed: reference text, not a finding -->
+                  <details class="rounded-lg border border-outline-gray-1 bg-surface-gray-1 p-4">
+                    <summary class="cursor-pointer text-sm font-medium text-ink-gray-8">Strategy guide by class</summary>
+                    <div class="mt-3 grid grid-cols-1 gap-2 text-sm text-ink-gray-7 sm:grid-cols-3">
+                      <div><span class="font-semibold text-ink-gray-8">AX:</span> JIT inventory, tight control</div>
+                      <div><span class="font-semibold text-ink-gray-8">AY:</span> Safety stock, close monitoring</div>
+                      <div><span class="font-semibold text-ink-gray-8">AZ:</span> Make-to-order preferred</div>
+                      <div><span class="font-semibold text-ink-gray-8">BX:</span> Moderate stock levels</div>
+                      <div><span class="font-semibold text-ink-gray-8">BY:</span> Regular review cycles</div>
+                      <div><span class="font-semibold text-ink-gray-8">BZ:</span> Buffer safety stock</div>
+                      <div><span class="font-semibold text-ink-gray-8">CX:</span> Simple reorder rules</div>
+                      <div><span class="font-semibold text-ink-gray-8">CY:</span> Periodic review</div>
+                      <div><span class="font-semibold text-ink-gray-8">CZ:</span> Consider discontinuing</div>
+                    </div>
+                  </details>
+                </div>
+              </div>
+
+              <!-- Top items with strategy -->
+              <div class="min-w-0">
+                <SectionHeader variant="caption" title="Top items with strategy recommendations" :level="2" />
+                <div class="mt-4 overflow-x-auto rounded-lg border border-outline-gray-1 bg-surface-white">
+                  <List class="list-row-px-3 min-w-[760px] text-sm" :columns="['minmax(0,1.4fr)', '5rem', 'minmax(0,1fr)', 'minmax(0,0.9fr)', 'minmax(0,0.7fr)', 'minmax(0,2fr)']">
+                    <ListHeader class="bg-surface-gray-1">
+                      <ListHeaderCell class="text-ink-gray-7">Item</ListHeaderCell>
+                      <ListHeaderCell class="justify-center text-ink-gray-7">Class</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">Sales value</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">Demand variation</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">Stock</ListHeaderCell>
+                      <ListHeaderCell class="text-ink-gray-7">Strategy</ListHeaderCell>
+                    </ListHeader>
+                    <ListRows :items="capRows('abc', (abcXyz.top_items as unknown[] | undefined)?.slice(0, 20))" :row-key="(_, i) => i" v-slot="{ item }">
+                      <ListRow class="py-2">
+                        <ListCell>
+                          <div class="min-w-0">
+                            <div class="truncate font-medium text-ink-gray-9"
                                  :title="(item as Record<string, unknown>).item_name as string">
                               {{ (item as Record<string, unknown>).item_code }}
                             </div>
-                            <div class="text-xs text-ink-gray-6 truncate max-w-[120px]"
+                            <div class="truncate text-sm text-ink-gray-7"
                                  :title="(item as Record<string, unknown>).item_name as string">
                               {{ (item as Record<string, unknown>).item_name }}
                             </div>
-                          </td>
-                          <td class="px-3 py-2 text-center">
-                            <Badge v-bind="severityBadge(
-                              (item as Record<string, unknown>).abc_class === 'A' ? 'none' :
-                              (item as Record<string, unknown>).abc_class === 'B' ? 'medium' : 'high'
-                            )" :label="String((item as Record<string, unknown>).abc_class)" size="sm" />
-                            <Badge v-bind="severityBadge(
-                              (item as Record<string, unknown>).xyz_class === 'X' ? 'none' :
-                              (item as Record<string, unknown>).xyz_class === 'Y' ? 'medium' : 'low'
-                            )" :label="String((item as Record<string, unknown>).xyz_class)" size="sm" class="ml-1" />
-                          </td>
-                          <td class="px-3 py-2 text-right text-xs text-ink-gray-6">{{ money((item as Record<string, unknown>).total_value as number) }}</td>
-                          <td class="px-3 py-2 text-right text-xs tnum text-ink-gray-6">{{ itemCv((item as Record<string, unknown>).cv) }}</td>
-                          <td class="px-3 py-2 text-right text-xs text-ink-gray-6">{{ formatCount((item as Record<string, unknown>).stock_qty as number) }}</td>
-                          <td class="px-3 py-2 text-xs text-ink-gray-6">{{ (item as Record<string, unknown>).strategy || NO_VALUE }}</td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-
-                  <!-- Strategy Legend -->
-                  <div class="mt-4 p-4 bg-surface-gray-1 rounded-lg border border-outline-gray-1">
-                    <h4 class="font-medium text-ink-gray-7 mb-2">Strategy Guide</h4>
-                    <div class="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs text-ink-gray-6">
-                      <div><span class="font-bold text-ink-gray-8">AX:</span> JIT inventory, tight control</div>
-                      <div><span class="font-bold text-ink-gray-8">AY:</span> Safety stock, close monitoring</div>
-                      <div><span class="font-bold text-ink-gray-8">AZ:</span> Make-to-order preferred</div>
-                      <div><span class="font-bold text-ink-gray-8">BX:</span> Moderate stock levels</div>
-                      <div><span class="font-bold text-ink-gray-8">BY:</span> Regular review cycles</div>
-                      <div><span class="font-bold text-ink-gray-8">BZ:</span> Buffer safety stock</div>
-                      <div><span class="font-bold text-ink-gray-8">CX:</span> Simple reorder rules</div>
-                      <div><span class="font-bold text-ink-gray-8">CY:</span> Periodic review</div>
-                      <div><span class="font-bold text-ink-gray-8">CZ:</span> Consider discontinuing</div>
-                    </div>
-                  </div>
+                          </div>
+                        </ListCell>
+                        <ListCell class="justify-center font-medium text-ink-gray-9">
+                          {{ (item as Record<string, unknown>).abc_class }}{{ (item as Record<string, unknown>).xyz_class }}
+                        </ListCell>
+                        <ListCell class="tnum justify-end text-ink-gray-7">{{ money((item as Record<string, unknown>).total_value as number) }}</ListCell>
+                        <ListCell class="tnum justify-end text-ink-gray-7">{{ itemCv((item as Record<string, unknown>).cv) }}</ListCell>
+                        <ListCell class="tnum justify-end text-ink-gray-7">{{ formatCount((item as Record<string, unknown>).stock_qty as number) }}</ListCell>
+                        <ListCell class="text-ink-gray-7"><span class="whitespace-normal break-words">{{ (item as Record<string, unknown>).strategy || NO_VALUE }}</span></ListCell>
+                      </ListRow>
+                    </ListRows>
+                  </List>
+                  <ShowAllRow v-model="expanded.abc" :total="Math.min(20, (abcXyz.top_items as unknown[] | undefined)?.length ?? 0)" />
                 </div>
               </div>
             </div>
-            <div v-else class="text-center py-12">
-              <Layers class="w-12 h-12 mx-auto text-ink-gray-5" aria-hidden="true" />
-              <p class="mt-4 text-ink-gray-6">ABC/XYZ Classification not available</p>
-              <p class="text-sm text-ink-gray-6 mb-4">Run ABC/XYZ analysis to see classification data</p>
+            <div v-else class="py-12 text-center">
+              <Layers class="mx-auto h-12 w-12 text-ink-gray-5" aria-hidden="true" />
+              <p class="mt-4 text-ink-gray-7">ABC/XYZ classification not available</p>
+              <p class="mb-4 text-sm text-ink-gray-7">Run ABC/XYZ analysis to see classification data</p>
               <Button variant="solid" :loading="isTrainingAbcXyz" @click="trainAbcXyz">
-                {{ isTrainingAbcXyz ? 'Running Analysis...' : 'Run ABC/XYZ Classification' }}
+                {{ isTrainingAbcXyz ? 'Running analysis...' : 'Run ABC/XYZ classification' }}
               </Button>
             </div>
-            <TabActions class="mt-6" :actions="tabBriefs['abc-xyz']?.actions" />
           </div>
 
           <!-- Itemwise BE Tab -->
           <div v-if="activeTab === 'itemwise-be'">
-            <TabBrief class="mb-6" :brief="itemwiseBeBrief" />
+            <InsightBanner class="mb-6" :brief="itemwiseBeBrief" />
+            <AttentionList class="mb-6" v-if="briefActionItems(itemwiseBeBrief).length" :items="briefActionItems(itemwiseBeBrief)" title="Next steps" :level="2" />
             <div v-if="itemwiseBeLoading" class="flex items-center justify-center py-12">
               <Spinner class="w-8 h-8" />
             </div>
-            <div v-else-if="itemwiseBeError" class="text-center py-12 text-ink-gray-6">{{ itemwiseBeError }}</div>
-            <div v-else-if="(itemwiseBeData?.items as unknown[])?.length" class="bg-surface-white rounded-lg shadow-sm border border-outline-gray-1 overflow-x-auto">
-              <table class="min-w-full divide-y divide-outline-gray-1">
-                <thead class="bg-surface-gray-1">
-                  <tr>
-                    <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Item</th>
-                    <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Selling Price</th>
-                    <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Variable Cost</th>
-                    <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">CM</th>
-                    <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">BE Qty</th>
-                    <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Actual Qty</th>
-                    <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Coverage %</th>
-                    <th scope="col" class="px-4 py-3 text-center text-xs font-medium text-ink-gray-6 uppercase">RAG</th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-outline-gray-1">
-                  <tr v-for="item in (itemwiseBeData?.items || []) as unknown[]" :key="(item as Record<string, unknown>).item_code as string"
-                      class="hover:bg-surface-gray-1">
-                    <td class="px-4 py-3 text-sm font-medium text-ink-gray-9">
-                      {{ (item as Record<string, unknown>).item_code }}
-                      <br>
-                      <span class="text-xs text-ink-gray-6">{{ (item as Record<string, unknown>).item_name }}</span>
-                    </td>
-                    <td class="px-4 py-3 text-sm text-right text-ink-gray-6">{{ money((item as Record<string, unknown>).selling_price as number) }}</td>
-                    <td class="px-4 py-3 text-sm text-right text-ink-gray-6">{{ money((item as Record<string, unknown>).variable_cost as number) }}</td>
-                    <td class="px-4 py-3 text-sm text-right font-medium text-ink-gray-9">{{ money((item as Record<string, unknown>).contribution_margin as number) }}</td>
-                    <td class="px-4 py-3 text-sm text-right text-ink-gray-6">{{ ((item as Record<string, unknown>).be_qty as number)?.toLocaleString() }}</td>
-                    <td class="px-4 py-3 text-sm text-right text-ink-gray-6">{{ ((item as Record<string, unknown>).actual_qty as number)?.toLocaleString() }}</td>
-                    <td class="px-4 py-3 text-sm text-right font-medium"
-                        :class="coverageInk(item)">
-                      {{ formatPercent(coveragePct(item)) }}
-                    </td>
-                    <td class="px-4 py-3 text-center">
-                      <Badge v-bind="severityBadge(ragSeverity((item as Record<string, unknown>).rag as string))"
-                             :label="severityBadge(ragSeverity((item as Record<string, unknown>).rag as string)).label"
-                             size="sm"
-                             :aria-label="severityAria('Break-even', ragSeverity((item as Record<string, unknown>).rag as string))" />
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+            <div v-else-if="itemwiseBeError" class="text-center py-12 text-ink-gray-7">{{ itemwiseBeError }}</div>
+            <div v-else-if="itemwiseHasCoverage" class="bg-surface-white rounded-lg border border-outline-gray-1 overflow-x-auto">
+              <p class="px-4 py-2 text-sm text-ink-gray-7">
+                Break-even is computed per quarter and ignores the date filter. In the coverage bar the fill is actual units and the tick is the break-even quantity.
+              </p>
+              <List class="list-row-px-4 min-w-[960px] text-sm" :columns="['minmax(0,1.6fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,0.8fr)', 'minmax(0,0.8fr)', 'minmax(0,1.5fr)', '5rem']">
+                <ListHeader class="bg-surface-gray-1">
+                  <ListHeaderCell class="text-ink-gray-7">Item</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-ink-gray-7">Selling price per unit</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-ink-gray-7">Variable cost per unit</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-ink-gray-7">Contribution margin per unit</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-ink-gray-7">Break-even, units</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-ink-gray-7">Actual, units</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-ink-gray-7">Actual as % of break-even</ListHeaderCell>
+                  <ListHeaderCell class="justify-center text-ink-gray-7">Status</ListHeaderCell>
+                </ListHeader>
+                <ListRows :items="capRows('itemwise', itemwiseItems, 20)" row-key="item_code" v-slot="{ item }">
+                  <ListRow class="py-3">
+                    <ListCell>
+                      <div class="min-w-0 text-sm font-medium text-ink-gray-9">
+                        <div class="truncate">{{ (item as Record<string, unknown>).item_code }}</div>
+                        <div class="truncate text-xs font-normal text-ink-gray-7">{{ (item as Record<string, unknown>).item_name }}</div>
+                      </div>
+                    </ListCell>
+                    <ListCell class="tnum justify-end text-sm text-ink-gray-7">{{ money((item as Record<string, unknown>).selling_price as number) }}</ListCell>
+                    <ListCell class="tnum justify-end text-sm text-ink-gray-7">{{ money((item as Record<string, unknown>).variable_cost as number) }}</ListCell>
+                    <ListCell class="tnum justify-end text-sm font-medium text-ink-gray-9">{{ money((item as Record<string, unknown>).contribution_margin as number) }}</ListCell>
+                    <ListCell class="tnum justify-end text-sm text-ink-gray-7">{{ formatCount(asNumber((item as Record<string, unknown>).be_qty)) }}</ListCell>
+                    <ListCell class="tnum justify-end text-sm text-ink-gray-7">{{ formatCount(asNumber((item as Record<string, unknown>).actual_qty)) }}</ListCell>
+                    <ListCell class="justify-end">
+                      <div class="flex items-center justify-end gap-2">
+                        <div v-if="bulletBar(item)" class="relative h-2 w-24 bg-surface-gray-2" role="img"
+                             :aria-label="`Actual ${formatCount(asNumber((item as Record<string, unknown>).actual_qty))} units against break-even ${formatCount(asNumber((item as Record<string, unknown>).be_qty))} units`">
+                          <div class="h-full bg-accent" :style="{ width: `${bulletBar(item)?.bar}%` }"></div>
+                          <div class="absolute top-[-2px] h-3 w-px bg-ink-gray-9" :style="{ left: `${bulletBar(item)?.mark}%` }"></div>
+                        </div>
+                        <span class="tnum text-sm font-medium text-ink-gray-9">{{ formatPercent(coveragePct(item)) }}</span>
+                      </div>
+                    </ListCell>
+                    <ListCell class="justify-center">
+                      <StatusDot v-if="ragSeverity((item as Record<string, unknown>).rag as string) !== 'none'"
+                                 :severity="ragSeverity((item as Record<string, unknown>).rag as string)"
+                                 :label="ragLabel((item as Record<string, unknown>).rag)" />
+                      <template v-else>{{ NO_VALUE }}</template>
+                    </ListCell>
+                  </ListRow>
+                </ListRows>
+              </List>
+              <ShowAllRow v-model="expanded.itemwise" :total="itemwiseItems.length" :limit="20" />
             </div>
-            <div v-else class="text-center py-12 text-ink-gray-6">No item break-even data available</div>
-            <TabActions class="mt-6" :actions="itemwiseBeBrief?.actions" />
+            <div v-else class="py-6 text-sm text-ink-gray-7">
+              <p>{{ itemwiseItems.length ? `Break-even is not configured for any of the ${fmtInt(itemwiseItems.length)} items.` : 'No item break-even data available.' }}</p>
+              <p class="mt-1">Set fixed cost centres in Nakhoda Intelligence Settings to compute break-even quantities.</p>
+            </div>
           </div>
 
           <!-- Aging (FIFO) Tab -->
           <div v-if="activeTab === 'aging'">
-            <TabBrief class="mb-6" :brief="tabBriefs.aging" :as-of="inventoryData?.generated_at" />
+            <InsightBanner class="mb-6" :brief="tabBriefs.aging" />
+            <StatStrip v-if="hasAgingData" class="mb-6" :items="agingStrip" :currency="baseCurrency" />
+            <AttentionList class="mb-6" v-if="briefActionItems(tabBriefs.aging).length" :items="briefActionItems(tabBriefs.aging)" title="Next steps" :level="2" />
             <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <!-- Age Buckets Visual -->
               <div>
-                <SectionHeader variant="caption" title="Stock Age Distribution (FIFO)" :level="3" />
-                <div class="mt-4 space-y-3">
+                <SectionHeader :title="agingTitle" :hint="agingHint" :level="2" />
+                <div class="mt-4 flex h-52 gap-px" role="img" :aria-label="agingAria">
                   <div
-                    v-for="(bucket, name) in agingAnalysis.age_buckets as Record<string, { value: number; count: number }>"
-                    :key="name"
-                    class="flex items-center gap-4"
+                    v-for="col in agingColumns"
+                    :key="col.name"
+                    class="flex h-full min-w-0 flex-col justify-end"
+                    :style="{ flexGrow: col.width, flexBasis: 0 }"
                   >
-                    <div class="w-24 text-sm font-medium text-ink-gray-6">{{ name }}</div>
-                    <div class="flex-1 bg-surface-gray-2 rounded-full h-6 overflow-hidden"
-                         role="img"
-                         :aria-label="severityAria(String(name), ageBucketSeverity(String(name)), money(bucket.value))">
-                      <div
-                        :class="['h-full rounded-full', severityFill(ageBucketSeverity(String(name)))]"
-                        :style="{ width: `${Math.min(100, (bucket.value / maxAgeBucketValue) * 100)}%` }"
-                      ></div>
-                    </div>
-                    <div class="w-20 text-right text-sm font-bold text-ink-gray-9">{{ money(bucket.value) }}</div>
-                    <div class="w-16 text-right text-xs text-ink-gray-6">{{ bucket.count }} items</div>
+                    <span class="tnum mb-1 truncate text-center text-xs text-ink-gray-8" :title="money(col.value)">{{ money(col.value) }}</span>
+                    <div :class="['w-full', severityFill(col.severity)]" :style="{ height: `${col.heightPct}%`, clipPath: col.open ? OPEN_END_CLIP : undefined }"></div>
+                  </div>
+                </div>
+                <div class="mt-1 flex gap-px">
+                  <div
+                    v-for="col in agingColumns"
+                    :key="col.name"
+                    class="min-w-0 text-center text-xs text-ink-gray-7"
+                    :style="{ flexGrow: col.width, flexBasis: 0 }"
+                    :title="`${col.name}, ${itemsLabel(col.count)}`"
+                  >
+                    <div class="break-words font-medium">{{ col.open ? '365+, open ended' : col.name.replace(' days', '') }}</div>
+                    <div class="tnum">{{ itemsLabel(col.count) }}</div>
                   </div>
                 </div>
 
-                <div class="mt-6 p-4 bg-surface-gray-1 rounded-lg border border-outline-gray-1">
-                  <p class="text-sm text-ink-gray-6">
-                    <strong class="text-ink-gray-8">Total Items Analyzed:</strong> {{ formatCount(agingAnalysis.total_items_analyzed as number) }}
-                  </p>
-                  <p class="text-xs text-ink-gray-6 mt-1">
-                    Items with positive stock only; {{ formatCount(stockOverview.out_of_stock_count as number) }} out-of-stock items excluded
-                  </p>
-                  <p class="text-xs text-ink-gray-6 mt-1">
-                    Age calculation based on FIFO (First-In-First-Out) valuation method
-                  </p>
-                </div>
-
-                <div v-if="agingZones.length" class="mt-6 rounded-lg border border-outline-gray-1 bg-surface-white p-4">
-                  <SectionHeader variant="caption" title="Capital at risk vs portfolio" :level="4" />
-                  <div class="mt-3 space-y-3">
-                    <div v-for="z in agingZones" :key="z.label">
-                      <div class="flex items-baseline justify-between gap-3 text-sm">
-                        <span class="text-ink-gray-7">{{ z.label }}, {{ formatCount(z.count) }} items</span>
-                        <span class="tnum font-semibold text-ink-gray-8">{{ money(z.value) }} · {{ z.pct === null ? NO_VALUE : formatPercent(z.pct) }}</span>
-                      </div>
-                      <div class="mt-1 h-2 w-full overflow-hidden rounded-full bg-surface-gray-2">
-                        <div class="h-full rounded-full" :class="z.fill" :style="{ width: `${z.pct ?? 0}%` }" />
-                      </div>
-                    </div>
-                  </div>
-                  <p class="mt-3 text-sm text-ink-gray-7">Total portfolio <span class="tnum font-semibold text-ink-gray-8">{{ money(agingZones[0].total) }}</span></p>
-                </div>
               </div>
 
               <!-- Aging by Product Group -->
-              <div>
-                <SectionHeader variant="caption" title="Average Age by Product Group" :level="3" />
+              <details class="min-w-0">
+                <summary class="cursor-pointer text-sm font-medium text-ink-gray-9">More detail: average age by item group</summary>
+                <SectionHeader class="mt-4" variant="caption" title="Average age of stock by item group" :level="3" />
                 <div class="mt-4 bg-surface-white rounded-lg border border-outline-gray-1 overflow-hidden">
-                  <table class="w-full text-sm">
-                    <thead class="bg-surface-gray-1">
-                      <tr>
-                        <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Item Group</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Items</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Value</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Avg Age</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr
-                        v-for="(group, idx) in agingAnalysis.by_product_group as unknown[]"
-                        :key="idx"
-                        class="border-b border-outline-gray-1 hover:bg-surface-gray-1"
-                      >
-                        <td class="px-4 py-2 font-medium text-ink-gray-9">{{ (group as Record<string, unknown>).item_group }}</td>
-                        <td class="px-4 py-2 text-right text-ink-gray-6">{{ formatCount((group as Record<string, unknown>).item_count as number) }}</td>
-                        <td class="px-4 py-2 text-right text-ink-gray-6">{{ money((group as Record<string, unknown>).total_value as number) }}</td>
-                        <td class="px-4 py-2 text-right">
-                          <!-- Age: good <= 30, warn <= 90, higherIsBetter: false -->
-                          <span :class="['font-bold', deltaInk((group as Record<string, unknown>).avg_age_days as number - 90, { higherIsBetter: false })]">
-                            {{ (group as Record<string, unknown>).avg_age_days }} days
+                  <List class="list-row-px-4 text-sm" :columns="['minmax(0,1.4fr)', 'minmax(0,0.7fr)', 'minmax(0,1fr)', 'minmax(0,1fr)']">
+                    <ListHeader class="bg-surface-gray-1">
+                      <ListHeaderCell class="text-ink-gray-7">Item group</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">Items</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">Stock value</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">Average age, days</ListHeaderCell>
+                    </ListHeader>
+                    <ListRows :items="capRows('agingGroups', agingAnalysis.by_product_group as unknown[])" :row-key="(_, i) => i" v-slot="{ item: group }">
+                      <ListRow class="py-2">
+                        <ListCell class="font-medium text-ink-gray-9"><span class="truncate">{{ tidyName((group as Record<string, unknown>).item_group) }}</span></ListCell>
+                        <ListCell class="tnum justify-end text-ink-gray-7">{{ formatCount((group as Record<string, unknown>).item_count as number) }}</ListCell>
+                        <ListCell class="tnum justify-end text-ink-gray-7">{{ money((group as Record<string, unknown>).total_value as number) }}</ListCell>
+                        <ListCell class="tnum justify-end">
+                          <span :class="['font-medium', ageInk((group as Record<string, unknown>).avg_age_days)]">
+                            {{ fmtDays((group as Record<string, unknown>).avg_age_days as number) }}
                           </span>
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
+                        </ListCell>
+                      </ListRow>
+                    </ListRows>
+                  </List>
+                  <ShowAllRow v-model="expanded.agingGroups" :total="(agingAnalysis.by_product_group as unknown[] | undefined)?.length ?? 0" />
                 </div>
-              </div>
+              </details>
             </div>
 
             <!-- Oldest Items -->
             <div class="mt-6">
-              <SectionHeader variant="caption" title="Oldest Stock Items" :level="3" />
-              <div class="mt-4 bg-surface-white rounded-lg border border-outline-gray-1 overflow-hidden">
-                <table class="w-full text-sm">
-                  <thead class="bg-surface-gray-1">
-                    <tr>
-                      <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Item Code</th>
-                      <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Item Name</th>
-                      <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Item Group</th>
-                      <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Qty</th>
-                      <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Value</th>
-                      <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Avg Age</th>
-                      <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Days to 365+ bucket</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr
-                      v-for="(item, idx) in agingAnalysis.oldest_items as unknown[]"
-                      :key="idx"
-                      class="border-b border-outline-gray-1 hover:bg-surface-gray-1"
-                    >
-                      <td class="px-4 py-2 font-medium text-ink-gray-9">{{ (item as Record<string, unknown>).item_code }}</td>
-                      <td class="px-4 py-2 text-ink-gray-6 truncate max-w-[200px]">{{ (item as Record<string, unknown>).item_name }}</td>
-                      <td class="px-4 py-2 text-ink-gray-6">{{ (item as Record<string, unknown>).item_group }}</td>
-                      <td class="px-4 py-2 text-right text-ink-gray-6">{{ formatCount((item as Record<string, unknown>).total_qty as number) }}</td>
-                      <td class="px-4 py-2 text-right text-ink-gray-6">{{ money((item as Record<string, unknown>).total_value as number) }}</td>
-                      <td class="px-4 py-2 text-right font-bold" :class="deltaInk(-1, { higherIsBetter: true })">
-                        {{ (item as Record<string, unknown>).avg_age_days }} days
-                      </td>
-                      <td class="tnum px-4 py-2 text-right text-ink-gray-6">
-                        {{ Math.max(0, 365 - Number((item as Record<string, unknown>).avg_age_days)) }} days
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
+              <SectionHeader variant="caption" title="Oldest stock items" :level="2" />
+              <div class="mt-4 bg-surface-white rounded-lg border border-outline-gray-1 overflow-x-auto">
+                <List class="list-row-px-4 min-w-[780px] text-sm" :columns="['minmax(0,1fr)', 'minmax(0,1.4fr)', 'minmax(0,1fr)', 'minmax(0,0.7fr)', 'minmax(0,1fr)', 'minmax(0,0.8fr)', 'minmax(0,1.1fr)']">
+                  <ListHeader class="bg-surface-gray-1">
+                    <ListHeaderCell class="text-ink-gray-7">Item code</ListHeaderCell>
+                    <ListHeaderCell class="text-ink-gray-7">Item name</ListHeaderCell>
+                    <ListHeaderCell class="text-ink-gray-7">Item group</ListHeaderCell>
+                    <ListHeaderCell class="justify-end text-ink-gray-7">Qty, units</ListHeaderCell>
+                    <ListHeaderCell class="justify-end text-ink-gray-7">Stock value</ListHeaderCell>
+                    <ListHeaderCell class="justify-end text-ink-gray-7">Average age, days</ListHeaderCell>
+                    <ListHeaderCell class="justify-end text-ink-gray-7">Days left before 365+</ListHeaderCell>
+                  </ListHeader>
+                  <ListRows :items="agingAnalysis.oldest_items as unknown[]" :row-key="(_, i) => i" v-slot="{ item }">
+                    <ListRow class="py-2">
+                      <ListCell class="font-medium text-ink-gray-9"><span class="truncate">{{ (item as Record<string, unknown>).item_code }}</span></ListCell>
+                      <ListCell class="text-ink-gray-7"><span class="truncate">{{ (item as Record<string, unknown>).item_name }}</span></ListCell>
+                      <ListCell class="text-ink-gray-7"><span class="truncate">{{ tidyName((item as Record<string, unknown>).item_group) }}</span></ListCell>
+                      <ListCell class="tnum justify-end text-ink-gray-7">{{ formatCount((item as Record<string, unknown>).total_qty as number) }}</ListCell>
+                      <ListCell class="tnum justify-end text-ink-gray-7">{{ money((item as Record<string, unknown>).total_value as number) }}</ListCell>
+                      <ListCell class="tnum justify-end font-medium text-ink-gray-9">
+                        {{ fmtDays(asNumber((item as Record<string, unknown>).avg_age_days)) }}
+                      </ListCell>
+                      <ListCell class="tnum justify-end text-ink-gray-7">
+                        {{ fmtDays(Math.max(0, 365 - Number((item as Record<string, unknown>).avg_age_days))) }}
+                      </ListCell>
+                    </ListRow>
+                  </ListRows>
+                </List>
               </div>
             </div>
-            <TabActions class="mt-6" :actions="tabBriefs.aging?.actions" />
           </div>
 
           <!-- Procurement Tab -->
           <div v-if="activeTab === 'procurement'">
-            <TabBrief class="mb-6" :brief="tabBriefs.procurement" :as-of="inventoryData?.generated_at" />
+            <InsightBanner class="mb-6" :brief="tabBriefs.procurement" />
+            <StatStrip class="mb-6" :items="procurementStrip" :currency="baseCurrency" />
+            <AttentionList class="mb-6" v-if="briefActionItems(tabBriefs.procurement).length" :items="briefActionItems(tabBriefs.procurement)" title="Next steps" :level="2" />
             <div>
               <!-- Reorder Needed -->
               <div>
-                <SectionHeader variant="caption" title="Items Needing Reorder" :level="3">
+                <SectionHeader variant="caption" :title="`Items needing reorder (${formatCount(reorderTotal)})`" :level="2">
                   <template #actions>
-                    <div class="flex items-center gap-2">
-                      <Badge v-bind="severityBadge(scoreSeverity(reorderTotal as number, { good: 0, warn: 5, higherIsBetter: false }))"
-                             :label="formatCount(reorderTotal)" size="sm" />
-                      <Button size="sm" variant="subtle" @click="openDetail('Items Needing Reorder', 'reorder_items')">View all</Button>
-                    </div>
+                    <Button size="sm" variant="subtle" @click="openDetail('Items Needing Reorder', 'reorder_items')">View all</Button>
                   </template>
                 </SectionHeader>
                 <div class="mt-4 bg-surface-white rounded-lg border border-outline-gray-1 overflow-hidden">
-                  <table class="w-full text-sm">
-                    <thead class="bg-surface-gray-1">
-                      <tr>
-                        <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Item</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Stock</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Reorder Level</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Daily Demand</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr
-                        v-for="(item, idx) in reorderRows"
-                        :key="idx"
-                        class="border-b border-outline-gray-1 hover:bg-surface-gray-1"
-                      >
-                        <td class="px-4 py-2 font-medium text-ink-gray-9 truncate max-w-[150px]"
-                            :title="(item as Record<string, unknown>).item_name as string">
-                          {{ (item as Record<string, unknown>).item_code }}
-                        </td>
-                        <td class="px-4 py-2 text-right font-bold" :class="deltaInk(-1, { higherIsBetter: true })">
+                  <List class="list-row-px-4 text-sm" :columns="['minmax(0,1.4fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)']">
+                    <ListHeader class="bg-surface-gray-1">
+                      <ListHeaderCell class="text-ink-gray-7">Item</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">Stock</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">Reorder level, units</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">Demand, units per day</ListHeaderCell>
+                    </ListHeader>
+                    <ListRows :items="capRows('reorder', reorderRows)" :row-key="(_, i) => i" v-slot="{ item }">
+                      <ListRow class="py-2">
+                        <ListCell class="font-medium text-ink-gray-9"
+                                  :title="(item as Record<string, unknown>).item_name as string">
+                          <span class="truncate">{{ (item as Record<string, unknown>).item_code }}</span>
+                        </ListCell>
+                        <ListCell class="tnum justify-end font-medium text-ink-gray-9">
                           {{ formatCount((item as Record<string, unknown>).current_stock as number) }}
-                        </td>
-                        <td class="px-4 py-2 text-right text-ink-gray-6">{{ formatCount((item as Record<string, unknown>).reorder_level as number) }}</td>
-                        <td class="px-4 py-2 text-right text-ink-gray-6">{{ formatCount(asNumber(item.avg_daily_demand), { decimals: 1 }) }}</td>
-                      </tr>
-                    </tbody>
-                  </table>
+                        </ListCell>
+                        <ListCell class="tnum justify-end text-ink-gray-7">{{ formatCount((item as Record<string, unknown>).reorder_level as number) }}</ListCell>
+                        <ListCell class="tnum justify-end text-ink-gray-7">{{ formatCount(asNumber(item.avg_daily_demand), { decimals: 1 }) }}</ListCell>
+                      </ListRow>
+                    </ListRows>
+                  </List>
+                  <ShowAllRow v-model="expanded.reorder" :total="reorderRows.length" />
                 </div>
-                <p v-if="reorderTotal !== undefined && reorderRows.length < reorderTotal" class="mt-2 text-xs text-ink-gray-6">
+                <p v-if="reorderTotal !== undefined && reorderRows.length < reorderTotal" class="mt-2 text-sm text-ink-gray-7">
                   Showing {{ reorderRows.length }} of {{ formatCount(reorderTotal) }} items needing reorder
                 </p>
               </div>
             </div>
 
-            <!-- Pending Orders -->
-            <div class="mt-6">
-              <SectionHeader variant="caption" title="Pending Purchase Orders" :level="3">
-                <template #actions>
-                  <div class="flex items-center gap-2">
-                    <Badge v-bind="severityBadge(scoreSeverity(pendingTotal as number, { good: 0, warn: 10, higherIsBetter: false }))"
-                           :label="formatCount(pendingTotal)" size="sm" />
-                    <Button size="sm" variant="subtle" @click="openDetail('Pending Purchase Orders', 'pending_orders')">View all</Button>
-                  </div>
-                </template>
-              </SectionHeader>
-              <div class="mt-4 bg-surface-white rounded-lg border border-outline-gray-1 overflow-hidden">
-                <table class="w-full text-sm">
-                  <thead class="bg-surface-gray-1">
-                    <tr>
-                      <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">PO Number</th>
-                      <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Supplier</th>
-                      <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Date</th>
-                      <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Value</th>
-                      <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Days Pending</th>
-                      <th scope="col" class="px-4 py-2 text-center text-ink-gray-6">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr
-                      v-for="(order, idx) in pendingRows"
-                      :key="idx"
-                      class="border-b border-outline-gray-1 hover:bg-surface-gray-1"
-                    >
-                      <td class="px-4 py-2 font-medium text-ink-gray-9">{{ (order as Record<string, unknown>).name }}</td>
-                      <td class="px-4 py-2 text-ink-gray-6 truncate max-w-[150px]">{{ order.supplier_name || order.supplier }}</td>
-                      <td class="px-4 py-2 text-ink-gray-6">{{ formatDate(order.transaction_date as string) }}</td>
-                      <td class="px-4 py-2 text-right font-bold text-ink-gray-9">{{ money(asNumber(order.grand_total)) }}</td>
-                      <td class="px-4 py-2 text-right">
-                        <!-- Days pending: good <= 7, warn <= 14, higherIsBetter: false -->
-                        <Badge v-bind="severityBadge(scoreSeverity((order as Record<string, unknown>).days_pending as number, { good: 7, warn: 14, higherIsBetter: false }))"
-                               :label="`${(order as Record<string, unknown>).days_pending} days`" size="sm" />
-                      </td>
-                      <td class="px-4 py-2 text-center">
-                        <Badge v-bind="severityBadge('none')"
-                               :label="(order as Record<string, unknown>).status as string" size="sm" />
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-              <p v-if="pendingTotal !== undefined && pendingRows.length < pendingTotal" class="mt-2 text-xs text-ink-gray-6">
-                Showing {{ pendingRows.length }} of {{ formatCount(pendingTotal) }} pending orders
-              </p>
-            </div>
+            <!-- Pending orders live on the Procurement dashboard -->
+            <p class="mt-6 text-sm text-ink-gray-7">
+              {{ formatCount(pendingTotal) }} purchase orders are pending.
+              <router-link :to="{ name: 'ProcurementIntelligence' }" class="font-medium text-ink-gray-9 underline">Open the Procurement dashboard</router-link>
+              for the order list and supplier lead times.
+            </p>
 
             <!-- Demand Planning Integration -->
             <div class="mt-6">
-              <SectionHeader variant="caption" title="Demand Planning Summary" :level="3" />
-              <p v-if="!demandPlanning" class="mt-4 text-sm text-ink-gray-6">Demand planning not available</p>
+              <SectionHeader variant="caption" title="Demand planning summary" :level="2">
+                <template #actions>
+                  <Button size="sm" variant="subtle" :loading="isTraining" @click="trainInventoryIntelligence">
+                    {{ isTraining ? 'Retraining...' : 'Retrain forecast model' }}
+                  </Button>
+                </template>
+              </SectionHeader>
+              <p v-if="!demandPlanning" class="mt-4 text-sm text-ink-gray-7">Demand planning not available</p>
               <template v-else>
-                <div class="mt-4 grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
-                  <KpiCard label="Total Items" :value="demandTotal" />
-                  <KpiCard label="Reorder Now"
-                           :value="asNumber(demandSummary?.reorder_now_count)"
-                           :severity="Number(demandSummary?.reorder_now_count) > 0 ? 'high' : 'none'" />
-                  <KpiCard label="Monitor"
-                           :value="asNumber(demandSummary?.monitor_count)"
-                           :severity="Number(demandSummary?.monitor_count) > 0 ? 'medium' : 'none'" />
-                  <KpiCard label="Adequate" :value="asNumber(demandSummary?.adequate_count)" />
+                <div v-if="demandAlerts.length" class="mt-4 bg-surface-white rounded-lg border border-outline-gray-1 overflow-hidden">
+                  <List class="list-row-px-4 text-sm" :columns="['minmax(0,1.4fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)']">
+                    <ListHeader class="bg-surface-gray-1">
+                      <ListHeaderCell class="text-ink-gray-7">Item</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">Stock</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">Forecast demand, units per month</ListHeaderCell>
+                      <ListHeaderCell class="justify-end text-ink-gray-7">Cover, months</ListHeaderCell>
+                      <ListHeaderCell class="justify-center text-ink-gray-7">Status</ListHeaderCell>
+                    </ListHeader>
+                    <ListRows :items="capRows('demand', demandAlerts)" :row-key="(_, i) => i" v-slot="{ item: alert }">
+                      <ListRow class="py-2">
+                        <ListCell class="font-medium text-ink-gray-9">{{ alert.item_code }}</ListCell>
+                        <ListCell class="tnum justify-end text-ink-gray-7">{{ formatCount(asNumber(alert.current_stock)) }}</ListCell>
+                        <ListCell class="tnum justify-end text-ink-gray-7">{{ formatCount(asNumber(alert.monthly_forecast), { decimals: 1 }) }}</ListCell>
+                        <ListCell class="tnum justify-end text-ink-gray-7">{{ formatCount(asNumber(alert.months_cover), { decimals: 1 }) }}</ListCell>
+                        <ListCell class="justify-center">
+                          <StatusDot :severity="alert.status === 'reorder_now' ? 'high' : alert.status === 'monitor' ? 'medium' : 'none'"
+                                     :label="String(alert.status ?? NO_VALUE).replace('_', ' ')" />
+                        </ListCell>
+                      </ListRow>
+                    </ListRows>
+                  </List>
+                  <ShowAllRow v-model="expanded.demand" :total="demandAlerts.length" />
                 </div>
-                <div v-if="demandAlerts.length" class="bg-surface-white rounded-lg border border-outline-gray-1 overflow-hidden">
-                  <table class="w-full text-sm">
-                    <thead class="bg-surface-gray-1">
-                      <tr>
-                        <th scope="col" class="px-4 py-2 text-left text-ink-gray-6">Item</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Stock</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Monthly Forecast</th>
-                        <th scope="col" class="px-4 py-2 text-right text-ink-gray-6">Months Cover</th>
-                        <th scope="col" class="px-4 py-2 text-center text-ink-gray-6">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr v-for="(alert, idx) in demandAlerts" :key="idx"
-                          class="border-b border-outline-gray-1 hover:bg-surface-gray-1">
-                        <td class="px-4 py-2 font-medium text-ink-gray-9">{{ alert.item_code }}</td>
-                        <td class="px-4 py-2 text-right text-ink-gray-6">{{ formatCount(asNumber(alert.current_stock)) }}</td>
-                        <td class="px-4 py-2 text-right text-ink-gray-6">{{ formatCount(asNumber(alert.monthly_forecast), { decimals: 1 }) }}</td>
-                        <td class="px-4 py-2 text-right text-ink-gray-6">{{ formatCount(asNumber(alert.months_cover), { decimals: 1 }) }}</td>
-                        <td class="px-4 py-2 text-center">
-                          <Badge v-bind="severityBadge(alert.status === 'reorder_now' ? 'high' : alert.status === 'monitor' ? 'medium' : 'none')"
-                                 :label="String(alert.status ?? NO_VALUE).replace('_', ' ')" size="sm" />
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-                <p v-if="demandTotal !== undefined && demandAlerts.length < demandTotal" class="mt-2 text-xs text-ink-gray-6">
+                <p v-if="demandTotal !== undefined && demandAlerts.length < demandTotal" class="mt-2 text-sm text-ink-gray-7">
                   Showing {{ demandAlerts.length }} of {{ formatCount(demandTotal) }} items analyzed
                 </p>
               </template>
             </div>
-            <TabActions class="mt-6" :actions="tabBriefs.procurement?.actions" />
           </div>
-        </div>
-    </div>
+          <p v-if="activeTab !== 'overview'" class="mt-8 text-xs text-ink-gray-7">
+            Source: {{ SOURCES.join('; ') }}. {{ FOOTNOTE }} Retrieved {{ retrievedDate }}.
+          </p>
+      </div>
     </IntelligenceDashboardShell>
 
     <!-- AI Chat Button -->

@@ -26,6 +26,24 @@ export default {
 	theme: {
 		extend: {
 			spacing: { 7.5: "1.875rem" },
+			// frappe-ui 1.x removed the named radius aliases, so `rounded-lg` (334 uses here)
+			// compiled to nothing and every panel drew square. Same map as frappe-ui's
+			// tokens-v2 codemod: sm 4px, md 10px, lg 12px, xl 16px, bare 8px.
+			borderRadius: {
+				DEFAULT: "var(--radius-4)",
+				sm: "var(--radius-1)",
+				md: "var(--radius-5)",
+				lg: "var(--radius-6)",
+				xl: "var(--radius-7)",
+				"2xl": "var(--radius-8)",
+			},
+			// The preset defines `ink-*` for text only, so `bg-ink-gray-N` compiled to
+			// nothing and every bar, zero line and marker that used it drew invisibly.
+			backgroundColor: {
+				"ink-gray-5": "var(--ink-gray-5)",
+				"ink-gray-8": "var(--ink-gray-8)",
+				"ink-gray-9": "var(--ink-gray-9)",
+			},
 			// The intelligence dashboards' semantic colours. `extend`, never a
 			// replacement: the frappe-ui preset sets `theme.colors` wholesale, and
 			// overwriting it makes families like `indigo` silently emit zero CSS.
@@ -50,10 +68,9 @@ export default {
 				"neg-fill": "var(--app-neg-fill)",
 				"info-fill": "var(--app-info-fill)",
 				"muted-fill": "var(--app-muted-fill)",
-			},
-			fontFamily: {
-				// Technical/tabular labels (KPI captions); degrades to the platform's monospace.
-				mono: ['"JetBrains Mono"', "ui-monospace", "SFMono-Regular", "Menlo", "Consolas", "monospace"],
+				"neg-wash": "var(--app-neg-wash)",
+				"warn-wash": "var(--app-warn-wash)",
+				"pos-wash": "var(--app-pos-wash)",
 			},
 			screens: {
 				// Six KPI cards across need ~1400px: below it exact nine-digit money figures truncate.

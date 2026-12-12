@@ -82,6 +82,35 @@ def _base_currency(company: str | None) -> str:
     return base_currency(company, "INR")
 
 
+def _shift_year(d: date | None, years: int = -1) -> date | None:
+    """The same calendar day `years` away; 29 Feb falls back to 28 Feb."""
+    if d is None:
+        return None
+    try:
+        return d.replace(year=d.year + years)
+    except ValueError:
+        return d.replace(year=d.year + years, day=28)
+
+
+def _prior_year(month: str | None, out_by_month: Dict[str, Any], in_by_month: Dict[str, Any]) -> Dict[str, Any]:
+    """Net GST and revenue for the same calendar month a year earlier.
+
+    A month with neither a Sales nor a Purchase row that year has no prior figure
+    (None), never a zero: the books may simply not reach back that far.
+    """
+    if not month:
+        return {"py_net_gst": None, "py_revenue": None}
+    py = f"{int(month[:4]) - 1:04d}{month[4:]}"
+    out, inp = out_by_month.get(py), in_by_month.get(py)
+    if out is None and inp is None:
+        return {"py_net_gst": None, "py_revenue": None}
+    tax = lambda r: float((r.get("cgst") or 0) + (r.get("sgst") or 0) + (r.get("igst") or 0)) if r else 0.0
+    return {
+        "py_net_gst": round(tax(out) - tax(inp), 2),
+        "py_revenue": round(float((out or {}).get("total_revenue") or 0), 2),
+    }
+
+
 class IndiaTaxIntelligence:
     """India Tax Intelligence Engine.
 
@@ -141,6 +170,8 @@ class IndiaTaxIntelligence:
         try:
             return fn(*args, **kwargs)
         except Exception as exc:
+            if _data.engine_gap(exc):
+                raise
             frappe.log_error(
                 f"IndiaTaxIntelligence section failed [{fn.__name__}]: {exc}",
                 "ML Tax",
@@ -165,6 +196,19 @@ class IndiaTaxIntelligence:
         input_tax = self._safe(
             _data.get_gst_input_tax, self, fy_start, fy_end, default=[]
         )
+        # The same window one year back: the prior-year series for the GST table and the
+        # forecast history. Computed from the same queries, never estimated.
+        py_start, py_end = _shift_year(fy_start), _shift_year(fy_end)
+        py_output = (
+            self._safe(_data.get_gst_output_tax, self, py_start, py_end, default=[])
+            if py_start and py_end else []
+        )
+        py_input = (
+            self._safe(_data.get_gst_input_tax, self, py_start, py_end, default=[])
+            if py_start and py_end else []
+        )
+        py_out_by_month = {r["month"]: r for r in py_output or [] if r.get("month")}
+        py_in_by_month = {r["month"]: r for r in py_input or [] if r.get("month")}
         itc_health = self._safe(
             _data.get_itc_health, self, fy_start, fy_end, default={}
         )
@@ -190,7 +234,7 @@ class IndiaTaxIntelligence:
             _data.get_counterparty_risk, self, fy_start, fy_end, default={}
         )
         tax_forecast = self._safe(
-            _analytics.get_tax_forecast, self, fy_start, fy_end,
+            _analytics.get_tax_forecast, self, fy_start, fy_end, (py_output or [], py_input or []),
             default={"forecast": [], "note": "Forecast unavailable"},
         )
         advance_tax_schedule = self._safe(
@@ -287,6 +331,7 @@ class IndiaTaxIntelligence:
                     "igst": float(row.get("igst") or 0),
                     "total_revenue": float(row.get("total_revenue") or 0),
                     "invoice_count": int(row.get("invoice_count") or 0),
+                    **_prior_year(row.get("month"), py_out_by_month, py_in_by_month),
                 }
                 for row in (gst_summary or [])
             ],
@@ -322,6 +367,12 @@ class IndiaTaxIntelligence:
             "advance_tax_schedule": advance_tax_schedule or [],
             "net_gst": round(net_gst, 2),
             "effective_tax_rate": effective_tax_rate,
+            "total_revenue": round(total_revenue, 2),
+            "total_revenue_label": f"{fy_start:%Y-%m-%d} to {fy_end:%Y-%m-%d}" if fy_start and fy_end else None,
+            "total_revenue_basis": (
+                "Net value (before GST) of submitted Sales Invoices dated in the tax window, credit notes netted. "
+                "The Finance page shows ledger income over its own window, so the two totals differ"
+            ),
             "compliance_score": compliance_score,
             # --- control layer (see `control.py`) ---------------------------
             "action_queue": action_queue,
@@ -329,6 +380,7 @@ class IndiaTaxIntelligence:
             "tax_cash_outlook": tax_cash_outlook,
             "compliance_pulse": compliance_pulse,
             "compliance_matrix": compliance_matrix,
+            "compliance_matrix_by_unit": _control.group_compliance_matrix(compliance_matrix or []),
             "rcm_summary": rcm_summary,
             "pan_exceptions": pan_exceptions,
             "customs_summary": customs_summary,
@@ -353,7 +405,7 @@ class IndiaTaxIntelligence:
         weights: List[float] = []
 
         if isinstance(einvoice, dict) and "error" not in einvoice:
-            coverage = float(einvoice.get("coverage_pct") or 0)
+            coverage = float(einvoice.get("irn_coverage_pct") or 0)
             scores.append(min(coverage, 100))
             weights.append(25)
 

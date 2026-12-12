@@ -74,7 +74,7 @@ export function normalizeTransportError(e: unknown, method: string): Error {
 			? 'the server returned a gateway error instead of a response'
 			: e.message
 		return new Error(
-			`${method} did not complete — ${detail}. ` +
+			`${method} did not complete: ${detail}. ` +
 				'The server answered with something other than JSON; check the Error Log ' +
 				'and the gunicorn log for that request.',
 		)
@@ -164,7 +164,7 @@ export function readFrappeError(
 			permission: false,
 			message:
 				'The server did not return a response (gateway error). ' +
-				'The dashboard may still be computing — retry in a moment.',
+				'The dashboard may still be computing. Retry in a moment.',
 		}
 	}
 	const excType = 'exc_type' in e ? e.exc_type : undefined

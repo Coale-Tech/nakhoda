@@ -63,8 +63,16 @@ def open_invoice_balances(company: str, doctype: str, dates: list) -> list[float
 
 
 def days_outstanding(company: str, doctype: str, start=None, end=None) -> float | None:
-    """Open invoice balance on `end` / average daily billing, for Sales Invoice
-    (DSO) or Purchase Invoice (DPO).
+    """DSO / DPO in days, or None when there is no billing to divide by. See `days_outstanding_detail`."""
+    detail = days_outstanding_detail(company, doctype, start, end)
+    return detail["days"] if detail else None
+
+
+def days_outstanding_detail(company: str, doctype: str, start=None, end=None) -> dict | None:
+    """``{days, balance, avg_daily_billing, window_start, window_end}`` for Sales
+    Invoice (DSO) or Purchase Invoice (DPO): open invoice balance on `end` /
+    average daily billing. Every dashboard that shows DSO / DPO reads this one
+    function, so two pages given the same window cannot disagree.
 
     Billing runs from `start` (default: the 90 days) to the last posted invoice
     on or before `end` (default: today), not to `end` itself: when the ledger lags
@@ -86,4 +94,12 @@ def days_outstanding(company: str, doctype: str, start=None, end=None) -> float 
     billed = base.select(Coalesce(Sum(t.base_grand_total), 0)).where(t.posting_date.between(first, last)).run()[0][0]
     if not billed or billed <= 0:
         return None
-    return open_invoice_balances(company, doctype, [end])[0] / (float(billed) / ((last - first).days + 1))
+    avg_daily = float(billed) / ((last - first).days + 1)
+    balance = open_invoice_balances(company, doctype, [end])[0]
+    return {
+        "days": balance / avg_daily,
+        "balance": balance,
+        "avg_daily_billing": avg_daily,
+        "window_start": str(first),
+        "window_end": str(last),
+    }

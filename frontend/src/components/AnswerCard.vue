@@ -1,5 +1,4 @@
 <script setup>
-import { computed } from "vue";
 import { Badge } from "frappe-ui";
 
 /**
@@ -14,26 +13,22 @@ import { Badge } from "frappe-ui";
  * both themes at badge text size: `gray` (7.04:1 light / 5.11:1 dark) and
  * `green` (4.54 / 6.7). `blue` and `amber` subtle badges measure 4.18 and
  * 3.55 in light - below the 4.5 this app gates on (`contrast.spec.js`) -
- * so "generated" is gray with a sparkle rather than a violet chip.
+ * so "generated" is plain gray text with no decoration rather than a violet chip.
  */
-const props = defineProps({
+defineProps({
 	tone: { type: String, required: true }, // generated | verified
 	icon: { type: String, required: true }, // sparkle | verified
 	label: { type: String, required: true },
 	title: { type: String, required: true },
 });
-
-const iconClass = computed(
-	() => ({ verified: "lucide-badge-check", sparkle: "lucide-sparkles" })[props.icon] ?? "lucide-sparkles",
-);
 </script>
 
 <template>
-	<div class="answer overflow-hidden rounded-lg border bg-surface-elevation-1 shadow-sm">
+	<div class="answer overflow-hidden rounded-lg border bg-surface-elevation-1">
 		<div class="flex items-center gap-2 border-b border-outline-gray-1 px-3.5 py-2.5">
 			<Badge :theme="tone === 'verified' ? 'green' : 'gray'" variant="subtle" :label="label">
-				<template #prefix>
-					<span :class="iconClass" class="size-3" aria-hidden="true" />
+				<template v-if="icon === 'verified'" #prefix>
+					<span class="lucide-badge-check size-3" aria-hidden="true" />
 				</template>
 			</Badge>
 			<span class="truncate text-xs text-ink-gray-6">{{ title }}</span>

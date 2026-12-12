@@ -30,6 +30,9 @@ def get_context(context):
 	context.boot = {
 		"csrf_token": csrf_token,
 		"site_name": frappe.local.site,
+		# Flow's chat panel reads `window.socketio_port` (with `site_name`) to open its realtime
+		# socket; without it a reply is written but the panel stays on "Working".
+		"socketio_port": frappe.conf.socketio_port,
 		# `jinjaBootData` assigns every top-level key here to a `window[key]`
 		# global (`frappe-ui/vite/jinjaBootData.js`), one key per global - it
 		# never creates a `boot` object on its own. The SPA's session payload

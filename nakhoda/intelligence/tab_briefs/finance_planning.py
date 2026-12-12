@@ -4,9 +4,7 @@
 ``cashflow13`` are the 90-day Cash Forecast and the 13-Week Cash Flow tabs.
 """
 
-import calendar
-
-from . import action, brief, day, detail, money, plural, to_float as _f
+from . import action, brief, day, detail, fiscal_year_label, money, plural, to_float as _f
 
 CR_GOOD, CR_WARN = 1.5, 1.0  # current-ratio cut-points
 LOSS_GOOD, LOSS_WARN = 10, 25  # same loss-probability cut-points as ScenarioAnalysisTab
@@ -14,7 +12,7 @@ LOSS_GOOD, LOSS_WARN = 10, 25  # same loss-probability cut-points as ScenarioAna
 
 def _month(period: str) -> str:
     y, m = period.split("-")
-    return f"{calendar.month_abbr[int(m)]} {y}"
+    return f"{y}-{int(m):02d}"
 
 
 def _chg(label: str, v) -> str:
@@ -36,16 +34,8 @@ def _working(p: dict):
             text += f", the lowest over {plural(len(trend), 'month')} was {low['current_ratio']:g}× in {_month(low['period'])}"
         text += ")"
     sev = "none" if cr is None else "low" if cr >= CR_GOOD else "medium" if cr >= CR_WARN else "high"
+    # The cycle card and the liquidity strip carry the days, balances and quick ratio.
     details = []
-    if all(w.get(k) is not None for k in ("dso", "dio", "dpo")):
-        per = w.get("period") or {}
-        span = f"{day(per['start'])} to {day(per['end'])}" if per.get("start") else "the 90 days to the last posting"
-        details.append(detail("Cycle", f"DSO {w['dso']:g} + DIO {w['dio']:g} - DPO {w['dpo']:g} = {_f(w['cash_conversion_cycle']):g} days, on invoiced sales, purchases and cost of goods sold over {span}."))
-    if w.get("quick_ratio") is not None:
-        details.append(detail(
-            "Liquidity",
-            f"Current assets {money(w.get('total_current_assets'), cur)} against current liabilities {money(w.get('total_current_liabilities'), cur)}; quick ratio {w['quick_ratio']:g}×.",
-        ))
     actions = []
     if w.get("dso") is not None and w.get("dpo") is not None and w["dso"] > w["dpo"]:
         actions.append(action(
@@ -68,22 +58,13 @@ def _capital(p: dict):
     if reg is not None and gross - _f(reg) > 0.5:
         text += f"; the asset register lists {money(reg, cur)} across {plural(c.get('asset_count') or 0, 'asset')}, {money(gross - _f(reg), cur)} less than the ledger"
         sev = "medium"
+    # The strip carries the capex and its change, the table the categories and the ledger gap.
     details = []
-    if c.get("ytd_capex") is not None:
-        text_c = f"Capex this year is {money(c['ytd_capex'], cur)}"
-        if c.get("prior_year_capex") is not None:
-            text_c += f" against {money(c['prior_year_capex'], cur)} over the same period last year"
-            if c.get("capex_change_pct") is not None:
-                text_c += f" ({c['capex_change_pct']:g}%)"
-        details.append(detail("Capex", text_c + "."))
-    cats = c.get("category_summary") or []
-    if cats:
-        details.append(detail("Register", "At gross cost: " + "; ".join(f"{x['category']} {money(x['gross_value'], cur)} ({plural(x['asset_count'], 'asset')})" for x in cats) + "."))
     actions = []
     if reg is not None and gross - _f(reg) > 0.5:
         actions.append(action("Reconcile the asset register to the ledger", "The register lists fewer assets than the ledger carries.", impact=money(gross - _f(reg), cur)))
     if dep == 0:
-        actions.append(action("Check depreciation schedules", f"No depreciation is booked on {money(gross, cur)} of assets.", impact=money(gross, cur)))
+        actions.append(action("Check depreciation schedules", "No depreciation is booked, so net book value equals gross cost."))
     return brief(sev, text + ".", details, actions)
 
 
@@ -97,20 +78,14 @@ def _scenarios(p: dict):
     text = f"{_f(prob):g}% of {mc.get('simulations'):,} simulated outcomes end in a loss"
     if be.get("revenue") is not None and be.get("margin_of_safety") is not None:
         text += f"; break-even revenue is {money(be['revenue'], cur)}, a {_f(be['margin_of_safety']):g}% margin of safety"
-        if be.get("fixed_cost_basis") == "assumed_40pct":
-            text += " on an assumed 40% fixed-cost share"
     sev = "low" if prob <= LOSS_GOOD else "medium" if prob <= LOSS_WARN else "high"
-    pc = mc.get("percentiles") or {}
+    # The strip and the cards carry the percentiles; the Monte Carlo view carries the volatility.
     details = []
-    if pc.get("p5") is not None and pc.get("p50") is not None and pc.get("p95") is not None:
-        details.append(detail("Outcome range", f"After-tax net income runs from {money(pc['p5'], cur)} (5th percentile) through {money(pc['p50'], cur)} (median) to {money(pc['p95'], cur)} (95th percentile)."))
-    if mc.get("revenue_volatility") is not None:
-        details.append(detail("Volatility", f"Revenue {mc['revenue_volatility']:g}%, expenses {mc.get('expense_volatility'):g}%."))
     actions = []
     if be.get("fixed_cost_basis") == "assumed_40pct":
-        actions.append(action("Configure fixed and variable costs", "Break-even uses an assumed 40% fixed-cost share; set up cost centers to measure it."))
+        actions.append(action("Configure fixed and variable costs", "Set up cost centers so break-even uses measured fixed costs, not an assumed share."))
     if prob > LOSS_GOOD and be.get("margin_of_safety") is not None:
-        actions.append(action("Protect the margin of safety", f"Revenue can fall {_f(be['margin_of_safety']):g}% before the business reaches break-even.", impact=money(_f(be.get("current_revenue")) - _f(be.get("revenue")), cur) if be.get("current_revenue") and be.get("revenue") else None))
+        actions.append(action("Protect the margin of safety", "Revenue can fall by this amount before the business reaches break-even.", impact=money(_f(be.get("current_revenue")) - _f(be.get("revenue")), cur) if be.get("current_revenue") and be.get("revenue") else None))
     return brief(sev, text + ".", details, actions)
 
 
@@ -123,16 +98,13 @@ def _comparison(p: dict):
     if cur_.get("margin") is not None and prior.get("margin") is not None:
         text += f" (net margin {cur_['margin']:g}% against {prior['margin']:g}%)"
     cur = p.get("base_currency")
-    details = [
-        detail(label, f"{money(cur_.get(k), cur)} against {money(prior.get(k), cur)}.")
-        for label, k in (("Revenue", "revenue"), ("Expenses", "expenses"), ("Net income", "net_income"))
-        if cur_.get(k) is not None and prior.get(k) is not None
-    ]
+    # The strip and the tables carry the revenue, expense and net income figures.
+    details = []
     actions = []
     if y["revenue_change"] < 0 and cur_.get("revenue") is not None and prior.get("revenue") is not None:
         actions.append(action(
             "Explain the revenue decline",
-            f"Revenue is {money(prior['revenue'] - cur_['revenue'], cur)} lower, while net income is {'higher' if y['net_income_change'] >= 0 else 'lower'}.",
+            f"Revenue is lower while net income is {'higher' if y['net_income_change'] >= 0 else 'lower'}; find what drove each.",
             impact=money(prior["revenue"] - cur_["revenue"], cur),
         ))
     return brief("medium" if y["revenue_change"] < 0 else "low", text + ".", details, actions)
@@ -140,6 +112,11 @@ def _comparison(p: dict):
 
 def _unit(card: dict) -> str:
     return "%" if "Margin" in card["name"] or card["name"] in ("ROA", "ROE", "ROCE") else ""
+
+
+def _lower(name: str) -> str:
+    """'Gross Margin' -> 'gross margin' for use mid-sentence; acronyms such as ROE and EBITDA stay upper case."""
+    return " ".join(w if w.isupper() else w.lower() for w in name.split())
 
 
 def _ratios(p: dict):
@@ -152,12 +129,13 @@ def _ratios(p: dict):
     if pick:
         text += ": " + ", ".join(f"{c['name'].lower()} {c['value']:g}{u} against {c['benchmark']:g}{u}" for c in pick for u in ["%" if "Margin" in c["name"] else ""])
     sev = "high" if any(c.get("status") == "critical" for c in off) else "medium" if off else "low"
-    details = [
-        detail(c["name"], f"{c['value']:g}{_unit(c)} against {c['benchmark']:g}{_unit(c)}, status {c['status']}.")
-        for c in off if c.get("benchmark") is not None
-    ]
+    # The strip and the benchmark bars carry each value; the action carries the gap.
+    details = []
     actions = [
-        action(f"Lift {c['name']}", f"It is {c['value']:g}{_unit(c)} against {c['benchmark']:g}{_unit(c)}.")
+        action(
+            f"Lift {_lower(c['name'])}",
+            f"{abs(c['benchmark'] - c['value']):.1f}{'pp' if _unit(c) else 'x'} below the {c['benchmark']:g}{_unit(c)} benchmark.",
+        )
         for c in sorted(off, key=lambda c: c["value"] / c["benchmark"] if c.get("benchmark") else 1)[:3] if c.get("benchmark")
     ]
     return brief(sev, text + ".", details, actions)
@@ -182,16 +160,22 @@ def _cost(p: dict):
     else:
         text += ". No cost ratio can be graded for this period"
     if ungraded:
-        text += f"; {plural(len(ungraded), 'ratio')} have no data"
+        text += "; no data for " + ", ".join(c["name"].lower() for c in ungraded)
     sev = {"risky": "high", "moderate": "medium"}.get(cs.get("overall_status"), "low")
 
     def val(c: dict, key: str) -> str:
         return f"{c[key]:g}{c.get('unit') or ''}"
 
-    details = [detail(c["name"], f"{val(c, 'value')} against an ideal of {val(c, 'ideal')}, status {c['status']}.") for c in off if c.get("ideal") is not None]
-    if ungraded:
-        details.append(detail("No data", ", ".join(c["name"] for c in ungraded) + " have no activity recorded against their accounts this period."))
-    actions = [action(f"Bring {c['name']} back to target", f"It is {val(c, 'value')} against an ideal of {val(c, 'ideal')}.") for c in off[:3] if c.get("ideal") is not None]
+    # The cards on the tab carry each ratio's value, thresholds and status; the brief names what to do and the gap.
+    details = []
+    actions = [
+        action(
+            f"Bring {c['name'].lower()} back to target",
+            f"{abs(c['value'] - c['ideal']):.1f}{'pp' if c.get('unit') == '%' else 'x'} {'below' if c['value'] < c['ideal'] else 'above'} the ideal of {val(c, 'ideal')}.",
+        )
+        for c in off[:3]
+        if c.get("ideal") is not None
+    ]
     return brief(sev, text + ".", details, actions)
 
 
@@ -202,29 +186,20 @@ def _cashforecast(p: dict):
     end, pess = eop.get("base"), eop.get("pessimistic")
     if end is None or f.get("current_cash") is None:
         return None
-    text = (
-        f"The 90-day base forecast moves cash from {money(f['current_cash'], cur)} to {money(end, cur)}, "
-        f"with {money(f.get('expected_ar_inflows'), cur)} of receivable inflows against {money(f.get('expected_ap_outflows'), cur)} of payable outflows"
-    )
+    weeks = f.get("weekly_summary") or []
+    low = min(weeks, key=lambda w: w["base_balance"]) if weeks else None
+    text = f"The 90-day base forecast moves cash from {money(f['current_cash'], cur)} to {money(end, cur)}"
     sev = "high" if end < 0 else "medium" if pess is not None and pess < 0 else "low"
-    details = [detail("90-day scenarios", f"Base {money(end, cur)}, optimistic {money(eop.get('optimistic'), cur)}, pessimistic {money(pess, cur)}.")]
-    base_d, pess_d = f.get("base_runway_days"), f.get("pessimistic_runway_days")
-    if base_d is not None or pess_d is not None:
-        # None = balance stays positive for the whole forecast; 0 = already at or below zero.
-        def _runway(d):
-            return "stays positive for 90 days" if d is None else "is already at or below zero" if d == 0 else f"runs out in {plural(d, 'day')}"
-
-        details.append(detail("Runway", f"Base case {_runway(base_d)}; pessimistic case {_runway(pess_d)}."))
+    # The strip carries the inflows and outflows and the scenarios table carries the end positions and runways.
+    details = []
     ending = ((p.get("thirteen_week_forecast") or {}).get("summary") or {}).get("ending_cash")
     if ending is not None:
         details.append(detail("13-week model", f"Ends at {money(ending, cur)}, built from open invoices by due date rather than a trend; see the 13-Week Cash Flow tab."))
     actions = []
-    weeks = f.get("weekly_summary") or []
-    if end < 0 and weeks:
-        low = min(weeks, key=lambda w: w["base_balance"])
-        actions.append(action("Cover the projected cash shortfall", f"The 90-day base forecast is lowest in week {low['week']} at {money(low['base_balance'], cur)}.", impact=money(-low["base_balance"], cur)))
+    if end < 0 and low:
+        actions.append(action("Cover the projected cash shortfall", f"Cash is at its lowest in week {low['week']} of the 90-day base forecast.", impact=money(-low["base_balance"], cur)))
     if f.get("expected_ar_inflows"):
-        actions.append(action("Collect the receivables the forecast relies on", f"Forecast inflows assume {money(f['expected_ar_inflows'], cur)} of receivables are collected.", impact=money(f["expected_ar_inflows"], cur)))
+        actions.append(action("Collect the receivables the forecast relies on", "The forecast counts them as collected; slower collection deepens the shortfall.", impact=money(f["expected_ar_inflows"], cur)))
     return brief(sev, text + ".", details, actions)
 
 
@@ -241,15 +216,11 @@ def _cashflow13(p: dict):
     if low is not None:
         text += f", with its lowest balance of {money(low, cur)} in week {s.get('minimum_balance_week')} ({day(s.get('minimum_balance_date'))})"
     sev = "high" if low is not None and low < 0 else "medium" if below else "low"
+    # The strip carries the low point and the weeks below the minimum; the payroll schedule has its own card.
     details = []
-    if low is not None:
-        details.append(detail("13-week low", f"Week {s.get('minimum_balance_week')} ({day(s.get('minimum_balance_date'))}) at {money(low, cur)}; {plural(below, 'week')} below the minimum."))
-    pay = t.get("payroll_detection") or {}
-    if pay.get("detected"):
-        details.append(detail("Payroll", f"{pay.get('frequency', '').capitalize()} payroll of {money(pay.get('typical_amount'), cur)} detected, next {day(pay.get('next_date'))}."))
     actions = []
     if low is not None and low < 0:
-        actions.append(action("Cover the 13-week cash gap", f"Week {s.get('minimum_balance_week')} is the lowest at {money(low, cur)}.", impact=money(-low, cur)))
+        actions.append(action("Cover the 13-week cash gap", "Cover it before that week to keep every balance at or above zero.", impact=money(-low, cur)))
     return brief(sev, text + ".", details, actions)
 
 
@@ -280,26 +251,27 @@ def lazy_budget(p: dict):
     cur = p.get("base_currency")
     info = p.get("period_info") or {}
     if p.get("has_budget") is False:
-        return brief("medium", f"No submitted Budget exists for fiscal year {info.get('fiscal_year', '')}".rstrip() + "; variance cannot be computed.")
+        return brief("medium", f"No submitted Budget exists for {fiscal_year_label(info.get('fiscal_year'))}; variance cannot be computed.")
     s = p.get("summary") or {}
     if s.get("total_budget") is None or s.get("variance_percentage") is None:
         return None
     v = abs(_f(s["variance_percentage"]))
     sev = "high" if v > BUDGET_HIGH else "medium" if v > BUDGET_MED else "low"
+    # The strip carries the actual, the budget to date and the utilisation.
     return brief(
         sev,
         f"Budget to date of {money(s['total_budget'], cur)} shows a variance of {money(s.get('total_variance'), cur)} ({_f(s['variance_percentage']):g}%).",
-        [detail("Actual", f"{money(s.get('total_actual'), cur)} spent against {money(s['total_budget'], cur)} budgeted to date.")] if s.get("total_actual") is not None else None,
     )
 
 
 def lazy_beoverview(p: dict):
     cur = p.get("base_currency")
     if p.get("configured") is False:
-        text = "Break-even is not configured: no fixed or variable cost centers are set up"
-        if p.get("actual_revenue") is not None:
-            text += f"; revenue for the period is {money(p['actual_revenue'], cur)}"
-        return brief("none", text + ".")
+        return brief(
+            "none",
+            "Break-even is not configured: no fixed or variable cost centers are set up.",
+            actions=[action("Configure fixed and variable costs", "Break-even revenue and the revenue-against-cost curve need them.")],
+        )
     if p.get("be_revenue") is None or p.get("actual_revenue") is None:
         return None
     text = f"Break-even revenue is {money(p['be_revenue'], cur)} against {money(p['actual_revenue'], cur)} actual"

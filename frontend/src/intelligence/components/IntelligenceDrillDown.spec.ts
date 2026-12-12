@@ -1,14 +1,15 @@
 import { describe, it, expect, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import IntelligenceDrillDown from './IntelligenceDrillDown.vue'
 
 // Stub globally-registered frappe-ui components
 const stubs = {
   Dialog: {
-    template: '<div><slot name="body-content" /></div>',
+    template: '<div><slot /></div>',
     props: ['modelValue', 'options'],
   },
-  LoadingIndicator: { template: '<div data-testid="spinner" />' },
+  LoadingText: { template: '<div data-testid="spinner" />' },
   Button: { template: '<button @click="$emit(\'click\')" :disabled="$props.disabled"><slot /></button>', emits: ['click'], props: ['disabled', 'variant', 'size'] },
 }
 
@@ -31,7 +32,7 @@ describe('IntelligenceDrillDown', () => {
       props: { ...baseProps, loading: true, rows: [] },
     })
     expect(wrapper.find('[data-testid="spinner"]').exists()).toBe(true)
-    expect(wrapper.find('table').exists()).toBe(false)
+    expect(wrapper.find('[role="table"]').exists()).toBe(false)
   })
 
   it('shows no-permission message when isPermissionError=true', () => {
@@ -62,10 +63,11 @@ describe('IntelligenceDrillDown', () => {
     expect(wrapper.find('table').exists()).toBe(false)
   })
 
-  it('renders data table with rows in success state', () => {
+  it('renders data table with rows in success state', async () => {
     const wrapper = mount(IntelligenceDrillDown, { global: { stubs }, props: baseProps })
-    expect(wrapper.find('table').exists()).toBe(true)
-    expect(wrapper.find('tbody tr').exists()).toBe(true)
+    await nextTick() // List sets role="table" after mount
+    expect(wrapper.find('[role="table"]').exists()).toBe(true)
+    expect(wrapper.find('[data-slot="list-row"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('EMP-001')
   })
 

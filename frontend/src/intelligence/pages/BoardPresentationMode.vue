@@ -1,254 +1,143 @@
 <template>
-  <div class="board-presentation-mode">
-    <div v-if="!isFullscreen" class="presentation-toggle-bar bg-surface-white shadow-sm border-b border-outline-gray-1 px-6 py-4">
-      <div class="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 class="text-2xl font-bold text-ink-gray-9">Board Presentations</h1>
-          <p class="text-sm text-ink-gray-6 mt-1">Generate board-ready presentations from intelligence dashboards</p>
-        </div>
+  <IntelligenceDashboardShell
+    title="Board presentations"
+    :unit="presentationData.metadata?.company"
+    :measure="`${selectedDashboardLabel} board pack`"
+    :period="presentationData.metadata?.period"
+    :has-data="true"
+    subject="board presentations"
+  >
+    <template #actions>
+      <label class="flex items-center gap-2 text-sm font-medium text-ink-gray-7">
+        Dashboard
+        <Select
+          v-model="selectedDashboardType"
+          :options="dashboardTypeOptions"
+        />
+      </label>
 
-        <div class="flex items-center space-x-3">
-          <div class="flex items-center space-x-2">
-            <label class="text-sm font-medium text-ink-gray-7">Dashboard:</label>
-            <Select
-              v-model="selectedDashboardType"
-              :options="dashboardTypeOptions"
-            />
-          </div>
+      <label class="flex items-center gap-2 text-sm font-medium text-ink-gray-7">
+        Type
+        <Select
+          v-model="presentationType"
+          :options="presentationTypeOptions"
+        />
+      </label>
 
-          <div class="flex items-center space-x-2">
-            <label class="text-sm font-medium text-ink-gray-7">Type:</label>
-            <Select
-              v-model="presentationType"
-              :options="presentationTypeOptions"
-            />
-          </div>
+      <label v-if="!embedded" class="flex items-center gap-2 text-sm font-medium text-ink-gray-7">
+        Period
+        <IntelligenceDateFilter v-model="deckPeriod" :options="FISCAL_PERIOD_RANGES" />
+      </label>
 
-          <Button @click="generatePresentation" :loading="generating" variant="solid" theme="gray">
-            <template #prefix><FileText class="w-4 h-4" /></template>
-            Generate
-          </Button>
+      <Button @click="generatePresentation" :loading="generating" variant="solid" theme="gray">
+        <template #prefix><FileText class="w-4 h-4" /></template>
+        Generate
+      </Button>
 
-          <template v-if="presentationEnabled">
-            <Button @click="toggleFullscreen" variant="outline">
-              <template #prefix><Maximize class="w-4 h-4" /></template>
-              Fullscreen
-            </Button>
+      <template v-if="presentationEnabled">
+        <Button @click="toggleFullscreen" variant="outline">
+          <template #prefix><Maximize class="w-4 h-4" /></template>
+          Fullscreen
+        </Button>
 
-            <Button @click="exportPresentation" variant="outline">
-              <template #prefix><Download class="w-4 h-4" /></template>
-              Export
-            </Button>
+        <Button @click="exportPresentation" variant="outline">
+          <template #prefix><Download class="w-4 h-4" /></template>
+          Export
+        </Button>
 
-            <Button @click="resetPresentation" variant="subtle">
-              <template #prefix><X class="w-4 h-4" /></template>
-              Reset
-            </Button>
-          </template>
-        </div>
-      </div>
-    </div>
+        <Button @click="resetPresentation" variant="subtle">
+          <template #prefix><X class="w-4 h-4" /></template>
+          Reset
+        </Button>
+      </template>
+    </template>
 
     <div v-if="generating" class="flex items-center justify-center" style="min-height: 60vh">
       <div class="text-center">
         <LoadingIndicator class="h-12 w-12 mx-auto mb-4 text-ink-gray-6" />
-        <p class="text-ink-gray-7 font-medium">Generating board-ready presentation...</p>
-        <p class="text-sm text-ink-gray-6 mt-1">Analyzing {{ selectedDashboardType }} dashboard data</p>
+        <p class="text-ink-gray-8 font-medium">Generating board-ready presentation</p>
+        <p class="text-sm text-ink-gray-7 mt-1">Reading {{ selectedDashboardLabel }} data</p>
       </div>
     </div>
 
     <div v-else-if="error" class="flex items-center justify-center" style="min-height: 60vh">
       <div class="text-center">
-        <AlertTriangle class="w-12 h-12 mx-auto text-ink-gray-5" />
         <p class="mt-4 text-ink-gray-9 font-medium">Failed to generate presentation</p>
         <p class="text-ink-gray-6 mt-1">{{ error }}</p>
         <Button @click="generatePresentation" class="mt-4" variant="solid" theme="gray">
-          Try Again
+          Try again
         </Button>
       </div>
     </div>
 
     <div v-else-if="!presentationEnabled && !isFullscreen" class="flex items-center justify-center" style="min-height: 60vh">
       <div class="text-center max-w-md">
-        <Presentation class="w-16 h-16 mx-auto text-ink-gray-5 mb-4" />
-        <h2 class="text-xl font-semibold text-ink-gray-9 mb-2">No Presentation Generated</h2>
-        <p class="text-ink-gray-6 mb-6">
-          Select a dashboard type and click <strong>Generate</strong> to create a board-ready presentation with executive summaries, key insights, and strategic recommendations.
+        <h2 class="text-xl font-semibold text-ink-gray-9 mb-2">No presentation generated</h2>
+        <p class="text-ink-gray-7 mb-6">
+          Select a dashboard and click <strong>Generate</strong> to build a board pack: the key message, the situation, the evidence and the decisions needed.
         </p>
         <Button @click="generatePresentation" variant="solid" theme="gray" size="lg">
           <template #prefix><FileText class="w-4 h-4" /></template>
-          Generate Presentation
+          Generate presentation
         </Button>
       </div>
     </div>
 
-    <div v-if="isFullscreen" class="fullscreen-presentation fixed inset-0 z-50 bg-surface-gray-7">
-      <div class="absolute top-4 left-4 right-4 z-10">
-        <div class="flex items-center justify-between">
-          <div class="text-ink-white">
-            <h2 class="text-xl font-semibold">{{ presentationData.metadata?.dashboard_type }} Intelligence</h2>
-            <p class="text-sm opacity-75">Slide {{ currentSlide }} of {{ totalSlides }}</p>
-          </div>
-
-          <div class="flex items-center space-x-3">
-            <Button
-              @click="previousSlide"
-              variant="ghost"
-              class="text-ink-white hover:bg-surface-gray-6"
-              :icon="ChevronLeft"
-              label="Previous slide"
-            />
-            <Button
-              @click="nextSlide"
-              variant="ghost"
-              class="text-ink-white hover:bg-surface-gray-6"
-              :icon="ChevronRight"
-              label="Next slide"
-            />
-            <Button
-              @click="exitFullscreen"
-              variant="ghost"
-              class="text-ink-white hover:bg-surface-gray-6"
-              :icon="X"
-              label="Exit fullscreen"
-            />
-          </div>
+    <div v-if="isFullscreen" class="fullscreen-presentation fixed inset-0 z-50 overflow-auto bg-surface-white">
+      <div class="flex items-center justify-between gap-4 border-b border-outline-gray-1 px-8 py-3">
+        <nav aria-label="Sections" class="flex flex-wrap items-center gap-x-4 text-sm">
+          <span
+            v-for="s in sections"
+            :key="s"
+            :class="s === currentSection ? 'font-semibold text-ink-gray-9' : 'text-ink-gray-7'"
+            :aria-current="s === currentSection ? 'step' : undefined"
+          >{{ s }}</span>
+        </nav>
+        <div class="flex items-center gap-2">
+          <span class="tnum text-sm text-ink-gray-7">{{ currentSlide }} of {{ totalSlides }}</span>
+          <Button @click="previousSlide" variant="ghost" :icon="ChevronLeft" label="Previous slide" />
+          <Button @click="nextSlide" variant="ghost" :icon="ChevronRight" label="Next slide" />
+          <Button @click="exitFullscreen" variant="ghost" :icon="X" label="Exit fullscreen" />
         </div>
       </div>
 
-      <div class="h-full flex items-center justify-center p-8 pt-20">
-        <div v-if="currentSlideData" class="w-full max-w-6xl">
-          <PresentationSlide
-            :slide="currentSlideData"
-            :fullscreen="true"
-            :colors="presentationData.metadata?.color_scheme || {}"
-          />
-        </div>
+      <div class="mx-auto w-full max-w-6xl pb-16">
+        <PresentationSlide v-if="currentSlideData" :slide="currentSlideData" :fullscreen="true" />
       </div>
 
-      <div class="absolute bottom-8 left-1/2 transform -translate-x-1/2">
+      <div class="fixed bottom-4 left-1/2 -translate-x-1/2">
         <div class="flex space-x-2" role="tablist" aria-label="Slide navigation">
           <button
             v-for="n in totalSlides"
             :key="n"
             role="tab"
             :aria-selected="n === currentSlide"
-            :aria-label="`Go to slide ${n}`"
+            :aria-label="`Go to slide ${n}: ${slideTitle(n)}`"
+            :title="slideTitle(n)"
             @click="goToSlide(n)"
-            class="w-3 h-3 rounded-full motion-reduce:transition-none transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-white"
-            :class="n === currentSlide ? 'bg-surface-white' : 'bg-surface-gray-4 hover:bg-surface-gray-3'"
+            class="size-3 rounded-full"
+            :class="n === currentSlide ? 'bg-surface-gray-7' : 'bg-surface-gray-3 hover:bg-surface-gray-4'"
           ></button>
         </div>
       </div>
     </div>
 
-    <div v-else-if="presentationEnabled" class="presentation-view bg-surface-gray-1 min-h-screen">
-      <div v-if="presentationData.executive_summary" class="bg-surface-white shadow-sm mb-6 rounded-lg">
-        <div class="px-6 py-8">
-          <h2 class="text-2xl font-bold text-ink-gray-9 mb-4">Executive Summary</h2>
-          <div class="prose prose-lg max-w-none">
-            <p class="text-ink-gray-7 leading-relaxed">{{ presentationData.executive_summary.text }}</p>
-          </div>
-
-          <div v-if="presentationData.executive_summary.key_points?.length" class="mt-6">
-            <h3 class="text-lg font-semibold text-ink-gray-9 mb-3">Key Points</h3>
-            <ul class="space-y-2">
-              <li
-                v-for="point in presentationData.executive_summary.key_points"
-                :key="point"
-                class="flex items-start"
-              >
-                <CheckCircle class="w-5 h-5 text-ink-gray-5 mt-0.5 mr-3 flex-shrink-0" />
-                <span class="text-ink-gray-7">{{ point }}</span>
-              </li>
-            </ul>
-          </div>
-        </div>
-      </div>
-
-      <div v-if="presentationData.key_insights?.length" class="bg-surface-white shadow-sm mb-6 rounded-lg">
-        <div class="px-6 py-6">
-          <h2 class="text-xl font-semibold text-ink-gray-9 mb-4">Key Insights</h2>
-          <ol class="divide-y divide-outline-gray-1">
-            <li
-              v-for="(insight, i) in presentationData.key_insights"
-              :key="insight.title"
-              class="flex items-start gap-4 py-4 first:pt-0 last:pb-0"
-            >
-              <span class="flex-shrink-0 w-6 text-sm font-semibold text-ink-gray-5 text-right mt-0.5">{{ i + 1 }}</span>
-              <div class="flex-1 min-w-0">
-                <div class="flex items-start justify-between gap-3">
-                  <p class="text-sm font-medium text-ink-gray-9 leading-snug">{{ insight.title }}</p>
-                  <div class="flex items-center gap-2 flex-shrink-0">
-                    <span v-if="insight.value" class="tnum text-sm font-semibold text-ink-gray-9">{{ insight.value }}</span>
-                    <Badge v-if="insight.impact" v-bind="severityBadge(priorityToSeverity(insight.impact))" size="sm" />
-                  </div>
-                </div>
-                <p v-if="insight.insight" class="text-xs text-ink-gray-6 mt-1 leading-relaxed">{{ insight.insight }}</p>
-              </div>
-            </li>
-          </ol>
-        </div>
-      </div>
-
-      <div class="space-y-8">
-        <div
-          v-for="slide in presentationData.slides"
-          :key="slide.id"
-          class="bg-surface-white shadow-lg rounded-lg overflow-hidden"
-        >
-          <PresentationSlide
-            :slide="slide"
-            :fullscreen="false"
-            :colors="presentationData.metadata?.color_scheme || {}"
-          />
-        </div>
-      </div>
-
-      <div v-if="presentationData.recommendations?.length" class="bg-surface-white shadow-sm mt-8 rounded-lg">
-        <div class="px-6 py-8">
-          <h2 class="text-2xl font-bold text-ink-gray-9 mb-6">Strategic Recommendations</h2>
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div
-              v-for="rec in presentationData.recommendations"
-              :key="rec.title"
-              class="border border-outline-gray-1 rounded-lg p-6"
-            >
-              <div class="flex items-start justify-between mb-4">
-                <h3 class="font-semibold text-ink-gray-9">{{ rec.title }}</h3>
-                <Badge v-bind="severityBadge(priorityToSeverity(rec.priority))" size="sm" />
-              </div>
-              <p class="text-ink-gray-7 mb-4">{{ rec.description }}</p>
-              <div class="grid grid-cols-2 gap-4 text-sm">
-                <div>
-                  <span class="text-ink-gray-6">Impact:</span>
-                  <span class="ml-2 font-medium text-ink-gray-8">{{ rec.impact }}</span>
-                </div>
-                <div>
-                  <span class="text-ink-gray-6">Effort:</span>
-                  <span class="ml-2 font-medium text-ink-gray-8">{{ rec.effort }}</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
+    <div v-else-if="presentationEnabled" class="presentation-view space-y-8">
+      <PresentationSlide v-for="slide in presentationData.slides" :key="slide.id" :slide="slide" :fullscreen="false" />
     </div>
 
     <Dialog
       v-model="showExportModal"
-      :options="{
-        title: 'Export Presentation',
-        actions: [
-          { label: 'Cancel', variant: 'outline', onClick: () => { showExportModal = false } },
-          { label: 'Export', variant: 'solid', loading: exporting, onClick: performExport }
-        ]
-      }"
+      title="Export presentation"
+      :actions="[
+        { label: 'Cancel', variant: 'outline', onClick: () => { showExportModal = false } },
+        { label: 'Export', variant: 'solid', loading: exporting, onClick: performExport }
+      ]"
     >
-      <template #body-content>
+      <template #default>
         <div class="space-y-6">
           <div>
-            <label class="block text-sm font-medium text-ink-gray-7 mb-2">Export Format</label>
+            <label class="block text-sm font-medium text-ink-gray-7 mb-2">Export format</label>
             <div class="space-y-3">
               <label
                 v-for="format in exportFormats"
@@ -262,49 +151,49 @@
                   v-model="exportFormat"
                   :value="format.value"
                   :disabled="format.disabled"
-                  class="h-4 w-4 border-outline-gray-2 focus-visible:ring-2 focus-visible:ring-outline-gray-3 disabled:cursor-not-allowed"
+                  class="h-4 w-4 border-outline-gray-2 disabled:cursor-not-allowed"
                 />
                 <span class="ml-3">
                   <span class="font-medium" :class="format.disabled ? 'text-ink-gray-5' : 'text-ink-gray-8'">{{ format.label }}</span>
-                  <span class="text-sm text-ink-gray-6 block">{{ format.description }}</span>
+                  <span class="text-sm text-ink-gray-7 block">{{ format.description }}</span>
                 </span>
               </label>
             </div>
           </div>
 
           <div>
-            <label class="block text-sm font-medium text-ink-gray-7 mb-2">Export Options</label>
+            <label class="block text-sm font-medium text-ink-gray-7 mb-2">Export options</label>
             <div class="space-y-2">
               <label class="flex items-center">
                 <input type="checkbox" v-model="exportOptions.includeCharts" class="rounded border-outline-gray-2" />
-                <span class="ml-2 text-sm text-ink-gray-7">Include Charts and Visualizations</span>
+                <span class="ml-2 text-sm text-ink-gray-7">Include charts and visualizations</span>
               </label>
               <label class="flex items-center">
                 <input type="checkbox" v-model="exportOptions.includeTables" class="rounded border-outline-gray-2" />
-                <span class="ml-2 text-sm text-ink-gray-7">Include Data Tables</span>
+                <span class="ml-2 text-sm text-ink-gray-7">Include data tables</span>
               </label>
               <label class="flex items-center">
                 <input type="checkbox" v-model="exportOptions.includeRecommendations" class="rounded border-outline-gray-2" />
-                <span class="ml-2 text-sm text-ink-gray-7">Include Recommendations</span>
+                <span class="ml-2 text-sm text-ink-gray-7">Include recommendations</span>
               </label>
               <label class="flex items-center">
                 <input type="checkbox" v-model="exportOptions.companyBranding" class="rounded border-outline-gray-2" />
-                <span class="ml-2 text-sm text-ink-gray-7">Include Company Branding</span>
+                <span class="ml-2 text-sm text-ink-gray-7">Include company branding</span>
               </label>
             </div>
           </div>
 
-          <p v-if="exportFormat !== 'json'" class="text-xs text-ink-gray-5">
+          <p v-if="exportFormat !== 'json'" class="text-sm text-ink-gray-7">
             Options above are recorded with the export request but not yet applied to its content.
           </p>
 
           <div v-if="exportError" class="rounded-lg bg-surface-red-1 border border-outline-red-2 px-3 py-2">
-            <p class="text-sm text-ink-red-4">{{ exportError }}</p>
+            <p class="text-sm text-neg">{{ exportError }}</p>
           </div>
         </div>
       </template>
     </Dialog>
-  </div>
+  </IntelligenceDashboardShell>
 </template>
 
 <script setup lang="ts">
@@ -312,42 +201,43 @@ defineOptions({ name: 'BoardPresentationMode' })
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import {
   Button,
-  Card,
-  Badge,
   Dialog,
   Select,
   LoadingIndicator,
 } from 'frappe-ui'
 import {
   FileText,
-  Presentation,
   Maximize,
   Download,
   ChevronLeft,
   ChevronRight,
   X,
-  CheckCircle,
-  AlertTriangle
 } from 'lucide-vue-next'
 import PresentationSlide from './PresentationSlide.vue'
 import { apiCall, apiCallEnvelope } from '../helpers/api'
 import { BOARD_DASHBOARD_OPTIONS, BOARD_PRESENTATION_SOURCES } from '../helpers/dashboards'
-import { severityBadge } from '../utils/status'
+import IntelligenceDashboardShell from '../components/IntelligenceDashboardShell.vue'
+import IntelligenceDateFilter from '../components/IntelligenceDateFilter.vue'
+import { FISCAL_PERIOD_RANGES, encodeCustomRange } from '../utils/dateRangePresets'
 
 /** One slide from `_generate_*_slides` (`presentation_service.py`); shape varies by slide `type`, so only `id` is load-bearing here. */
 interface PresentationSlideData {
   id?: string | number
   type?: string
+  section?: string
+  content?: { title?: string }
   [key: string]: unknown
 }
-interface PresentationInsight { title: string; impact?: string; value?: string | number; insight?: string }
-interface PresentationRecommendation { title: string; priority?: string; description?: string; impact?: string; effort?: string }
-/** Response of `generate_presentation_data` (`presentation_service.py:68`). */
+/** Response of `generate_presentation_data` (`presentation_service.py`). */
 interface PresentationData {
-  metadata?: { dashboard_type?: string; color_scheme?: Record<string, string> }
-  executive_summary?: { text?: string; key_points?: string[] }
-  key_insights?: PresentationInsight[]
-  recommendations?: PresentationRecommendation[]
+  metadata?: {
+    dashboard_type?: string
+    company?: string
+    currency?: string
+    period?: string
+    retrieved_at?: string
+    sources?: string[]
+  }
   slides?: PresentationSlideData[]
   error?: string
 }
@@ -356,12 +246,6 @@ interface PresentationData {
 interface PresentationExportResult {
   download_ready?: boolean
   [key: string]: unknown
-}
-
-/** Map a priority / impact string to a Severity. */
-function priorityToSeverity(priority?: string | null) {
-  const map: Record<string, string> = { high: 'high', medium: 'medium', low: 'low' }
-  return map[priority?.toLowerCase() ?? ''] ?? 'none'
 }
 
 // Props (optional - component works standalone or embedded)
@@ -378,14 +262,20 @@ const props = withDefaults(
 // named a dashboard that has never existed and `budget` named one that
 // dissolved into Finance, so selecting either sent the server a dead identity.
 const dashboardTypeOptions = BOARD_DASHBOARD_OPTIONS
+const selectedDashboardLabel = computed(
+  () => dashboardTypeOptions.find((o) => o.value === selectedDashboardType.value)?.label ?? selectedDashboardType.value,
+)
 
 const presentationTypeOptions = [
-  { value: 'executive', label: 'Executive Summary' },
-  { value: 'detailed', label: 'Detailed Analysis' },
-  { value: 'comparison', label: 'Comparison View' },
+  { value: 'executive', label: 'Executive summary' },
+  { value: 'detailed', label: 'Detailed analysis' },
+  { value: 'comparison', label: 'Comparison to target' },
 ]
 
 const selectedDashboardType = ref(props.dashboardType || 'executive')
+const deckPeriod = ref('YTD')
+/** Embedded callers hand over data for their own period, so the selector has nothing to drive. */
+const embedded = computed(() => Object.keys(props.dashboardData).length > 0)
 const presentationEnabled = ref(false)
 const presentationType = ref('executive')
 const isFullscreen = ref(false)
@@ -443,6 +333,13 @@ const currentSlideData = computed(() => {
   return presentationData.value.slides[currentSlide.value - 1]
 })
 
+/** Sections in deck order, so the fullscreen header can show where the talk is. */
+const sections = computed(() => [
+  ...new Set((presentationData.value.slides ?? []).map((s) => s.section).filter((s): s is string => !!s)),
+])
+const currentSection = computed(() => currentSlideData.value?.section)
+const slideTitle = (n: number) => presentationData.value.slides?.[n - 1]?.content?.title ?? `Slide ${n}`
+
 const activeDashboardData = computed(() => {
   return Object.keys(props.dashboardData).length > 0 ? props.dashboardData : fetchedDashboardData.value
 })
@@ -456,13 +353,40 @@ const activeDashboardData = computed(() => {
 // is built from the same audited numbers, not a separate/stale computation.
 const fetchedDashboardData = ref<Record<string, unknown>>({})
 
-async function fetchLiveDashboardData(dashboardType: string): Promise<Record<string, unknown>> {
+/**
+ * How each source takes the period. `preset`: it reads MTD/QTD/YTD/TTM (or a custom range) as `period`.
+ * `range`: it reads its own vocabulary, so it gets the resolved window as a custom range under `param`.
+ * Sources not listed (price, machine learning, risk, ESG) take no period; the deck says so on the title slide.
+ */
+const SOURCE_PERIOD: Record<string, { param: 'period' | 'date_filter'; as: 'preset' | 'range' }> = {
+  'nakhoda.api.intelligence.executive.get_executive_summary': { param: 'period', as: 'preset' },
+  'nakhoda.api.intelligence.manufacturing.get_manufacturing_overview': { param: 'period', as: 'preset' },
+  'nakhoda.api.intelligence.marketing.get_marketing_overview': { param: 'period', as: 'preset' },
+  'nakhoda.api.intelligence.hr.get_hr_overview': { param: 'period', as: 'preset' },
+  'nakhoda.api.intelligence.tax.tax_intelligence': { param: 'period', as: 'range' },
+  'nakhoda.api.intelligence.sales.sales_intelligence': { param: 'date_filter', as: 'range' },
+  'nakhoda.api.intelligence.customer.customer_intelligence': { param: 'date_filter', as: 'range' },
+  'nakhoda.api.intelligence.financial.financial_intelligence': { param: 'date_filter', as: 'range' },
+  'nakhoda.api.intelligence.procurement.procurement_intelligence': { param: 'date_filter', as: 'range' },
+  'nakhoda.api.intelligence.inventory.inventory_intelligence': { param: 'date_filter', as: 'range' },
+}
+
+interface DeckWindow {
+  period_start: string
+  period_end: string
+}
+
+async function fetchLiveDashboardData(dashboardType: string, period: string): Promise<Record<string, unknown>> {
   const urls: string[] = BOARD_PRESENTATION_SOURCES[dashboardType] || []
+  const resolved = await apiCall<DeckWindow>('nakhoda.api.intelligence.executive.get_deck_period', { period })
+  const range = encodeCustomRange({ start: resolved.period_start, end: resolved.period_end })
   // A cold cache answers `warming` (null data) while it computes; generating
   // from that produced an empty board pack. Poll each source until it lands.
   const fetchSource = async (url: string): Promise<Record<string, unknown> | null> => {
+    const how = SOURCE_PERIOD[url]
+    const params = how ? { [how.param]: how.as === 'preset' ? period : range } : undefined
     for (let attempt = 0; attempt < 30; attempt++) {
-      const { data, warming } = await apiCallEnvelope<Record<string, unknown>>(url)
+      const { data, warming } = await apiCallEnvelope<Record<string, unknown>>(url, params)
       if (!warming) return data
       await new Promise((resolve) => setTimeout(resolve, 3000))
     }
@@ -470,7 +394,8 @@ async function fetchLiveDashboardData(dashboardType: string): Promise<Record<str
   }
   const results = await Promise.all(urls.map(fetchSource))
   const loaded = results.filter((r): r is Record<string, unknown> => r !== null)
-  return Object.assign({ dashboard_type: dashboardType }, ...loaded)
+  // `requested_period` is what the title slide states when a payload carries no window of its own.
+  return Object.assign({ dashboard_type: dashboardType, requested_period: { start: resolved.period_start, end: resolved.period_end } }, ...loaded)
 }
 
 const generatePresentation = async () => {
@@ -479,7 +404,7 @@ const generatePresentation = async () => {
 
   try {
     if (Object.keys(props.dashboardData).length === 0) {
-      fetchedDashboardData.value = await fetchLiveDashboardData(selectedDashboardType.value)
+      fetchedDashboardData.value = await fetchLiveDashboardData(selectedDashboardType.value, deckPeriod.value)
     }
 
     const result = await apiCall<PresentationData>('nakhoda.api.intelligence.general.generate_presentation_data', {
@@ -665,32 +590,13 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.board-presentation-mode {
-  min-height: 100vh;
-  background: var(--surface-gray-1, #f9fafb);
-}
-
 .presentation-view {
   padding: 2rem;
 }
 
-/* Smooth transitions with reduced-motion opt-out */
-.presentation-view > * {
-  transition: all 0.3s ease;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .presentation-view > * {
-    transition: none;
-  }
-}
 
 /* Print styles for PDF export */
 @media print {
-  .presentation-toggle-bar {
-    display: none !important;
-  }
-
   .presentation-view {
     padding: 0;
     background: white !important;

@@ -20,12 +20,12 @@ const agent = computed(() => chatAgent(route.name));
 	<button
 		v-if="onDashboard"
 		type="button"
-		class="fixed bottom-6 right-6 z-40 grid size-12 place-items-center rounded-full border border-outline-gray-2 bg-surface-white shadow-lg transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-outline-gray-4 motion-reduce:transition-none"
+		class="fixed bottom-4 right-2 z-40 grid size-10 place-items-center rounded-full border border-outline-gray-2 bg-surface-white shadow-lg transition-transform hover:scale-105 motion-reduce:transition-none md:bottom-6 md:size-12"
 		:aria-label="agent.label"
 		:title="agent.label"
 		@click="openChat(agent.name)"
 	>
-		<svg viewBox="0 0 24 24" class="size-7" aria-hidden="true">
+		<svg viewBox="0 0 24 24" class="size-6 md:size-7" aria-hidden="true">
 			<path
 				d="M3.2 5.35H14.4A4 4 0 0 1 18.4 9.35V13.35A4 4 0 0 1 14.4 17.35H9.6A4 4 0 0 1 5.6 13.35V8.45H3.2Z"
 				style="fill: var(--ink-gray-3)"

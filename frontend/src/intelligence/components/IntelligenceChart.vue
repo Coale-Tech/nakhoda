@@ -1,184 +1,179 @@
 <!--
   One chart entry point for the intelligence dashboards.
 
-  Exists for a single reason frappe-ui cannot cover: reduced motion.
-  `frappe-ui/src/components/Charts/eChartOptions.ts:27` hardcodes
-  `animation: true, animationDuration: 700` with no config override, and ECharts
-  never consults `prefers-reduced-motion`. PRODUCT.md requires that preference be
-  respected, so every chart on this surface animated against it.
+  Renders through frappe-ui/charts (BarChart / LineChart / AreaChart)
+  from the pre-1.0 `AxisChart` config shape the dashboards already build, so no
+  caller changed when frappe-ui moved to flat chart props. `utils/chartConfig.ts`
+  holds the translation.
 
-  This builds the options with frappe-ui's own builders, so the typed config
-  contract and all its axis/legend/tooltip behaviour are unchanged, then
-  overrides only the animation flags before handing them to frappe-ui's ECharts.
+  What this wrapper still owns:
+  - reduced motion: frappe-ui animates the entry and never reads
+    `prefers-reduced-motion`, so the animation keys go in through `echartOptions`.
+  - tooltip money formatting (`valueFormat`), per series.
+  - legend: frappe-ui draws its own legend with no prop to drop it. It is hidden when the
+    caller asks (`hideLegend`), when line series name themselves at the line end, or when
+    this wrapper draws a key with scenario swatches (outline, hatch) instead.
+  - print: frappe-ui resizes on a debounced ResizeObserver, which has not fired
+    by the time the browser lays out the print page.
+  - annotations: `config.annotations` become numbered markers on the plot (IBCS SA 4.5) and an
+    ordered list under it; an annotation with `x2` also shades the span from `x` to `x2`.
 
-  Use this instead of frappe-ui's AxisChart / DonutChart directly.
-
-  The wrapper div is load-bearing. frappe-ui's ECharts root already carries
-  `h-full`, so a caller's `class="lg:h-64"` landed on the same element and the
-  two height utilities fought, with the winner decided by stylesheet order
-  rather than intent. When `h-full` won the chart took the height of its grid
-  cell instead: measured 892px at 1024x768 where 256px was asked for. The
-  wrapper receives the caller's height and `h-full` resolves against it.
-
-  Deliberately no height of its own here, or it would collide the same way. The
-  one exception is `min-h-[300px]`, which mirrors frappe-ui's ECharts root: a
-  caller height under 300px used to leave the chart overflowing its wrapper.
+  The wrapper div is load-bearing. The chart root is `h-full`, so a caller's
+  `class="lg:h-64"` on the chart itself would fight it; the wrapper receives the
+  caller's height and the chart resolves `h-full` against it. The 300px floor is
+  the old chart's minimum height, kept so every chart renders the same size.
 -->
 <template>
-  <div ref="root" class="w-full min-h-[300px]" role="img" :aria-label="label ?? summary">
-    <!-- frappe-ui's ECharts applies `options` only on mount, so a theme switch needs a remount. -->
-    <ECharts :key="theme" :options="options" :error="error" />
+  <div
+    class="ic-chart w-full"
+    :class="{ 'ic-hide-legend': hideFrappeLegend }"
+    role="group"
+    :aria-label="label ?? summary"
+  >
+    <!-- The caller's height lands here, on the plot alone: a key or notes sized into it overflowed onto what follows.
+         The chart's `h-full` chain needs a definite height or the plot collapses to 0, so a caller
+         that passes no `h-*` class gets 300px (the floor). -->
+    <div v-bind="$attrs" class="flex w-full min-h-[300px] flex-col" :class="{ 'h-[300px]': !hasHeight }">
+      <component :is="component" ref="chart" v-bind="chartProps" :error="error" class="h-full min-h-[300px] flex-1" />
+    </div>
+    <ul v-if="key" class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-gray-7">
+      <li v-for="item in key" :key="item.name" class="flex items-center gap-1.5">
+        <span class="inline-block h-2.5 w-4 shrink-0" :style="swatch(item)" aria-hidden="true" />
+        {{ item.name }}
+      </li>
+    </ul>
+    <ol v-if="notes.length" class="mt-2 space-y-1 text-xs text-ink-gray-7">
+      <li v-for="note in notes" :key="note.n" class="flex items-start gap-1.5">
+        <span
+          class="mt-px inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-ink-gray-9 text-2xs font-semibold tabular-nums text-ink-white"
+          aria-hidden="true"
+          >{{ note.n }}</span
+        >
+        <span><span class="sr-only">Note {{ note.n }}: </span>{{ note.text }}</span>
+      </li>
+    </ol>
   </div>
 </template>
 
 <script setup lang="ts">
-import { getInstanceByDom } from 'echarts/core'
-import { ECharts } from 'frappe-ui'
-import useAxisChartOptions from 'frappe-ui/src/components/Charts/axisChartOptions'
-import useDonutChartOptions from 'frappe-ui/src/components/Charts/donutChartOptions'
-import type {
-  AxisChartConfig,
-  DonutChartConfig,
-} from 'frappe-ui/src/components/Charts/types'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+defineOptions({ inheritAttrs: false })
+
+import { use } from 'echarts/core'
+import { MarkAreaComponent, MarkPointComponent } from 'echarts/components'
+import { AreaChart, BarChart, DonutChart, LineChart } from 'frappe-ui/charts'
+import { computed, onBeforeUnmount, onMounted, ref, useAttrs } from 'vue'
 import { usePrefersReducedMotion } from '../composables/usePrefersReducedMotion'
-import { useTheme } from '../composables/useTheme'
-import { themeColor } from '../utils/chartTheme'
+import {
+  annotationNotes,
+  axisChartProps,
+  axisMark,
+  donutChartProps,
+  seriesKey,
+  usesDirectLabels,
+  type AxisChartConfig,
+  type DonutChartConfig,
+  type SeriesKeyItem,
+} from '../utils/chartConfig'
 
-const props = withDefaults(
-  defineProps<{
-    /** 'axis' for bar/line/area, 'donut' for share-of-total. */
-    kind?: 'axis' | 'donut'
-    config: AxisChartConfig | DonutChartConfig
-    /** Drop the chart's own legend (the caller renders an accessible one). */
-    hideLegend?: boolean
-    /** Accessible name. Defaults to the series names and point count. */
-    label?: string
-    /**
-     * Format for tooltip values. frappe-ui prints the raw number
-     * ("-2,535,356.05"), so a money chart passes `formatMoney` to match its axis and tiles.
-     * The series name is the second argument, for a chart that mixes units.
-     */
-    valueFormat?: (value: number, series: string) => string
-  }>(),
-  { kind: 'axis' },
-)
+// Peak, low, latest and numbered annotations are ECharts mark points (a range is a mark area),
+// which frappe-ui does not register.
+use([MarkPointComponent, MarkAreaComponent])
 
-const error = ref('')
+const props = defineProps<{
+  /** 'axis' for bar/line/area (default), 'donut' for share-of-total. */
+  kind?: 'axis' | 'donut'
+  config: AxisChartConfig | DonutChartConfig
+  /** Drop the chart's own legend (the caller renders an accessible one). */
+  hideLegend?: boolean
+  /** Accessible name. Defaults to the series names and point count. */
+  label?: string
+  /**
+   * Format for tooltip values. frappe-ui prints the raw number
+   * ("-2,535,356.05"), so a money chart passes `formatMoney` to match its axis and tiles.
+   * The series name is the second argument, for a chart that mixes units.
+   */
+  valueFormat?: (value: number, series: string) => string
+}>()
+
 const reduceMotion = usePrefersReducedMotion()
-const { theme } = useTheme()
 
-interface Retintable {
-  splitLine?: object
-  axisLabel?: object
-  nameTextStyle?: object
-}
+const attrs = useAttrs()
+const hasHeight = computed(() => /(^|[\s,])([\w-]+:)*h-/.test(String(attrs.class ?? '')))
 
-/**
- * frappe-ui leaves ECharts' light-theme grid and legend text and hardcodes a
- * white `#fff` background on the axis-name label, so in dark mode the grid is
- * near-white and the "↑ INR" label is a white box. Retint from the theme tokens.
- */
-function retint(opts: { xAxis?: Retintable | Retintable[]; yAxis?: Retintable | Retintable[]; legend?: { textStyle?: object; padding?: number[]; itemGap?: number }; tooltip?: object }) {
-  const grid = themeColor('--outline-gray-2')
-  const ink = themeColor('--ink-gray-6')
-  const surface = themeColor('--surface-white')
-  for (const axis of [opts.xAxis, opts.yAxis].flat()) {
-    if (!axis) continue
-    axis.splitLine = { ...axis.splitLine, lineStyle: { color: grid } }
-    axis.axisLabel = { ...axis.axisLabel, color: ink }
-    axis.nameTextStyle = { ...axis.nameTextStyle, color: ink, backgroundColor: surface, borderColor: surface }
-  }
-  // frappe-ui reserves 25px each side for the pager arrows and a 12px gap, so a
-  // three-item legend paged ("1/3") in a 260px phone chart. Items still scroll if they truly overflow.
-  if (opts.legend) opts.legend = Object.assign(opts.legend, { padding: [0, 0], itemGap: 8, textStyle: { ...opts.legend.textStyle, color: ink } })
-  // The tooltip card is ECharts' white with grey text in either theme: a bright box on a dark page.
-  if (opts.tooltip) Object.assign(opts.tooltip, { backgroundColor: surface, borderColor: grid, textStyle: { color: themeColor('--ink-gray-8') } })
-}
+const marks = { bar: BarChart, line: LineChart, area: AreaChart }
 
-/**
- * Re-runs frappe-ui's tooltip formatter with the values already formatted: its
- * `isNaN(y) ? y : formatValue(y)` leaves a string alone. The zero filter and
- * descending sort are frappe-ui's own, repeated here because they need numbers; a
- * missing value (a Loss series in a profit month) is dropped too, not printed as "-".
- */
-type TipRow = { seriesName?: string; value: [unknown, number] }
-function formatTooltipValues(
-  base: { tooltip?: { formatter?: (p: unknown) => string } },
-  format: (value: number, series: string) => string,
-  swapXY: boolean,
-) {
-  const inner = base.tooltip?.formatter
-  if (!inner) return
-  const at = swapXY ? 0 : 1
-  base.tooltip!.formatter = (params: unknown) => {
-    if (!Array.isArray(params)) return inner(params)
-    const rows = (params as TipRow[])
-      .filter((p) => p.value?.[at] != null && p.value[at] !== 0)
-      .sort((a, b) => (b.value?.[at] as number) - (a.value?.[at] as number))
-      .map((p) => {
-        const value = [...p.value] as unknown[]
-        value[at] = format(value[at] as number, p.seriesName ?? '')
-        return { ...p, value }
-      })
-    return inner(rows)
-  }
-}
-
-const options = computed(() => {
+/** Props for the chosen component, or the message to show when the config cannot be drawn. */
+const resolved = computed(() => {
+  const opts = { valueFormat: props.valueFormat, reduceMotion: reduceMotion.value }
   try {
-    error.value = ''
-    const base =
-      props.kind === 'donut'
-        ? useDonutChartOptions(props.config as DonutChartConfig)
-        : useAxisChartOptions(props.config as AxisChartConfig)
-    // ECharts shows no legend unless `legend` is present, so removing the key
-    // (not setting `show:false`) also reclaims the space it reserved.
-    if (props.hideLegend && base && typeof base === 'object') {
-      delete (base as { legend?: unknown }).legend
+    if (props.kind === 'donut') {
+      return { component: DonutChart, chartProps: donutChartProps(props.config as DonutChartConfig, opts), error: '' }
     }
-    // Reading `theme` re-runs this computed on a light/dark switch.
-    if (props.kind !== 'donut' && theme.value) retint(base as Parameters<typeof retint>[0])
-    if (props.kind !== 'donut' && props.valueFormat) {
-      formatTooltipValues(base as Parameters<typeof formatTooltipValues>[0], props.valueFormat, !!(props.config as AxisChartConfig).swapXY)
-    }
-    if (!reduceMotion.value) return base
-    // Drop the entrance and update tweens; the chart still renders in full.
-    return {
-      ...base,
-      animation: false,
-      animationDuration: 0,
-      animationDurationUpdate: 0,
-    }
+    const config = props.config as AxisChartConfig
+    return { component: marks[axisMark(config.series)], chartProps: axisChartProps(config, opts), error: '' }
   } catch (e: unknown) {
-    error.value = e instanceof Error ? e.message : 'Could not render this chart'
-    return {}
+    return {
+      component: LineChart,
+      chartProps: { data: [] },
+      error: e instanceof Error ? e.message : 'Could not render this chart',
+    }
   }
 })
+const component = computed(() => resolved.value.component)
+const chartProps = computed(() => resolved.value.chartProps)
+const error = computed(() => resolved.value.error)
 
-// Canvas charts expose nothing to assistive tech, so name them from the config.
+// The plot is SVG with its own keyboard cursor, but name the group from the config too. The role
+// already says "group"; the name leads with what is plotted, not with the word "chart" (IBCS SI 4.2).
 const summary = computed(() => {
   const c = props.config as { data?: unknown[]; series?: { name?: string }[] }
   const names = (c.series ?? []).map((s) => s.name).filter(Boolean).join(', ')
-  const kind = props.kind === 'donut' ? 'Donut chart' : 'Chart'
-  return `${kind}${names ? `: ${names}` : ''}, ${c.data?.length ?? 0} data points`
+  return `${names ? `${names}, ` : ''}${c.data?.length ?? 0} data points`
 })
 
-// frappe-ui resizes on a debounced ResizeObserver, which has not fired by the
-// time the browser lays out the print page, so printed charts kept their
-// screen width. Resize synchronously on both sides of printing.
-const root = ref<HTMLElement>()
-function resizeAll() {
-  root.value?.querySelectorAll<HTMLElement>('div').forEach((el) => {
-    getInstanceByDom(el)?.resize({ animation: { duration: 0 } })
-  })
+// Swatches for a multi-series chart: a round legend dot cannot show an empty frame or a hatch.
+const axis = computed(() => (props.kind === 'donut' ? null : (props.config as AxisChartConfig)))
+const key = computed(() => (axis.value ? seriesKey(axis.value) : null))
+// Numbered findings: markers are drawn on the plot, the text reads here in the same order.
+const notes = computed(() => (axis.value ? annotationNotes(axis.value) : []))
+// A line chart names its series at the line end and a keyed chart draws its own swatches.
+const hideFrappeLegend = computed(
+  () => props.hideLegend || key.value !== null || (axis.value !== null && usesDirectLabels(axis.value)),
+)
+
+function swatch(item: SeriesKeyItem): Record<string, string> {
+  if (item.mark === 'line') {
+    const dash = item.scenario === 'PL' ? 'dashed' : item.scenario === 'FC' ? 'dotted' : 'solid'
+    return { height: '0', borderTop: `${item.scenario === 'AC' ? 3 : 2}px ${dash} ${item.color}` }
+  }
+  if (item.scenario === 'PL' || item.scenario === 'FC') {
+    return {
+      border: `1px solid ${item.color}`,
+      ...(item.scenario === 'FC' && {
+        backgroundImage: `repeating-linear-gradient(135deg, ${item.color} 0 1px, transparent 1px 4px)`,
+      }),
+    }
+  }
+  return { background: item.color }
+}
+
+// The chart component exposes its echarts instance as `chart`.
+const chart = ref<{ chart?: { resize: (opts?: object) => void } }>()
+function resizeForPrint() {
+  chart.value?.chart?.resize({ animation: { duration: 0 } })
 }
 onMounted(() => {
-  window.addEventListener('beforeprint', resizeAll)
-  window.addEventListener('afterprint', resizeAll)
+  window.addEventListener('beforeprint', resizeForPrint)
+  window.addEventListener('afterprint', resizeForPrint)
 })
 onBeforeUnmount(() => {
-  window.removeEventListener('beforeprint', resizeAll)
-  window.removeEventListener('afterprint', resizeAll)
+  window.removeEventListener('beforeprint', resizeForPrint)
+  window.removeEventListener('afterprint', resizeForPrint)
 })
 </script>
+
+<style scoped>
+.ic-hide-legend :deep([data-slot='chart-legend']) {
+  display: none;
+}
+</style>

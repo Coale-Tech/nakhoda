@@ -14,6 +14,8 @@ from typing import Dict, Any, List, TYPE_CHECKING
 from frappe.query_builder import Case
 from frappe.query_builder.functions import Coalesce, Sum
 
+from nakhoda.intelligence.shared_metrics import LIQUID_CASH_BASIS
+
 if TYPE_CHECKING:
     pass
 
@@ -177,6 +179,7 @@ def forecast_cash_flow(intelligence) -> Dict[str, Any]:
 
     return {
         "current_cash": current_cash,
+        "current_cash_basis": LIQUID_CASH_BASIS,
         "avg_daily_flow": round(avg_daily_flow, 2),
         "expected_ar_inflows": ar_total,
         "expected_ap_outflows": ap_total,
@@ -365,6 +368,7 @@ def generate_thirteen_week_forecast(intelligence, min_cash_threshold: float = 0)
     return {
         'opening_balance': round(forecast_opening, 2),
         'current_cash': round(current_cash, 2),
+        'current_cash_basis': LIQUID_CASH_BASIS,
         'min_cash_threshold': round(min_cash_threshold, 2),
         'currency': intelligence.base_currency,
         'generated_at': datetime.now().isoformat(),

@@ -1,225 +1,133 @@
 <template>
-  <div class="executive-reports p-4">
-    <div class="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between mb-6">
-      <div>
-        <h1 class="text-2xl font-semibold text-ink-gray-9">Executive Reports</h1>
-        <p class="text-ink-gray-6 mt-1">Automated business intelligence reports for C-suite management</p>
-      </div>
-      <div class="flex flex-wrap gap-3">
-        <Button
-          variant="outline"
-          @click="fetchReportsStatus"
-          :loading="loadingStatus"
-        >
-          <template #prefix><RefreshCw class="w-4 h-4" /></template>
-          Refresh
+  <div class="flex min-h-0 flex-1 flex-col">
+    <IntelligenceDashboardShell
+      title="Executive reports"
+      measure="Executive reports, latest 20"
+      :has-data="true"
+      :error="loadFailed ? 'You may not have permission to read Executive Reports. Ask an administrator for access, then try again.' : null"
+      :refreshing="loadingStatus || loadingReports"
+      subject="executive reports"
+      @retry="refreshAll"
+    >
+      <template #actions>
+        <RefreshButton :loading="loadingStatus || loadingReports" @click="refreshAll" />
+        <Button variant="solid" theme="gray" @click="generateReportModal = true">
+          <template #prefix><Plus class="h-4 w-4" /></template>
+          Generate report
         </Button>
-        <Button
-          variant="solid"
-          theme="gray"
-          @click="generateReportModal = true"
-        >
-          <template #prefix><Plus class="w-4 h-4" /></template>
-          Generate Report
-        </Button>
-      </div>
-    </div>
+      </template>
 
-    <div v-if="loadFailed" class="mb-6 rounded-lg border border-outline-gray-1 bg-surface-gray-1 p-4">
-      <p class="font-medium text-ink-gray-8">Could not load executive reports</p>
-      <p class="text-sm text-ink-gray-6">You may not have permission to read Executive Reports. Ask an administrator for access, then refresh.</p>
-    </div>
-
-    <div v-if="!loadFailed" class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-      <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-4">
-        <div class="flex items-center justify-between">
-          <div>
-            <h3 class="text-sm font-medium text-ink-gray-7">Daily Reports</h3>
-            <p class="text-2xl font-bold text-ink-gray-9">{{ reportsStatus.daily_count || 0 }}</p>
-            <p class="text-sm text-ink-gray-6">Last: {{ reportsStatus.last_daily || 'N/A' }}</p>
+      <div class="mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-6 p-4 md:p-6">
+        <section class="flex min-w-0 flex-col gap-2">
+          <SectionHeader title="Report schedule" variant="caption" :level="2" />
+          <div class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
+            <table class="w-full min-w-[32rem] text-sm">
+              <thead>
+                <tr class="border-b border-outline-gray-1 text-left text-ink-gray-7">
+                  <th scope="col" class="px-4 py-2 font-medium">Report</th>
+                  <th scope="col" class="px-4 py-2 font-medium">Schedule</th>
+                  <th scope="col" class="px-4 py-2 text-right font-medium">Reports listed</th>
+                  <th scope="col" class="px-4 py-2 text-right font-medium">Latest report date</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-outline-gray-1">
+                <tr v-for="row in cadences" :key="row.key">
+                  <th scope="row" class="px-4 py-3 text-left font-medium text-ink-gray-9">{{ row.label }}</th>
+                  <td class="px-4 py-3 text-ink-gray-7">{{ row.schedule }}</td>
+                  <td class="tnum px-4 py-3 text-right text-ink-gray-9">{{ row.count }}</td>
+                  <td class="tnum px-4 py-3 text-right text-ink-gray-7">{{ row.last }}</td>
+                </tr>
+              </tbody>
+            </table>
           </div>
-          <Calendar class="w-8 h-8 text-ink-gray-5" />
-        </div>
-      </div>
+        </section>
 
-      <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-4">
-        <div class="flex items-center justify-between">
-          <div>
-            <h3 class="text-sm font-medium text-ink-gray-7">Weekly Reports</h3>
-            <p class="text-2xl font-bold text-ink-gray-9">{{ reportsStatus.weekly_count || 0 }}</p>
-            <p class="text-sm text-ink-gray-6">Last: {{ reportsStatus.last_weekly || 'N/A' }}</p>
-          </div>
-          <TrendingUp class="w-8 h-8 text-ink-gray-5" />
-        </div>
-      </div>
-
-      <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-4">
-        <div class="flex items-center justify-between">
-          <div>
-            <h3 class="text-sm font-medium text-ink-gray-7">Monthly Reports</h3>
-            <p class="text-2xl font-bold text-ink-gray-9">{{ reportsStatus.monthly_count || 0 }}</p>
-            <p class="text-sm text-ink-gray-6">Last: {{ reportsStatus.last_monthly || 'N/A' }}</p>
-          </div>
-          <BarChart3 class="w-8 h-8 text-ink-gray-5" />
-        </div>
-      </div>
-    </div>
-
-    <div class="mb-6 rounded-lg border border-outline-gray-1 bg-surface-white">
-      <div class="p-4 border-b border-outline-gray-1">
-        <h3 class="text-lg font-medium text-ink-gray-9 flex items-center">
-          <Clock class="w-5 h-5 mr-2 text-ink-gray-5" />
-          Automated Scheduling Status
-        </h3>
-      </div>
-      <div class="p-4">
-        <div v-if="schedulingStatus" class="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div class="flex items-center justify-between p-3 bg-surface-gray-1 rounded-lg">
-            <div>
-              <p class="font-medium text-ink-gray-9">Daily Reports</p>
-              <p class="text-sm text-ink-gray-7">{{ schedulingStatus.daily_reports || 'Not scheduled' }}</p>
+        <section class="flex min-w-0 flex-col gap-2">
+          <SectionHeader title="Latest reports" variant="caption" :level="2" />
+          <div class="rounded-lg border border-outline-gray-1 bg-card">
+            <div v-if="loadingReports" class="py-8 text-center">
+              <LoadingIndicator class="mx-auto mb-2 h-6 w-6" />
+              <p class="text-sm text-ink-gray-7">Loading reports</p>
             </div>
-            <Badge
-              theme="gray"
-              variant="subtle"
-              :label="schedulingStatus.daily_reports ? 'Active' : 'Not scheduled'"
-              size="sm"
-            />
-          </div>
-          <div class="flex items-center justify-between p-3 bg-surface-gray-1 rounded-lg">
-            <div>
-              <p class="font-medium text-ink-gray-9">Weekly Reports</p>
-              <p class="text-sm text-ink-gray-7">{{ schedulingStatus.weekly_reports || 'Not scheduled' }}</p>
+            <div v-else-if="recentReports.length === 0" class="py-8 text-center">
+              <p class="text-ink-gray-8">No reports generated yet</p>
+              <p class="text-sm text-ink-gray-7">Generate your first executive report to get started.</p>
             </div>
-            <Badge
-              theme="gray"
-              variant="subtle"
-              :label="schedulingStatus.weekly_reports ? 'Active' : 'Not scheduled'"
-              size="sm"
-            />
-          </div>
-          <div class="flex items-center justify-between p-3 bg-surface-gray-1 rounded-lg">
-            <div>
-              <p class="font-medium text-ink-gray-9">Monthly Reports</p>
-              <p class="text-sm text-ink-gray-7">{{ schedulingStatus.monthly_reports || 'Not scheduled' }}</p>
+            <div v-else class="overflow-x-auto">
+              <List
+                class="list-row-px-4 min-w-[44rem]"
+                :columns="['minmax(0,1.5fr)', 'minmax(0,1fr)', 'minmax(0,1.2fr)', '6rem', '8rem']"
+              >
+                <ListHeader class="h-10 bg-surface-gray-1 [&>*]:text-ink-gray-7">
+                  <ListHeaderCell>Type</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Date</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Generated</ListHeaderCell>
+                  <ListHeaderCell>Status</ListHeaderCell>
+                  <ListHeaderCell><span class="sr-only">Actions</span></ListHeaderCell>
+                </ListHeader>
+                <ListRows :items="recentReports" row-key="id">
+                  <template #default="{ item: report }">
+                    <ListRow class="hover:bg-surface-gray-1">
+                      <ListCell class="py-3">
+                        <span class="truncate font-medium text-ink-gray-9">{{ REPORT_LABELS[report.report_type] ?? report.report_type }}</span>
+                      </ListCell>
+                      <ListCell class="tnum justify-end py-3 text-sm text-ink-gray-7">{{ formatDate(report.report_date) }}</ListCell>
+                      <ListCell class="tnum justify-end py-3 text-sm text-ink-gray-7">{{ formatDateTime(report.created) }}</ListCell>
+                      <ListCell class="py-3 text-sm text-ink-gray-8">
+                        <StatusDot v-if="report.status === 'Failed'" severity="critical" label="Failed" />
+                        <template v-else>{{ report.status || 'Generated' }}</template>
+                      </ListCell>
+                      <ListCell class="py-3">
+                        <div class="flex items-center space-x-2">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            :icon="Eye"
+                            label="Preview report"
+                            :loading="loadingPreview === report.id"
+                            @click="previewReport(report)"
+                          />
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            :icon="Download"
+                            label="Download report"
+                            :loading="loadingDownload === report.id"
+                            @click="downloadReport(report)"
+                          />
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            :icon="Mail"
+                            label="Send report by email"
+                            :loading="loadingSend === report.id"
+                            @click="sendReportEmail(report)"
+                          />
+                        </div>
+                      </ListCell>
+                    </ListRow>
+                  </template>
+                </ListRows>
+              </List>
             </div>
-            <Badge
-              theme="gray"
-              variant="subtle"
-              :label="schedulingStatus.monthly_reports ? 'Active' : 'Not scheduled'"
-              size="sm"
-            />
           </div>
-        </div>
-        <div v-else-if="loadFailed" class="text-center text-ink-gray-6">Scheduling status unavailable</div>
-        <div v-else class="text-center text-ink-gray-6">
-          <LoadingIndicator class="w-5 h-5 mx-auto mb-2" />
-          Loading scheduling status...
-        </div>
+        </section>
       </div>
-    </div>
-
-    <div class="rounded-lg border border-outline-gray-1 bg-surface-white">
-      <div class="p-4 border-b border-outline-gray-1">
-        <h3 class="text-lg font-medium text-ink-gray-9 flex items-center">
-          <FileText class="w-5 h-5 mr-2 text-ink-gray-5" />
-          Recent Reports
-        </h3>
-      </div>
-      <div class="p-0">
-        <div v-if="loadingReports" class="text-center py-8">
-          <LoadingIndicator class="w-6 h-6 mx-auto mb-2" />
-          <p class="text-ink-gray-6">Loading reports...</p>
-        </div>
-        <div v-else-if="loadFailed" class="text-center py-8">
-          <p class="text-ink-gray-6">Reports unavailable</p>
-        </div>
-        <div v-else-if="recentReports.length === 0" class="text-center py-8">
-          <FileX class="w-12 h-12 mx-auto text-ink-gray-5 mb-4" />
-          <p class="text-ink-gray-6">No reports generated yet</p>
-          <p class="text-sm text-ink-gray-6">Generate your first executive report to get started</p>
-        </div>
-        <div v-else class="overflow-x-auto">
-          <table class="w-full">
-            <thead class="bg-surface-gray-1">
-              <tr>
-                <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase tracking-wider">Report Type</th>
-                <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase tracking-wider">Date</th>
-                <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase tracking-wider">Generated</th>
-                <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase tracking-wider">Status</th>
-                <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase tracking-wider">Actions</th>
-              </tr>
-            </thead>
-            <tbody class="bg-surface-white divide-y divide-outline-gray-1">
-              <tr v-for="report in recentReports" :key="report.id" class="hover:bg-surface-gray-1">
-                <td class="px-4 py-3">
-                  <div class="flex items-center">
-                    <div class="flex items-center justify-center w-8 h-8 bg-surface-gray-2 text-ink-gray-5 rounded-full">
-                      <component :is="getReportTypeIcon(report.report_type)" class="w-4 h-4" />
-                    </div>
-                    <span class="ml-2 font-medium text-ink-gray-9 capitalize">{{ report.report_type }}</span>
-                  </div>
-                </td>
-                <td class="px-4 py-3 text-sm text-ink-gray-6">{{ formatReportDate(report.report_date) }}</td>
-                <td class="px-4 py-3 text-sm text-ink-gray-6">{{ formatDateTime(report.created) }}</td>
-                <td class="px-4 py-3">
-                  <Badge
-                    :theme="report.status === 'Failed' ? 'red' : 'gray'"
-                    variant="subtle"
-                    :label="report.status || 'Generated'"
-                    size="sm"
-                  />
-                </td>
-                <td class="px-4 py-3">
-                  <div class="flex items-center space-x-2">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      :icon="Eye"
-                      label="Preview report"
-                      @click="previewReport(report)"
-                      :loading="loadingPreview === report.id"
-                    />
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      :icon="Download"
-                      label="Download report"
-                      @click="downloadReport(report)"
-                      :loading="loadingDownload === report.id"
-                    />
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      :icon="Mail"
-                      label="Send report by email"
-                      @click="sendReportEmail(report)"
-                      :loading="loadingSend === report.id"
-                    />
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
+    </IntelligenceDashboardShell>
 
     <Dialog
       v-model="generateReportModal"
-      :options="{
-        title: 'Generate Executive Report',
-        actions: [
-          { label: 'Cancel', variant: 'outline', onClick: () => { generateReportModal = false } },
-          { label: generatingReport ? 'Generating...' : 'Generate Report', variant: 'solid', loading: generatingReport, disabled: generatingReport, onClick: generateReport }
-        ]
-      }"
+      title="Generate executive report"
+      :actions="[
+        { label: 'Cancel', variant: 'outline', onClick: () => { generateReportModal = false } },
+        { label: generatingReport ? 'Generating' : 'Generate report', variant: 'solid', loading: generatingReport, disabled: generatingReport, onClick: generateReport }
+      ]"
     >
-      <template #body-content>
-        <p class="text-sm text-ink-gray-6 mb-4">Select the type of executive report to generate</p>
+      <template #default>
+        <p class="mb-4 text-sm text-ink-gray-7">Each report is built from the live dashboards for the period shown in its name.</p>
         <div class="space-y-4">
           <div>
-            <label class="block text-sm font-medium text-ink-gray-7 mb-2">Report Type</label>
+            <label class="mb-2 block text-sm font-medium text-ink-gray-7">Report type</label>
             <Select
               v-model="selectedReportType"
               :options="reportTypeOptions"
@@ -232,7 +140,7 @@
               id="send-email"
               v-model="sendEmailAfterGeneration"
               type="checkbox"
-              class="w-4 h-4 border-outline-gray-2 rounded focus-visible:ring-2 focus-visible:ring-outline-gray-3"
+              class="h-4 w-4 rounded border-outline-gray-2"
             >
             <label for="send-email" class="text-sm text-ink-gray-7">Send email after generation</label>
           </div>
@@ -242,53 +150,73 @@
 
     <Dialog
       v-model="previewModal"
-      :options="{
-        title: 'Report Preview',
-        size: 'xl',
-        actions: [
-          { label: 'Close', variant: 'outline', onClick: () => { previewModal = false } }
-        ]
-      }"
+      :title="previewTitle"
+      size="xl"
+      :actions="[
+        { label: 'Close', variant: 'outline', onClick: () => { previewModal = false } }
+      ]"
     >
-      <template #body-content>
-        <p class="text-sm text-ink-gray-6 mb-4">Preview of {{ selectedReport?.report_type }} report data</p>
-        <div v-if="previewData" class="space-y-4 max-h-96 overflow-y-auto">
-          <div class="bg-surface-gray-1 p-4 rounded-lg">
-            <h4 class="font-medium text-ink-gray-9 mb-2">Executive Summary</h4>
-            <p class="text-ink-gray-7">{{ previewData.executive_summary }}</p>
+      <template #default>
+        <p v-if="previewData?.period_covered" class="tnum mb-4 text-sm text-ink-gray-7">{{ previewData.period_covered }}</p>
+        <div v-if="previewData" class="max-h-96 space-y-4 overflow-y-auto">
+          <div class="rounded-lg bg-surface-gray-1 p-4">
+            <h4 class="mb-2 font-medium text-ink-gray-9">Executive summary</h4>
+            <p class="max-w-[70ch] text-ink-gray-7">{{ previewData.executive_summary }}</p>
           </div>
 
-          <div v-if="previewData.key_metrics" class="bg-surface-gray-1 p-4 rounded-lg">
-            <h4 class="font-medium text-ink-gray-9 mb-3">Key Metrics</h4>
-            <div class="grid grid-cols-2 gap-3">
-              <div v-for="(value, key) in previewData.key_metrics" :key="key" class="bg-surface-white p-2 rounded border border-outline-gray-1">
-                <p class="text-sm text-ink-gray-6">{{ formatMetricKey(key) }}</p>
-                <p class="font-semibold text-ink-gray-9">{{ formatMetricValue(value, key) }}</p>
-              </div>
-            </div>
+          <div v-if="metricRows.length" class="rounded-lg bg-surface-gray-1 p-4">
+            <h4 class="mb-3 font-medium text-ink-gray-9">Key metrics</h4>
+            <table class="w-full text-sm">
+              <thead>
+                <tr class="border-b border-outline-gray-2 text-ink-gray-7">
+                  <th scope="col" class="py-1 pr-3 text-left font-medium">Metric</th>
+                  <th scope="col" class="px-2 py-1 text-right font-medium">Actual</th>
+                  <template v-if="hasTargets">
+                    <th scope="col" class="px-2 py-1 text-right font-medium">Target</th>
+                    <th scope="col" class="px-2 py-1 text-right font-medium">Change on target</th>
+                  </template>
+                  <template v-if="hasPriorYear">
+                    <th scope="col" class="px-2 py-1 text-right font-medium">Prior year</th>
+                    <th scope="col" class="py-1 pl-2 text-right font-medium">Change on prior year</th>
+                  </template>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-outline-gray-1">
+                <tr v-for="row in metricRows" :key="row.key">
+                  <th scope="row" class="py-1.5 pr-3 text-left font-normal text-ink-gray-7">{{ row.label }}</th>
+                  <td class="tnum px-2 py-1.5 text-right font-semibold text-ink-gray-9">{{ row.value }}</td>
+                  <template v-if="hasTargets">
+                    <td class="tnum px-2 py-1.5 text-right text-ink-gray-9">{{ row.target }}</td>
+                    <td class="tnum px-2 py-1.5 text-right text-ink-gray-9">{{ row.vsTarget }}</td>
+                  </template>
+                  <template v-if="hasPriorYear">
+                    <td class="tnum px-2 py-1.5 text-right text-ink-gray-9">{{ row.py }}</td>
+                    <td class="tnum py-1.5 pl-2 text-right text-ink-gray-9">{{ row.vsPy }}</td>
+                  </template>
+                </tr>
+              </tbody>
+            </table>
+            <p v-if="hasTargets || hasPriorYear" class="mt-2 text-xs text-ink-gray-7">
+              <template v-if="hasTargets">Target is the threshold or budget the app already holds for that metric. </template>
+              <template v-if="hasPriorYear">Prior year is the same days one year earlier; a dash means it cannot be recomputed.</template>
+            </p>
           </div>
 
-          <div v-if="previewData.alerts && previewData.alerts.length > 0" class="bg-surface-gray-1 p-4 rounded-lg">
-            <h4 class="font-medium text-ink-gray-9 mb-3">Alerts and Exceptions</h4>
-            <div v-for="alert in previewData.alerts" :key="alert.type" class="bg-surface-gray-2 p-2 rounded mb-2">
+          <div v-if="previewData.alerts && previewData.alerts.length > 0" class="rounded-lg bg-surface-gray-1 p-4">
+            <h4 class="mb-3 font-medium text-ink-gray-9">Alerts and exceptions</h4>
+            <div v-for="alert in previewData.alerts" :key="alert.type" class="mb-2 rounded bg-surface-gray-2 p-2">
               <p class="font-medium text-ink-gray-8">{{ alert.type }} ({{ alert.priority }})</p>
-              <p class="text-ink-gray-7 text-sm">{{ alert.message }}</p>
+              <p class="text-sm text-ink-gray-7">{{ alert.message }}</p>
             </div>
           </div>
 
-          <div class="bg-surface-gray-1 p-4 rounded-lg">
-            <h4 class="font-medium text-ink-gray-9 mb-2">Data Availability</h4>
-            <div class="flex flex-wrap gap-2">
-              <Badge
-                v-for="module in previewData.modules_with_data"
-                :key="module"
-                theme="gray"
-                variant="subtle"
-                :label="module"
-                size="sm"
-              />
-            </div>
+          <div v-if="previewData.modules_with_data?.length" class="rounded-lg bg-surface-gray-1 p-4">
+            <h4 class="mb-2 font-medium text-ink-gray-9">Modules with data</h4>
+            <p class="text-sm text-ink-gray-7">{{ previewData.modules_with_data.join(', ') }}</p>
           </div>
+          <p class="text-xs text-ink-gray-7">
+            Source: {{ previewData.modules_with_data?.join('; ') || NO_VALUE }}.<template v-if="previewData.generated_at"> Generated {{ formatDateTime(previewData.generated_at) }}.</template>
+          </p>
         </div>
       </template>
     </Dialog>
@@ -296,15 +224,19 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import {
-  Calendar, TrendingUp, BarChart3, Clock, RefreshCw, Plus, FileText,
-  Eye, Download, Mail, FileX
+  Plus, Eye, Download, Mail
 } from 'lucide-vue-next'
-import { Button, Dialog, Badge, Select, LoadingIndicator } from 'frappe-ui'
+import { Button, Dialog, Select, LoadingIndicator } from 'frappe-ui'
+import { List, ListCell, ListHeader, ListHeaderCell, ListRow, ListRows } from 'frappe-ui/list'
 import { apiCall } from '../helpers/api'
 import { createToast } from '../helpers/toasts'
-import { formatMoney, formatPercent, formatCount } from '../utils/format'
+import { formatMoney, formatPercent, formatCount, formatDate, formatDateTime, fmtSigned, NO_VALUE } from '../utils/format'
+import IntelligenceDashboardShell from '../components/IntelligenceDashboardShell.vue'
+import RefreshButton from '../components/RefreshButton.vue'
+import SectionHeader from '../components/SectionHeader.vue'
+import StatusDot from '../components/StatusDot.vue'
 
 /** `Executive Report` doctype row, per `get_recent_executive_reports`
  *  (`insights/api/ml/executive.py`). */
@@ -314,17 +246,6 @@ interface ReportRow {
   report_date: string
   status: string
   created: string
-}
-
-/** Counts derived client-side in `updateReportsStatus` from `recentReports` —
- *  not a backend payload. */
-interface ReportsStatusSummary {
-  daily_count: number
-  weekly_count: number
-  monthly_count: number
-  last_daily: string | null
-  last_weekly: string | null
-  last_monthly: string | null
 }
 
 /** `get_executive_reports_status` -> `ExecutiveReports.schedule_automated_reports`
@@ -347,15 +268,23 @@ interface ReportAlert {
 
 /** `preview_executive_report_data` (`insights/api/ml/executive.py`). */
 interface ReportPreviewData {
+  report_id?: string
+  report_type?: string
+  report_date?: string
+  generated_at?: string
+  period_covered?: string
   executive_summary: string
-  key_metrics: Record<string, number>
+  key_metrics: Record<string, number | null>
+  /** Same keys as `key_metrics`; null where the app holds no target / the prior-year figure cannot be recomputed. Absent on reports saved before they existed. */
+  key_metrics_target?: Record<string, number | null>
+  key_metrics_py?: Record<string, number | null>
+  key_metrics_meta?: Record<string, { label: string; format: 'score' | 'money' | 'percent' | 'count' }>
   alerts: ReportAlert[]
   modules_with_data: string[]
   currency: string
 }
 
 const recentReports = ref<ReportRow[]>([])
-const reportsStatus = ref<Partial<ReportsStatusSummary>>({})
 const schedulingStatus = ref<SchedulingStatus | null>(null)
 const loadingReports = ref(false)
 const loadingStatus = ref(false)
@@ -373,10 +302,12 @@ const generatingReport = ref(false)
 const selectedReport = ref<ReportRow | null>(null)
 const previewData = ref<ReportPreviewData | null>(null)
 
+const REPORT_LABELS: Record<string, string> = { daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly' }
+
 const reportTypeOptions = [
-  { label: 'Daily Executive Summary', value: 'daily' },
-  { label: 'Weekly Business Review', value: 'weekly' },
-  { label: 'Monthly Board Report', value: 'monthly' },
+  { label: 'Daily, month to date: key metrics, alerts and actions', value: 'daily' },
+  { label: 'Weekly, quarter to date: performance, trends and recommendations', value: 'weekly' },
+  { label: 'Monthly, year to date: finance, operations, risks and outlook', value: 'monthly' },
 ]
 
 const fetchRecentReports = async () => {
@@ -385,7 +316,6 @@ const fetchRecentReports = async () => {
     const result = await apiCall<{ reports: ReportRow[]; count: number }>('nakhoda.api.intelligence.executive.get_recent_executive_reports', { limit: 20 })
     loadFailed.value = false
     recentReports.value = result?.reports || []
-    updateReportsStatus()
   } catch (error) {
     loadFailed.value = true
     console.error('Error fetching recent reports:', error)
@@ -406,20 +336,26 @@ const fetchReportsStatus = async () => {
   }
 }
 
-const updateReportsStatus = () => {
-  const dailyReports = recentReports.value.filter(r => r.report_type === 'daily')
-  const weeklyReports = recentReports.value.filter(r => r.report_type === 'weekly')
-  const monthlyReports = recentReports.value.filter(r => r.report_type === 'monthly')
-
-  reportsStatus.value = {
-    daily_count: dailyReports.length,
-    weekly_count: weeklyReports.length,
-    monthly_count: monthlyReports.length,
-    last_daily: dailyReports.length > 0 ? dailyReports[0].report_date : null,
-    last_weekly: weeklyReports.length > 0 ? weeklyReports[0].report_date : null,
-    last_monthly: monthlyReports.length > 0 ? monthlyReports[0].report_date : null
-  }
+const refreshAll = () => {
+  fetchRecentReports()
+  fetchReportsStatus()
 }
+
+/** Counts and last dates come from the recent-reports window, not all time. */
+const cadences = computed(() => {
+  const schedule = schedulingStatus.value
+  return (['daily', 'weekly', 'monthly'] as const).map((key) => {
+    const reports = recentReports.value.filter((r) => r.report_type === key)
+    const planned = schedule?.[`${key}_reports` as const]
+    return {
+      key,
+      label: REPORT_LABELS[key],
+      schedule: planned || (schedule ? 'Not scheduled' : NO_VALUE),
+      count: reports.length,
+      last: formatDate(reports[0]?.report_date),
+    }
+  })
+})
 
 const generateReport = async () => {
   generatingReport.value = true
@@ -446,7 +382,7 @@ const generateReport = async () => {
     generateReportModal.value = false
 
     createToast({
-      message: `${selectedReportType.value.charAt(0).toUpperCase() + selectedReportType.value.slice(1)} executive report generated successfully!`,
+      message: `${REPORT_LABELS[selectedReportType.value]} executive report generated.`,
       variant: 'success',
     })
   } catch (error) {
@@ -464,7 +400,8 @@ const previewReport = async (report: ReportRow) => {
   loadingPreview.value = report.id
   try {
     const result = await apiCall<ReportPreviewData>('nakhoda.api.intelligence.executive.preview_executive_report_data', {
-      report_type: report.report_type
+      report_type: report.report_type,
+      report_id: report.id,
     })
 
     selectedReport.value = report
@@ -507,7 +444,7 @@ const sendReportEmail = async (report: ReportRow) => {
       report_type: report.report_type
     })
 
-    createToast({ message: 'Report sent successfully!', variant: 'success' })
+    createToast({ message: 'Report sent.', variant: 'success' })
   } catch (error) {
     console.error('Error sending report:', error)
     createToast({
@@ -519,57 +456,54 @@ const sendReportEmail = async (report: ReportRow) => {
   }
 }
 
-const getReportTypeIcon = (type: string) => {
-  switch (type) {
-    case 'daily': return Calendar
-    case 'weekly': return TrendingUp
-    case 'monthly': return BarChart3
-    default: return FileText
+/** Label and shape of each metric come from the server (`key_metrics_meta`), so a figure is never formatted by guessing from its name. */
+const metricLabel = (key: string) => previewData.value?.key_metrics_meta?.[key]?.label ?? key.replace(/_/g, ' ')
+
+const formatMetricValue = (value: number | null, key: string) => {
+  if (value === null || value === undefined) return NO_VALUE
+  switch (previewData.value?.key_metrics_meta?.[key]?.format) {
+    case 'money': return formatMoney(value, previewData.value?.currency, { compact: true })
+    case 'percent': return formatPercent(value)
+    default: return formatCount(value)
   }
 }
 
-const formatReportDate = (dateStr: string | null | undefined) => {
-  if (!dateStr) return 'N/A'
-  return new Date(dateStr).toLocaleDateString()
+/** Change on a basis: points for percent metrics, percent of the basis otherwise; a dash when either side is missing or the basis is 0. */
+const change = (value: number | null | undefined, basis: number | null | undefined, percent: boolean) => {
+  if (value == null || basis == null) return NO_VALUE
+  if (percent) return fmtSigned(value - basis, { unit: 'pp' })
+  return basis ? fmtSigned(((value - basis) / Math.abs(basis)) * 100) : NO_VALUE
 }
 
-const formatDateTime = (dateTimeStr: string | null | undefined) => {
-  if (!dateTimeStr) return 'N/A'
-  return new Date(dateTimeStr).toLocaleString()
-}
+const metricRows = computed(() => {
+  const d = previewData.value
+  return Object.entries(d?.key_metrics ?? {}).map(([key, value]) => {
+    const target = d?.key_metrics_target?.[key]
+    const py = d?.key_metrics_py?.[key]
+    const percent = d?.key_metrics_meta?.[key]?.format === 'percent'
+    return {
+      key,
+      label: metricLabel(key),
+      value: formatMetricValue(value, key),
+      target: formatMetricValue(target ?? null, key),
+      vsTarget: change(value, target, percent),
+      py: formatMetricValue(py ?? null, key),
+      vsPy: change(value, py, percent),
+    }
+  })
+})
+const hasTargets = computed(() => Object.values(previewData.value?.key_metrics_target ?? {}).some((v) => v != null))
+const hasPriorYear = computed(() => Object.values(previewData.value?.key_metrics_py ?? {}).some((v) => v != null))
 
-const formatMetricKey = (key: string) => {
-  return key.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase())
-}
-
-// Metric-name -> shape, so the same numeric field isn't formatted as if it
-// were money for every key. The previous version applied `$`-prefixed
-// M/K-compaction to every numeric value regardless of what it measured
-// (lead counts, headcount, and 0-100 scores all rendered as fake currency),
-// hardcoded `$` on a company that reports in a different currency, and used
-// `>` instead of `>=` so a value of exactly 1,000,000 skipped compaction --
-// the same three bugs `formatMoney` already exists to prevent.
-const MONEY_METRICS = new Set(['revenue', 'cash_flow'])
-const SCORE_METRICS = new Set(['business_health_score'])
-const PERCENT_METRICS = new Set(['oee_score'])
-
-const formatMetricValue = (value: number, key: string) => {
-  if (typeof value !== 'number') return value
-  if (MONEY_METRICS.has(key)) return formatMoney(value, previewData.value?.currency, { compact: true })
-  if (PERCENT_METRICS.has(key)) return formatPercent(value)
-  if (SCORE_METRICS.has(key)) return `${formatCount(value)}/100`
-  return formatCount(value)
-}
+const previewTitle = computed(() => {
+  const report = selectedReport.value
+  if (!report) return 'Report preview'
+  const date = previewData.value?.report_date ?? report.report_date
+  return `${REPORT_LABELS[report.report_type] ?? report.report_type} report, ${formatDate(date)}`
+})
 
 onMounted(() => {
   fetchRecentReports()
   fetchReportsStatus()
 })
 </script>
-
-<style scoped>
-.executive-reports {
-  max-width: 1200px;
-  margin: 0 auto;
-}
-</style>

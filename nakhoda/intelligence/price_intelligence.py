@@ -107,6 +107,16 @@ def _sold_lines(company: str | None):
     return SII, parents
 
 
+def _recent_parents(parents, prior: bool = False):
+    """Invoice names in the lookback window, or in the equal window just before it."""
+    today = datetime.now().date()
+    start = today - timedelta(days=_LOOKBACK_DAYS * (2 if prior else 1))
+    window = parents.filter(parents.posting_date >= start)
+    if prior:
+        window = window.filter(window.posting_date < today - timedelta(days=_LOOKBACK_DAYS))
+    return window.select(window.name)
+
+
 def _price_series(item_code: str, company: str | None):
     """Daily qty-weighted realised unit price for one item."""
     SI = company_filter(t("Sales Invoice"), company)
@@ -218,7 +228,9 @@ def price_forecast(item_code: str, horizon_days: int = 30) -> dict[str, Any]:
     }
 
 
-def _realised_margin(company: str | None, limit: int = 25) -> list[dict[str, Any]]:
+def _realised_margin(
+    company: str | None, limit: int | None = 25, prior: bool = False, item_codes: list[str] | None = None
+) -> list[dict[str, Any]]:
     """Per-item realised price against stock valuation.
 
     ``Bin.valuation_rate`` is the comparison, not ``Item.valuation_rate``: the
@@ -229,14 +241,15 @@ def _realised_margin(company: str | None, limit: int = 25) -> list[dict[str, Any
     """
     SII, parents = _sold_lines(company)
     Item = t("Item")
-    cutoff = datetime.now().date() - timedelta(days=_LOOKBACK_DAYS)
-    recent = parents.filter(parents.posting_date >= cutoff).select(parents.name)
+    recent = _recent_parents(parents, prior)
 
     sold = (
         SII.filter(SII.stock_qty > 0)
         .join(recent, SII.parent == recent.name, how="semi")
         .select(SII.item_code, SII.stock_qty, SII.base_net_amount)
     )
+    if item_codes is not None:
+        sold = sold.filter(sold.item_code.isin(item_codes))
     Bin = t("Bin")
     valuation = (
         Bin.filter(Bin.actual_qty > 0)
@@ -257,7 +270,7 @@ def _realised_margin(company: str | None, limit: int = 25) -> list[dict[str, Any
             qty=ibis._.qty,
             valuation_rate=valuation.valuation_rate,
         )
-        .order_by(ibis.desc("revenue"))
+        .order_by([ibis.desc("revenue"), "item_code"])
         .limit(limit)
         .execute()
         .pipe(_to_records)
@@ -293,7 +306,7 @@ def _margin_columns(row: dict[str, Any]) -> None:
     row["margin_pct"] = round(margin / avg_rate * 100, 1)
 
 
-def _discount_pressure(company: str | None, limit: int | None = 15) -> list[dict[str, Any]]:
+def _discount_pressure(company: str | None, limit: int | None = 15, prior: bool = False) -> list[dict[str, Any]]:
     """Where the list price is not holding.
 
     ``price_list_rate`` is the pre-discount reference ERPNext itself stamped on
@@ -301,8 +314,7 @@ def _discount_pressure(company: str | None, limit: int | None = 15) -> list[dict
     source of truth for "what we meant to charge".
     """
     SII, parents = _sold_lines(company)
-    cutoff = datetime.now().date() - timedelta(days=_LOOKBACK_DAYS)
-    recent = parents.filter(parents.posting_date >= cutoff).select(parents.name)
+    recent = _recent_parents(parents, prior)
 
     lines = (
         SII.filter((SII.stock_qty > 0) & (SII.price_list_rate > 0))
@@ -333,7 +345,7 @@ def _discount_pressure(company: str | None, limit: int | None = 15) -> list[dict
             "discount_value",
             item_name=Item.item_name,
         )
-        .order_by(ibis.desc("discount_value"))
+        .order_by([ibis.desc("discount_value"), "item_code"])
         .limit(limit)
         .execute()
         .pipe(_to_records)
@@ -369,6 +381,7 @@ def _floor_breaches(limit: int = 25) -> dict[str, Any]:
             floor_price=ibis._.jkm_floor_price,
             qty=ibis._.qty,
         )
+        .order_by(["quotation", "item_code", "rate"])
         .limit(limit)
         .execute()
         .pipe(_to_records)
@@ -447,10 +460,75 @@ def _approval_queue(company: str | None) -> dict[str, Any]:
     return {"status": "available", "message": None, "rows": rows}
 
 
+# Items drawn in the price-index chart: the biggest by invoiced value, as in the margin table.
+_SERIES_ITEMS = 8
+
+
+def _monthly_price_series(company: str | None, item_codes: list[str]) -> list[dict[str, Any]]:
+    """Qty-weighted average realised unit price per item and month over the lookback window.
+
+    One grouped query over the same invoice lines as ``_realised_margin``
+    (submitted, non-return, ``stock_qty > 0``), so the series and the margin
+    table describe the same sales. The current month is returned too: the page
+    decides whether to drop a partial month.
+    """
+    if not item_codes:
+        return []
+    SII, parents = _sold_lines(company)
+    cutoff = datetime.now().date() - timedelta(days=_LOOKBACK_DAYS)
+    window = parents.filter(parents.posting_date >= cutoff).select(parents.name, parents.posting_date)
+    lines = SII.filter((SII.stock_qty > 0) & SII.item_code.isin(item_codes)).select(
+        SII.parent, SII.item_code, SII.stock_qty, SII.base_net_amount
+    )
+    rows = (
+        lines.inner_join(window, lines.parent == window.name)
+        .group_by([lines.item_code, window.posting_date.strftime("%Y-%m").name("month")])
+        .aggregate(amount=lines.base_net_amount.sum(), qty=lines.stock_qty.sum())
+        .order_by(["item_code", "month"])
+        .execute()
+        .pipe(_to_records)
+    )
+    return [
+        {"item_code": r["item_code"], "month": r["month"], "avg_rate": round(r["amount"] / r["qty"], 2)}
+        for r in rows
+        if r.get("qty") and r.get("amount") is not None
+    ]
+
+
+def _weighted_margin_pct(rows: list[dict[str, Any]]) -> float | None:
+    """Revenue-weighted margin over the rows that have a stock valuation.
+
+    ``None`` when no row does: an unknown cost is an unknown margin, never 100%.
+    """
+    measured = [r for r in rows if r.get("valuation_rate") is not None]
+    revenue = sum(float(r.get("revenue") or 0) for r in measured)
+    if not revenue:
+        return None
+    cost = sum(float(r.get("qty") or 0) * float(r["valuation_rate"]) for r in measured)
+    return round((revenue - cost) / revenue * 100, 1)
+
+
+def _window_revenue(company: str | None, prior: bool = False) -> float:
+    """Net invoiced revenue over the lookback window, or the equal window before it."""
+    SII, parents = _sold_lines(company)
+    recent = _recent_parents(parents, prior)
+    lines = (
+        SII.filter(SII.stock_qty > 0)
+        .join(recent, SII.parent == recent.name, how="semi")
+        .select(SII.base_net_amount)
+    )
+    total = lines.aggregate(total=lines.base_net_amount.sum()).execute()["total"].iloc[0]
+    return float(total) if total is not None and isfinite(float(total)) else 0.0
+
+
 def get_selling_price_intelligence() -> dict[str, Any]:
     """The whole Price Intelligence dashboard payload."""
     company = default_company()
     discounts = _discount_pressure(company, limit=None)
+    margin_rows = _realised_margin(company)
+    # The same items one window earlier, so the margin change is not an item-mix change.
+    costed = [r["item_code"] for r in margin_rows if r["valuation_rate"] is not None]
+    prior_margin_rows = _realised_margin(company, limit=None, prior=True, item_codes=costed) if costed else []
     return {
         "status": "success",
         "company": company,
@@ -458,11 +536,29 @@ def get_selling_price_intelligence() -> dict[str, Any]:
         if company
         else None,
         "lookback_days": _LOOKBACK_DAYS,
-        "margin_by_item": _realised_margin(company),
+        # The window as ISO dates, so the page can state its period (`_recent_parents` uses the same bounds).
+        "period": {
+            "start": (datetime.now().date() - timedelta(days=_LOOKBACK_DAYS)).isoformat(),
+            "end": datetime.now().date().isoformat(),
+        },
+        "margin_by_item": margin_rows,
+        # Monthly average selling rate of the largest items by invoiced value (additive key).
+        "price_series": _monthly_price_series(company, [r["item_code"] for r in margin_rows[:_SERIES_ITEMS]]),
         "discount_pressure": discounts[:15],
         # Every discounted item, not just the 15 listed: the card must not
         # understate the discount given by dropping the long tail.
         "discount_total": sum(r["discount_value"] for r in discounts),
+        # Headline figures and the same figures one window earlier (None when
+        # there is nothing to compare against).
+        "summary": {
+            "revenue": _window_revenue(company),
+            "margin_pct": _weighted_margin_pct(margin_rows),
+            "prior": {
+                "revenue": _window_revenue(company, prior=True),
+                "margin_pct": _weighted_margin_pct(prior_margin_rows),
+                "discount_total": sum(r["discount_value"] for r in _discount_pressure(company, limit=None, prior=True)),
+            },
+        },
         "floor_breaches": _floor_breaches(),
         "approval_queue": _approval_queue(company),
     }

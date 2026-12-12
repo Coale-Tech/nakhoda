@@ -114,6 +114,7 @@ def _describe(spec: Dict[str, str]) -> Dict[str, Any]:
         "method": None,
         "rows": None,
         "quality": None,
+        "baseline": None,
         "detail": None,
     }
 
@@ -146,8 +147,23 @@ def _describe(spec: Dict[str, str]) -> Dict[str, Any]:
         row["method"] = payload.get("method")
         row["rows"] = len(payload.get("forecast") or [])
         metrics = payload.get("metrics") or {}
-        if metrics.get("rmse") is not None:
-            row["quality"] = f"RMSE {metrics['rmse']} over {metrics.get('n_points')} days"
+        # Both figures compare the fitted line with the days it was fitted on (in sample), not with days held out.
+        if metrics.get("smape") is not None:
+            row["quality"] = _("In-sample forecast error {0}% over {1} days").format(round(metrics["smape"], 1), metrics.get("n_points"))
+            if metrics.get("naive_smape") is not None:
+                # Model and naive scored on the same days, so the two errors compare.
+                row["baseline"] = {
+                    "model_smape": metrics.get("model_smape_on_naive_days"),
+                    "naive_smape": metrics["naive_smape"],
+                    "n": metrics.get("naive_n"),
+                    "basis": metrics.get("naive_basis"),
+                }
+        elif metrics.get("rmse") is not None:
+            from nakhoda.intelligence.ibis_source import base_currency, default_company
+
+            row["quality"] = _("In-sample typical daily miss {0} {1} over {2} days").format(
+                base_currency(default_company()), f"{metrics['rmse']:,.0f}", metrics.get("n_points")
+            )
     elif spec["key"] == "demand_forecast":
         row["method"] = "Weighted 3-month average + trend"
         row["rows"] = payload.get("total_items_analyzed")

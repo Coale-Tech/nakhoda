@@ -9,8 +9,8 @@ working capital analysis, and financial ratio trends.
 """
 
 import frappe
-from frappe.utils import add_months, get_first_day, get_last_day, getdate
-from datetime import datetime, timedelta
+from frappe.utils import add_months, add_years, get_first_day, get_last_day, getdate
+from datetime import date, datetime, timedelta
 from typing import Dict, Any, List, TYPE_CHECKING
 
 from frappe.query_builder import Case
@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 
 from .data import format_currency, get_cash_total, _gl_daily_cache, _gl_sum_period, _gl_cumulative, _gl_equity, _last_trading_date
 from nakhoda.intelligence.finance_days import days_outstanding, open_invoice_balances
+from nakhoda.intelligence.shared_metrics import dso as shared_dso
 from nakhoda.intelligence.permissions import permitted_companies
 
 
@@ -632,7 +633,9 @@ def analyze_working_capital(intelligence, start: str | None = None, end: str | N
 
     # None, not 0 or a capped 365, when the window has nothing to measure: an
     # empty period has no cycle, and "0 days" would read as a finding.
-    dso = days_outstanding(company, "Sales Invoice", start, as_of)
+    # On today's book DSO is the shared 12-month figure every page prints; a past
+    # `as_of` has no shared twin and is measured over its own window.
+    dso = shared_dso(company)["days"] if as_of >= min(today_str, date.today().isoformat()) else days_outstanding(company, "Sales Invoice", start, as_of)
     dpo = days_outstanding(company, "Purchase Invoice", start, as_of)
     dio = inventory / float(avg_daily_cogs) if (avg_daily_cogs or 0) > 0 else None
     dso, dpo, dio = (None if v is None else min(v, 365) for v in (dso, dpo, dio))
@@ -694,7 +697,7 @@ def _rolling_90_day_windows(now, count: int = 8) -> list:
         windows.append({
             "start": start_date.strftime('%Y-%m-%d'),
             "end": end_date.strftime('%Y-%m-%d'),
-            "label": end_date.strftime('%d %b %Y'),
+            "label": end_date.strftime('%Y-%m-%d'),
         })
     return windows
 
@@ -721,6 +724,12 @@ def calculate_ratio_trends(intelligence, start: str | None = None, end: str | No
     ends = [q["end"] for q in quarters]
     ar_at = dict(zip(ends, open_invoice_balances(company, "Sales Invoice", ends), strict=True))
     ap_at = dict(zip(ends, open_invoice_balances(company, "Purchase Invoice", ends), strict=True))
+
+    # The same windows one year earlier (PY), each carrying the label of the window it lines up with.
+    py_windows = [(q["label"], str(add_years(q["start"], -1)), str(add_years(q["end"], -1))) for q in quarters]
+    py_ends = [w_end for _, _, w_end in py_windows]
+    ar_at.update(zip(py_ends, open_invoice_balances(company, "Sales Invoice", py_ends), strict=True))
+    ap_at.update(zip(py_ends, open_invoice_balances(company, "Purchase Invoice", py_ends), strict=True))
 
     def _row(label, w_start, w_end, ann, prev_loan_balance, book_cash):
         """(ratios for the flow over w_start..w_end on the balances at w_end, loan balance at w_end)."""
@@ -803,6 +812,13 @@ def calculate_ratio_trends(intelligence, start: str | None = None, end: str | No
         )
         ratio_trends.append(row)
 
+    prior_year = []
+    prev_loan_balance = None
+    for label, w_start, w_end in reversed(py_windows):
+        row, prev_loan_balance = _row(label, w_start, w_end, ann, prev_loan_balance, False)
+        row["window"] = {"start": w_start, "end": w_end}
+        prior_year.append(row)
+
     current = ratio_trends[-1] if ratio_trends else {}
     period_start = None
     if start:
@@ -851,6 +867,7 @@ def calculate_ratio_trends(intelligence, start: str | None = None, end: str | No
         "period": {"start": period_start, "end": end if start and not current else anchor},
         "current_ratios": current,
         "trends": ratio_trends,
+        "prior_year": prior_year,
         "benchmarks": benchmarks,
         "ratio_cards": [
             _card("Gross Margin", "gross_margin"),

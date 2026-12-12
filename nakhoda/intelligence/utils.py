@@ -164,6 +164,13 @@ def fork_map(thunks: list[Callable[[], object]]) -> list:
 	import pandas  # noqa: F401
 	import pyarrow  # noqa: F401
 
+	# A live DuckDB instance owns a thread pool a fork cannot copy: the child spins on it forever
+	# once the parent has queried the warehouse. Close it here; each side reconnects on demand.
+	conn = getattr(frappe.local, "nakhoda_ml_ibis_conn", None)
+	if conn is not None and conn.name == "duckdb":
+		conn.disconnect()
+		frappe.local.nakhoda_ml_ibis_conn = None
+
 	children = []
 	for fn in thunks:
 		read_fd, write_fd = os.pipe()
@@ -255,9 +262,14 @@ def _scoped(cache_key: str) -> str:
 	asks next, in both directions. The row filter is only a boundary if the
 	cache in front of it keeps the same shape. The permission hash makes a
 	change of roles or User Permissions invalidate the user's entries.
+
+	The engine and the warehouse build are part of the key too: a payload read from
+	MariaDB must not be served as a DuckDB one, and none survives the next sync.
 	"""
+	from nakhoda.intelligence import warehouse
+
 	user = str(frappe.session.user)
-	return f"{cache_key}::u={user}::p={_permission_hash(user)}"
+	return f"{cache_key}::u={user}::p={_permission_hash(user)}::e={warehouse.cache_token()}"
 
 
 def _in_request() -> bool:
@@ -387,6 +399,18 @@ def is_cached(cache_key: str) -> bool:
 	"""Whether `cached_run` can answer `cache_key` for the caller right now,
 	without waiting on a background compute."""
 	return frappe.cache.get_value(_scoped(cache_key)) is not None
+
+
+def last_params(endpoint: str, user: str) -> dict:
+	"""The arguments `user`'s page last called `endpoint` with (their open date filter), `{}` if
+	they never opened it. The cache is keyed on them, so a caller that wants the payload the
+	person sees must replay them."""
+	entries = [
+		e
+		for e in (frappe.cache.hgetall(_DEMAND_KEY) or {}).values()
+		if isinstance(e, dict) and e.get("endpoint") == endpoint and e.get("user") == user
+	]
+	return max(entries, key=lambda e: e.get("ts", 0))["params"] if entries else {}
 
 
 def _record_demand(key: str) -> None:

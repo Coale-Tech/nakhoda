@@ -50,6 +50,7 @@ Administrator, exercised nothing.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 import frappe
@@ -106,6 +107,11 @@ def permitted(t: ir.Table, doctype: str, extra_columns: tuple[str, ...] = ()) ->
         # tax-intelligence bucket over ~1,200 permitted Purchase Invoices
         # joined to Purchase Taxes and Charges went from a multi-second
         # correlated scan to an indexed `eq_ref`).
+        # `frappe.get_list` speaks MariaDB (backticks, ifnull). A DuckDB backend
+        # needs it transpiled; a query sqlglot cannot translate raises here, so
+        # the table is never returned unfiltered.
+        if t.get_backend().name == "duckdb":
+            query = sg.transpile(query, read="mysql", write="duckdb")[0]
         t = t.filter(t["name"].isin(t.sql(query)["name"]))
 
     # `columns` carries fieldnames, including virtual fields that have no
@@ -227,6 +233,33 @@ def _provably_unrestricted(sql: str) -> bool:
         return sg.parse_one(sql, read="mysql").find(sg_exp.Where) is None
     except Exception:
         return False
+
+
+def permission_tables(doctypes: Iterable[str]) -> set[str]:
+    """Physical tables (`tabX`) the row-permission SQL for `doctypes` reads.
+
+    Resolved for every enabled System User, since a DuckDB warehouse serves them
+    all and a table missing from it fails (or, behind a section-level
+    `except`, silently zeroes) that user's dashboard. The permission queries
+    reference more than the doctype itself: Company Restriction, the party and
+    document tables behind a user-permission link, a child table's parents.
+    Cost: one `get_list(run=False)` per user x doctype x parent plus a sqlglot
+    parse, no row read; the session user is restored in `finally`.
+    """
+    doctypes = list(doctypes)
+    users = frappe.get_all("User", filters={"enabled": 1, "user_type": "System User"}, pluck="name")
+    original = frappe.session.user
+    tables: set[str] = set()
+    try:
+        for user in users:
+            frappe.set_user(user)
+            for doctype in doctypes:
+                query = _permission_query(doctype)
+                if query:
+                    tables |= {tb.name for tb in sg.parse_one(query, read="mysql").find_all(sg_exp.Table)}
+    finally:
+        frappe.set_user(original)
+    return tables
 
 
 # Every doctype each dashboard reads, derived from the collectors in

@@ -26,8 +26,8 @@ export interface GroupedTabs<G extends string, T extends GroupedTab<G>> {
 	activeGroup: Ref<G>
 	/** Tabs belonging to the selected group, in declaration order. */
 	groupTabs: ComputedRef<T[]>
-	/** `{ label }` list for frappe-ui `Tabs`. */
-	tabItems: ComputedRef<{ label: string }[]>
+	/** `{ label, value }` list for frappe-ui `Tabs`; `value` is the index within the group. */
+	tabItems: ComputedRef<{ label: string; value: number }[]>
 	/**
 	 * Index within the active group, not the full list. Bind to `Tabs`.
 	 *
@@ -45,7 +45,7 @@ export function useGroupedTabs<G extends string, T extends GroupedTab<G>>(
 ): GroupedTabs<G, T> {
 	const activeGroup = ref(groups[0]) as Ref<G>
 	const groupTabs = computed(() => tabs.filter((t) => t.group === activeGroup.value))
-	const tabItems = computed(() => groupTabs.value.map((t) => ({ label: t.label })))
+	const tabItems = computed(() => groupTabs.value.map((t, value) => ({ label: t.label, value })))
 
 	/**
 	 * Position is remembered per group, so returning lands where you left.

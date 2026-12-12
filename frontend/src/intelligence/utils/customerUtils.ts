@@ -18,30 +18,13 @@
  * with no colour coding.
  */
 
-// ─── Currency & Number Formatting ────────────────────────────────────────────
+// ─── Number Formatting ───────────────────────────────────────────────────────
 //
-// Delegated to `utils/format.ts`, the single money vocabulary. These used to
-// default `currency` to 'KES' and format with the `en-KE` locale, which renders
-// KES as "Ksh": the headline CLV on Customer Intelligence read
-// "Ksh 713,447,224" on a company whose base currency is INR. The default is now
-// null, so a caller that forgets to pass one gets an unprefixed number rather
-// than a confidently wrong currency.
+// Money lives in `utils/format.ts` (`fmtMoney`, `fmtSigned`), the single money
+// vocabulary: currency code, then the number, lower-case scale prefix when compact.
+// The `formatCurrency*` wrappers that used to sit here were removed so there is one path.
 
-import { formatCount, formatMoney } from './format'
-
-export function formatCurrency(
-  value: number | undefined | null,
-  currency: string | null = null,
-): string {
-  return formatMoney(value, currency)
-}
-
-export function formatCurrencyCompact(
-  value: number | undefined | null,
-  currency: string | null = null,
-): string {
-  return formatMoney(value, currency, { compact: true })
-}
+import { formatCount } from './format'
 
 export function formatNumber(value: number | undefined | null, decimals = 0): string {
   return formatCount(value, { decimals })

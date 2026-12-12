@@ -716,6 +716,7 @@ class BreakevenEngine:
             "coverage": coverage,
             "safety_margin": safety_margin,
             "rag": self._rag_coverage(coverage),
+            "curve": _be_curve(total_fixed, total_variable, actual_revenue, overall_be_revenue),
             "item_breakeven": item_data,
             "employee_breakeven": employee_data,
             "cash_flow_breakeven": cash_data,
@@ -865,6 +866,19 @@ def _be_revenue(fixed: float, variable: float, revenue: float) -> float | None:
     if revenue <= 0 or revenue - variable <= 0:
         return None
     return round(fixed / ((revenue - variable) / revenue), 2)
+
+
+def _be_curve(fixed: float, variable: float, revenue: float, be_revenue: float | None) -> list[dict[str, float]]:
+    """Revenue against total cost (fixed + variable at the period's variable-cost ratio): 0 to 150% of the
+    larger of actual and break-even revenue, so the two lines cross at `be_revenue`. Empty when no break-even exists."""
+    if be_revenue is None or revenue <= 0:
+        return []
+    ratio = variable / revenue
+    top = max(revenue, be_revenue) * 1.5
+    return [
+        {"revenue": round(top * i / 10, 2), "total_cost": round(fixed + ratio * top * i / 10, 2)}
+        for i in range(11)
+    ]
 
 
 def _polynomial_irr(cash_flows: list[float]) -> float | None:

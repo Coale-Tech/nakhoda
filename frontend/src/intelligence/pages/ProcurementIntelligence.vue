@@ -1,31 +1,11 @@
 <template>
-  <div class="ink-fix flex flex-col h-full bg-surface-gray-1">
-    <!-- Header -->
-    <header class="bg-surface-white border-b border-outline-gray-1 px-6 py-4 flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
-      <div>
-        <h1 class="text-2xl font-bold text-ink-gray-9">Procurement Intelligence</h1>
-        <p v-if="windowLabel" class="mt-1 text-sm text-ink-gray-6">
-          Period: {{ windowLabel }}. Pending orders, overdue items and payment exposure are current, not period-based.
-        </p>
-      </div>
-      <div class="flex flex-wrap items-center gap-3">
-        <span v-if="lastUpdated" class="text-sm text-ink-gray-6">
-          Updated: {{ formatDate(lastUpdated) }}
-        </span>
-        <IntelligenceDateFilter v-model="dateFilter" />
-        <Button
-          variant="solid"
-          @click="reload"
-          :loading="refreshing"
-          aria-label="Refresh procurement analysis"
-        >
-          <template #prefix><RefreshCcw class="w-4 h-4" /></template>
-          Refresh Analysis
-        </Button>
-      </div>
-    </header>
-
+  <div class="flex min-h-0 flex-1 flex-col">
     <IntelligenceDashboardShell
+      :title="dashboardTitle(route.name)"
+      :unit="unitLabel"
+      :measure="measureLabel"
+      :period="periodLabel"
+      :updated-at="lastUpdated ?? undefined"
       :loading="loading"
       :refreshing="refreshing"
       :error="error ?? undefined"
@@ -34,133 +14,92 @@
       :warming="warming"
       :not-implemented="notImplemented"
       :not-implemented-message="notImplementedMessage"
-      :kpi-count="6"
+      :kpi-count="5"
       subject="procurement data"
       permission-hint="Ask an administrator for procurement read access."
       @retry="retry"
     >
-    <!-- Summary Cards -->
-    <div v-if="activeTab === 'spend'" class="p-6 grid grid-cols-2 md:grid-cols-3 wide:grid-cols-6 gap-4">
-      <KpiCard
-        label="Total Spend"
-        :amount="spendData.total_spend"
-        :currency="baseCurrency"
-        :delta="spendData.prior_period_growth"
-        :delta-higher-is-better="false"
-        :sublabel="spendData.prior_period_growth == null ? undefined : 'vs prior period'"
-        :loading="loading && !hasData"
-        :error="error ?? undefined"
-      />
-      <KpiCard
-        label="Active Suppliers"
-        :value="spendData.supplier_count"
-        sublabel="Invoiced in period"
-        :loading="loading && !hasData"
-        :error="error ?? undefined"
-      />
-      <KpiCard
-        label="Avg Lead Time"
-        :value="supplierData.avg_lead_time"
-        unit=" days"
-        sublabel="PO to receipt"
-        :loading="loading && !hasData"
-        :error="error ?? undefined"
-      />
-      <KpiCard
-        label="On-Time Delivery"
-        :percent="supplierData.avg_on_time_rate"
-        :severity="onTimeSeverity"
-        :loading="loading && !hasData"
-        :error="error ?? undefined"
-      />
-      <KpiCard
-        label="Pending POs (current)"
-        :value="purchaseData.pending_count"
-        :sublabel="pendingSublabel"
-        :clickable="true"
-        :loading="loading && !hasData"
-        :error="error ?? undefined"
-        @click="drillDown.open(PROC_ENDPOINT, 'Pending Purchase Orders', { metric: 'pending_pos' })"
-      />
-      <KpiCard
-        label="Risk Score"
-        :value="riskData.risk_score"
-        unit="/100"
-        :sublabel="getRiskLabel(riskData.risk_score)"
-        :severity="riskSeverity"
-        :clickable="true"
-        :loading="loading && !hasData"
-        :error="error ?? undefined"
-        @click="tabIndex = RISKS_TAB_INDEX"
-      />
-    </div>
+      <template #actions>
+        <IntelligenceDateFilter v-model="dateFilter" />
+        <RefreshButton :loading="refreshing" @click="reload" />
+      </template>
 
-    <!-- Tabs -->
-    <div class="mx-6">
-      <Tabs v-model="tabIndex" :tabs="tabDefs" />
-    </div>
+      <div class="flex min-w-0 flex-col gap-6 p-4 md:p-6">
+        <Tabs v-model="tabIndex" :tabs="tabDefs" />
 
-    <!-- Tab Content -->
-    <div class="flex-1 p-6 overflow-auto">
-      <!-- Tab 1: Spend Overview — Variant A (Briefing) -->
-      <div v-if="activeTab === 'spend'" class="space-y-5">
-        <!-- Verdict headline: assembled from real payload fields only (Rule 7) -->
-        <div
-          v-if="verdictMessage"
-          class="bg-surface-blue-1 rounded-lg px-4 py-3 text-sm text-ink-gray-8 leading-relaxed"
+        <!-- Tab 1: Spend overview -->
+        <OverviewTemplate
+          v-if="activeTab === 'spend'"
+          :brief="spendBrief"
+          :as-of="lastUpdated ?? undefined"
+          :kpis="spendStrip"
+          :currency="baseCurrency"
+          :chart-title="`Monthly spend, complete months`"
+          :chart-hint="`Spend in ${baseCurrency}`"
+          :exceptions="attentionItems"
+          :empty="!spendBrief"
+          :sources="SOURCES"
+          :footnote="FOOTNOTE"
+          :retrieved="retrieved"
         >
-          {{ verdictMessage }}
-        </div>
+          <template #empty>
+            <OverviewEmptyState
+              title="No purchase invoices in this period"
+              text="Spend, suppliers and delivery appear here once purchase invoices are posted. Try a longer date range."
+              :steps="['Monthly spend', 'Top suppliers', 'Spend by category', 'On-time delivery']"
+            />
+          </template>
 
-        <!-- Two-column body: diagnostic charts left, Needs Attention rail right -->
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-
-          <!-- Main column -->
-          <div class="col-span-1 lg:col-span-2 space-y-6">
-
-            <!-- Monthly Spend Trend (partial months excluded; flagged in hint) -->
-            <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-              <SectionHeader variant="caption" title="Monthly Spend Trend" :hint="monthlyTrendHint" :level="3" />
-              <IntelligenceChart
-                v-if="completeTrendData.length"
-                class="mt-4 h-80"
-                :config="monthlySpendConfig"
-                :value-format="(v) => formatMoney(v, baseCurrency)"
-              />
-              <div v-else class="h-48 flex items-center justify-center text-sm text-ink-gray-6">
-                No spend data available
-              </div>
-              <p v-if="lastMonthDipNote" class="mt-3 text-xs text-ink-gray-6">⚑ {{ lastMonthDipNote }}</p>
-              <table v-if="completeTrendData.length" class="sr-only">
-                <caption>Monthly procurement spend (complete months)</caption>
-                <thead>
-                  <tr>
-                    <th scope="col">Month</th>
-                    <th scope="col">Spend</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="row in completeTrendData" :key="row.period">
-                    <th scope="row">{{ row.period }}</th>
-                    <td>{{ formatCurrency(row.Spend) }}</td>
-                  </tr>
-                </tbody>
-              </table>
+          <template #chart>
+            <IntelligenceChart
+              v-if="completeTrendData.length"
+              class="h-72"
+              :config="monthlySpendConfig"
+              :value-format="(v) => formatMoney(v, baseCurrency, { compact: true })"
+            />
+            <div v-else class="flex h-48 items-center justify-center text-sm text-ink-gray-7">
+              No spend data available
             </div>
+            <p v-if="spendTrendNote && !completeTrendData.length" class="text-sm text-ink-gray-7">{{ spendTrendNote }}</p>
+            <table v-if="completeTrendData.length" class="sr-only">
+              <caption>Monthly procurement spend (complete months)</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Month</th>
+                  <th scope="col">Spend</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in completeTrendData" :key="row.period">
+                  <th scope="row">{{ row.period }}</th>
+                  <td>{{ formatCurrency(row.Spend) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </template>
 
-            <!-- Top Suppliers by Spend (ranked bar list; Rule 2 compliance) -->
-            <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
+          <template #panels>
+            <!-- Top suppliers by spend (ranked bar list) -->
+            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-5">
               <SectionHeader
                 variant="caption"
-                title="Top Suppliers by Spend"
-                :hint="`Period spend · % of ${formatCurrency(spendData.total_spend)} total · click to view invoices`"
+                title="Top suppliers by spend, with running total"
+                :hint="`Share of period spend, bars on a 0-100% scale, amount in ${baseCurrency}. Select a row to view invoices`"
                 :level="3"
               />
-              <div v-if="spendData.top_suppliers?.length" class="mt-4 space-y-0.5">
+              <div v-if="topSupplierRows.length" class="mt-4 space-y-0.5">
+                <div class="flex items-center gap-3 px-1 text-sm text-ink-gray-7">
+                  <span class="w-5 shrink-0"></span>
+                  <span class="min-w-0 flex-1">Supplier</span>
+                  <span class="w-24 shrink-0 sm:w-40">Share of spend</span>
+                  <span class="w-12 shrink-0 text-right">Share</span>
+                  <span class="w-12 shrink-0 text-right">Running</span>
+                  <span class="w-20 shrink-0 text-right">Amount</span>
+                </div>
                 <div
-                  v-for="(sup, idx) in spendData.top_suppliers"
+                  v-for="(sup, idx) in topSupplierRows"
                   :key="sup.supplier"
-                  class="flex items-center gap-3 py-2 px-1 rounded cursor-pointer hover:bg-surface-gray-1 transition-colors motion-reduce:transition-none"
+                  class="flex cursor-pointer items-center gap-3 rounded px-1 py-2 transition-colors hover:bg-surface-gray-1 motion-reduce:transition-none"
                   role="button"
                   tabindex="0"
                   :aria-label="`View ${supplierLabel(sup)} invoices`"
@@ -168,649 +107,496 @@
                   @keydown.enter.prevent="openSupplierInvoices(sup)"
                   @keydown.space.prevent="openSupplierInvoices(sup)"
                 >
-                  <span class="w-5 text-xs text-ink-gray-6 text-right flex-shrink-0">{{ idx + 1 }}</span>
-                  <span class="flex-1 text-sm text-ink-gray-9 truncate">{{ supplierLabel(sup) }}</span>
-                  <!-- bar is decorative: pct text carries the value (Rule 2) -->
-                  <div class="w-24 h-1.5 bg-surface-gray-2 rounded-full flex-shrink-0" aria-hidden="true">
-                    <div
-                      class="h-full rounded-full bg-surface-blue-3"
-                      :style="{ width: `${supBarWidth(sup)}%` }"
-                    ></div>
+                  <span class="tnum w-5 shrink-0 text-right text-sm font-medium text-ink-gray-9">{{ idx + 1 }}</span>
+                  <span class="min-w-0 flex-1 truncate text-sm text-ink-gray-9">{{ supplierLabel(sup) }}</span>
+                  <!-- bar is decorative: the percentage carries the value -->
+                  <div class="h-1.5 w-24 shrink-0 rounded-full bg-surface-gray-2 sm:w-40" aria-hidden="true">
+                    <div class="h-full rounded-full bg-accent" :style="{ width: `${sup.width}%` }"></div>
                   </div>
-                  <span class="w-10 text-right text-xs text-ink-gray-6 flex-shrink-0">{{ formatPercent(sup.pct_of_total) }}</span>
-                  <span class="w-16 text-right text-xs font-medium text-ink-gray-9 flex-shrink-0">
-                    {{ formatMoney(sup.spend, baseCurrency, { compact: true }) }}
+                  <span class="tnum w-12 shrink-0 text-right text-sm text-ink-gray-7">{{ formatPercent(sup.pct_of_total) }}</span>
+                  <span class="tnum w-12 shrink-0 text-right text-sm text-ink-gray-7">{{ formatPercent(sup.cum) }}</span>
+                  <span class="tnum w-20 shrink-0 text-right text-sm font-medium text-ink-gray-9">
+                    {{ formatCurrency(sup.spend) }}
                   </span>
                 </div>
-                <p class="mt-2 px-1 text-xs text-ink-gray-6">
-                  Top {{ spendData.top_suppliers?.length }} suppliers =
-                  {{ formatPercent((spendData.top_suppliers ?? []).reduce((s, r) => s + (r.pct_of_total ?? 0), 0)) }}
-                  of period spend.
-                </p>
               </div>
-              <div v-else class="py-6 text-center text-sm text-ink-gray-6">No suppliers found</div>
+              <div v-else class="py-6 text-center text-sm text-ink-gray-7">No suppliers found</div>
             </div>
 
-          </div><!-- /main column -->
-
-          <!-- Needs Attention rail -->
-          <div class="col-span-1 bg-surface-white rounded-lg border border-outline-gray-1 p-5 self-start">
-            <SectionHeader variant="caption" title="Needs Attention" :level="3" />
-            <p v-if="!attentionItems.length" class="mt-3 text-sm text-ink-gray-6">No issues flagged this period.</p>
-            <div
-              v-for="(item, i) in attentionItems"
-              :key="i"
-              class="py-3 border-b border-outline-gray-1 last:border-b-0"
-            >
-              <div class="flex items-center gap-2 mb-1.5">
-                <div class="h-2 w-2 rounded-full flex-shrink-0" :class="severityFill(item.severity)" aria-hidden="true"></div>
-                <span class="text-xs font-semibold uppercase tracking-wide text-ink-gray-6">{{ item.label }}</span>
-              </div>
-              <p class="text-sm text-ink-gray-8 leading-snug">{{ item.body }}</p>
-              <button
-                v-if="item.onClick"
-                type="button"
-                class="mt-1.5 text-xs font-medium text-ink-gray-9 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-3 rounded"
-                @click="item.onClick?.()"
-              >
-                {{ item.actionLabel }} →
-              </button>
-            </div>
-          </div><!-- /attention rail -->
-
-        </div><!-- /body grid -->
-      </div>
-
-      <!-- Tab 2: Supplier Performance -->
-      <div v-if="activeTab === 'suppliers'" class="space-y-6">
-        <TabBrief :brief="tabBriefs.suppliers" :as-of="procurementData?.generated_at" />
-        <StatStrip :items="suppliersStrip" />
-
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <!-- Top Performers -->
-          <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-            <SectionHeader variant="caption" title="Top Performers" :level="3" />
-            <div class="mt-4 space-y-3" v-if="supplierData.top_performers?.length">
-              <div v-for="(sup, idx) in supplierData.top_performers?.slice(0, 5)" :key="sup.supplier"
-                   :class="ROW_BUTTON_CLASS"
-                   role="button"
-                   tabindex="0"
-                   @click="openSupplierPOs(sup)"
-                   @keydown.enter.prevent="openSupplierPOs(sup)"
-                   @keydown.space.prevent="openSupplierPOs(sup)">
-                <div class="w-8 h-8 bg-surface-gray-3 rounded-full flex items-center justify-center text-ink-gray-9 font-bold text-sm">
-                  {{ idx + 1 }}
-                </div>
-                <div class="flex-1">
-                  <div class="font-medium text-ink-gray-9">{{ supplierLabel(sup) }}</div>
-                  <div class="text-sm text-ink-gray-6">
-                    {{ formatCount(sup.po_count) }} POs | {{ formatCurrency(sup.total_value) }} | On-time {{ formatPercent(sup.on_time_rate) }} | Lead {{ formatDays(sup.avg_lead_time) }}
+            <!-- Spend by category (ranked bar list) -->
+            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-5">
+              <SectionHeader variant="caption" title="Spend by item category" :hint="`Share of item spend, bars on a 0-100% scale, amount in ${baseCurrency}`" :level="3" />
+              <div v-if="categoryRows.length" class="mt-4 space-y-0.5">
+                <div v-for="c in categoryRows" :key="c.category" class="flex items-center gap-3 px-1 py-2">
+                  <span class="min-w-0 flex-1 truncate text-sm text-ink-gray-9">{{ groupLabel(c.category) }}</span>
+                  <div class="h-1.5 w-24 shrink-0 rounded-full bg-surface-gray-2 sm:w-40" aria-hidden="true">
+                    <div class="h-full rounded-full bg-accent" :style="{ width: `${c.width}%` }"></div>
                   </div>
+                  <span class="tnum w-12 shrink-0 text-right text-sm text-ink-gray-7">{{ formatPercent(c.pct_of_total) }}</span>
+                  <span class="tnum w-20 shrink-0 text-right text-sm font-medium text-ink-gray-9">
+                    {{ formatCurrency(c.spend) }}
+                  </span>
                 </div>
-                <div class="text-lg font-bold text-ink-gray-9">{{ scoreLabel(sup.overall_score) }}</div>
               </div>
+              <div v-else class="py-6 text-center text-sm text-ink-gray-7">No categories found</div>
             </div>
-            <div v-else class="text-center py-6 text-sm text-ink-gray-6">No supplier performance data</div>
+          </template>
+        </OverviewTemplate>
+
+        <!-- Tab 2: Supplier performance -->
+        <div v-if="activeTab === 'suppliers'" class="flex min-w-0 flex-col gap-6">
+          <InsightBanner :brief="tabBriefs.suppliers" />
+          <StatStrip :items="suppliersStrip" />
+          <AttentionList v-if="briefActionItems(tabBriefs.suppliers).length" :items="briefActionItems(tabBriefs.suppliers)" title="Next steps" :level="2" />
+
+          <!-- Supplier ranking: one sorted bar chart replaces the top and bottom card lists -->
+          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+            <SectionHeader variant="caption" title="Supplier performance score, best first" hint="Score 0-100, up to 15 scored suppliers, mark is the average score" :level="2" />
+            <IntelligenceChart
+              v-if="supplierScoreRows.length"
+              class="mt-4"
+              :style="{ height: `${Math.max(12, supplierScoreRows.length * 2.25)}rem` }"
+              :config="supplierScoreConfig"
+              :value-format="(v) => formatCount(v, { decimals: 1 })"
+            />
+            <div v-else class="py-6 text-center text-sm text-ink-gray-7">No supplier performance data</div>
           </div>
 
-          <!-- Needs Improvement -->
-          <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-            <SectionHeader variant="caption" title="Needs Improvement" :level="3" />
-            <div class="mt-4 space-y-3" v-if="supplierData.bottom_performers?.length">
-              <div v-for="sup in supplierData.bottom_performers?.slice(0, 5)" :key="sup.supplier"
-                   :class="ROW_BUTTON_CLASS"
-                   role="button"
-                   tabindex="0"
-                   @click="openSupplierPOs(sup)"
-                   @keydown.enter.prevent="openSupplierPOs(sup)"
-                   @keydown.space.prevent="openSupplierPOs(sup)">
-                <div class="flex-1">
-                  <div class="font-medium text-ink-gray-9">{{ supplierLabel(sup) }}</div>
-                  <div class="text-sm text-ink-gray-6">
-                    {{ formatCount(sup.po_count) }} POs | {{ formatCurrency(sup.total_value) }} | On-time {{ formatPercent(sup.on_time_rate) }} | Lead {{ formatDays(sup.avg_lead_time) }}
-                  </div>
-                </div>
-                <div class="text-lg font-bold text-ink-gray-9">{{ scoreLabel(sup.overall_score) }}</div>
-              </div>
-            </div>
-            <div v-else class="text-center py-6 text-sm text-ink-gray-6">No underperforming suppliers</div>
-          </div>
-        </div>
-
-        <!-- All Suppliers Table -->
-        <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-          <SectionHeader variant="caption" title="All Supplier Scores" hint="Select a supplier to see its purchase orders" :level="3" />
-          <div class="mt-4 overflow-x-auto" v-if="supplierData.all_suppliers?.length">
-            <table class="min-w-full">
-              <thead>
-                <tr class="bg-surface-gray-1">
-                  <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Supplier</th>
-                  <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">PO Count</th>
-                  <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Total Value</th>
-                  <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">On-Time %</th>
-                  <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Quality %</th>
-                  <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Lead Time</th>
-                  <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Score</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-outline-gray-1">
-                <tr v-for="sup in supplierData.all_suppliers?.slice(0, 20)" :key="sup.supplier"
-                    class="cursor-pointer hover:bg-surface-gray-1 transition-colors motion-reduce:transition-none"
-                    @click="openSupplierPOs(sup)">
-                  <td class="px-4 py-3">
-                    <button type="button" :class="LINK_BUTTON_CLASS">{{ supplierLabel(sup) }}</button>
-                  </td>
-                  <td class="px-4 py-3 text-right text-sm text-ink-gray-6">{{ formatCount(sup.po_count) }}</td>
-                  <td class="px-4 py-3 text-right text-sm text-ink-gray-9">{{ formatCurrency(sup.total_value) }}</td>
-                  <td class="px-4 py-3 text-right">
-                    <span :class="rateTint(sup.on_time_rate)" class="rounded px-2 py-0.5 text-sm font-medium text-ink-gray-9">
+          <!-- All suppliers table -->
+          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+            <SectionHeader variant="caption" title="Supplier scores and delivery detail" :hint="`PO amount in ${baseCurrency}. On-time: marks at ${RATE_THRESHOLDS.warn}% and ${RATE_THRESHOLDS.good}%, ${RATE_THRESHOLDS.good}% and above is good, below ${RATE_THRESHOLDS.warn}% is poor. Select a supplier to see its purchase orders`" :level="2" />
+            <div v-if="supplierData.all_suppliers?.length" class="mt-4 overflow-x-auto">
+              <List class="tnum list-row-px-4 min-w-[760px]" :columns="['minmax(0,1.8fr)', 'minmax(0,0.8fr)', 'minmax(0,1.1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,0.9fr)', 'minmax(0,0.9fr)']">
+                <ListHeader class="bg-surface-gray-1">
+                  <ListHeaderCell class="text-sm text-ink-gray-7">Supplier</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-sm text-ink-gray-7">POs</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-sm text-ink-gray-7">PO amount</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-sm text-ink-gray-7">On-time, %</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-sm text-ink-gray-7">Quality, %</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-sm text-ink-gray-7">Lead time, days</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-sm text-ink-gray-7">Score, 0-100</ListHeaderCell>
+                </ListHeader>
+                <ListRows :items="capRows('suppliers', supplierData.all_suppliers?.slice(0, 20))" row-key="supplier" v-slot="{ item: sup }">
+                  <ListRow class="py-3" @click="openSupplierPOs(sup)">
+                    <ListCell>
+                      <button type="button" :class="LINK_BUTTON_CLASS" class="min-w-0 truncate" @click.stop="openSupplierPOs(sup)">
+                        {{ supplierLabel(sup) }}
+                      </button>
+                    </ListCell>
+                    <ListCell class="justify-end text-sm text-ink-gray-7">{{ formatCount(sup.po_count) }}</ListCell>
+                    <ListCell class="justify-end text-sm text-ink-gray-9">{{ formatCurrency(sup.total_value) }}</ListCell>
+                    <ListCell class="justify-end gap-2 text-sm text-ink-gray-9">
+                      <span v-if="Number.isFinite(sup.on_time_rate)" class="relative h-1.5 w-14 shrink-0 rounded-full bg-surface-gray-2" aria-hidden="true">
+                        <span class="block h-full rounded-full bg-accent" :style="{ width: `${markPct(sup.on_time_rate as number, 100)}%` }"></span>
+                        <span v-for="mark in [RATE_THRESHOLDS.warn, RATE_THRESHOLDS.good]" :key="mark" class="absolute -top-0.5 h-2.5 w-px bg-surface-gray-7" :style="{ left: `${mark}%` }"></span>
+                      </span>
                       {{ formatPercent(sup.on_time_rate) }}
-                    </span>
-                  </td>
-                  <td class="px-4 py-3 text-right">
-                    <span :class="rateTint(sup.quality_rate)" class="rounded px-2 py-0.5 text-sm font-medium text-ink-gray-9">
-                      {{ formatPercent(sup.quality_rate) }}
-                    </span>
-                  </td>
-                  <td class="px-4 py-3 text-right text-sm text-ink-gray-6">{{ formatDays(sup.avg_lead_time) }}</td>
-                  <td class="px-4 py-3 text-right">
-                    <Badge v-bind="severityBadge(scoreSeverity(sup.overall_score, SCORE_THRESHOLDS))"
-                           :label="scoreLabel(sup.overall_score)" size="sm" />
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <div v-else class="text-center py-6 text-sm text-ink-gray-6">No supplier data available</div>
-        </div>
-        <TabActions class="mt-6" :actions="tabBriefs.suppliers?.actions" />
-      </div>
-
-      <!-- Tab 3: Purchase Analytics -->
-      <div v-if="activeTab === 'analytics'" class="space-y-6">
-        <TabBrief :brief="tabBriefs.analytics" :as-of="procurementData?.generated_at" />
-        <!-- Cycle Times -->
-        <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
-          <KpiCard
-            label="Total POs"
-            :value="purchaseData.total_po_count"
-            sublabel="Ordered in period"
-            variant="tile"
-            :clickable="true"
-            :loading="loading && !hasData"
-            @click="drillDown.open(PROC_ENDPOINT, 'Total Purchase Orders', { metric: 'total_pos', date_filter: dateFilter })"
-          />
-          <KpiCard
-            label="Overdue POs (current)"
-            :value="purchaseData.overdue_po_count"
-            sublabel="Past expected date, not closed"
-            variant="tile"
-            :clickable="true"
-            :loading="loading && !hasData"
-            @click="drillDown.open(PROC_ENDPOINT, 'Overdue Purchase Orders', { metric: 'overdue_pos' })"
-          />
-          <KpiCard
-            label="MR to PO"
-            :value="purchaseData.avg_mr_to_po_days"
-            unit=" days"
-            :sublabel="purchaseData.avg_mr_to_po_days == null ? 'no material-request links' : 'Average processing time'"
-            variant="tile"
-            :loading="loading && !hasData"
-          />
-          <KpiCard
-            label="PO to GRN"
-            :value="purchaseData.avg_po_to_grn_days"
-            unit=" days"
-            sublabel="Average delivery time"
-            variant="tile"
-            :loading="loading && !hasData"
-          />
-          <KpiCard
-            label="GRN to Invoice"
-            :value="purchaseData.avg_grn_to_invoice_days"
-            unit=" days"
-            sublabel="Average invoice time"
-            variant="tile"
-            :loading="loading && !hasData"
-          />
-        </div>
-
-        <!-- PO Status Summary -->
-        <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-          <SectionHeader variant="caption" title="Purchase Order Status" hint="POs ordered in period" :level="3" />
-          <div class="mt-4 grid grid-cols-2 md:grid-cols-4 wide:grid-cols-6 gap-4" v-if="purchaseData.po_status_summary?.length">
-            <div v-for="status in purchaseData.po_status_summary" :key="status.status"
-                 class="p-4 rounded-lg border border-outline-gray-1 bg-surface-white">
-              <Badge v-bind="severityBadge(poStatusSeverity(status.status))"
-                     :label="status.status" size="sm" class="mb-2" />
-              <div class="text-xl font-bold text-ink-gray-9">{{ formatCount(status.count) }}</div>
-              <div class="text-sm text-ink-gray-6">{{ formatCurrency(status.value) }}</div>
+                    </ListCell>
+                    <ListCell class="justify-end text-sm text-ink-gray-9">{{ formatPercent(sup.quality_rate) }}</ListCell>
+                    <ListCell class="justify-end text-sm text-ink-gray-7">{{ formatCount(sup.avg_lead_time, { decimals: 1 }) }}</ListCell>
+                    <ListCell class="justify-end text-sm font-medium text-ink-gray-9">{{ scoreLabel(sup.overall_score) }}</ListCell>
+                  </ListRow>
+                </ListRows>
+              </List>
+              <ShowAllRow v-model="expanded.suppliers" :total="Math.min(20, supplierData.all_suppliers?.length ?? 0)" />
             </div>
+            <div v-else class="py-6 text-center text-sm text-ink-gray-7">No supplier data available</div>
           </div>
-          <div v-else class="text-center py-6 text-sm text-ink-gray-6">No purchase order status data</div>
         </div>
 
-        <!-- Monthly PO Trend -->
-        <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-          <SectionHeader variant="caption" title="Monthly Purchase Order Trend" :hint="baseCurrency" :level="3" />
-          <IntelligenceChart v-if="purchaseData.monthly_trend?.length" class="mt-4 h-48 sm:h-56 lg:h-64" :config="monthlyPOConfig" :value-format="(v) => formatMoney(v, baseCurrency)" />
-          <div v-else class="h-48 flex items-center justify-center text-ink-gray-6">
-            No purchase order data available
-          </div>
-          <table v-if="purchaseData.monthly_trend?.length" class="sr-only">
-            <caption>Monthly purchase order value</caption>
-            <thead>
-              <tr>
-                <th scope="col">Month</th>
-                <th scope="col">PO Value</th>
-                <th scope="col">PO Count</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="month in purchaseData.monthly_trend" :key="month.period">
-                <th scope="row">{{ monthLabel(month) }}</th>
-                <td>{{ formatCurrency(month.po_value) }}</td>
-                <td>{{ formatCount(month.po_count) }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <!-- Tab 3: Purchase analytics -->
+        <div v-if="activeTab === 'analytics'" class="flex min-w-0 flex-col gap-6">
+          <InsightBanner :brief="tabBriefs.analytics" />
+          <StatStrip :items="analyticsStrip" />
+          <AttentionList v-if="briefActionItems(tabBriefs.analytics).length" :items="briefActionItems(tabBriefs.analytics)" title="Next steps" :level="2" />
 
-        <!-- Pending POs -->
-        <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-          <SectionHeader variant="caption" :title="`Pending Purchase Orders (${formatCount(purchaseData.pending_count)})`" hint="Current" :level="3" />
-          <div class="mt-4 overflow-x-auto" v-if="purchaseData.pending_pos?.length">
-            <table class="min-w-full">
+          <!-- PO status summary -->
+          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+            <SectionHeader variant="caption" title="Purchase orders by status" :hint="`POs ordered in period, amounts in ${baseCurrency}`" :level="2">
+              <template #actions>
+                <div class="flex flex-wrap items-center gap-2">
+                  <Button size="sm" variant="subtle" @click="drillDown.open(PROC_ENDPOINT, 'Total Purchase Orders', { metric: 'total_pos', date_filter: dateFilter })">View all POs</Button>
+                  <Button size="sm" variant="subtle" @click="drillDown.open(PROC_ENDPOINT, 'Overdue Purchase Orders', { metric: 'overdue_pos' })">View overdue POs</Button>
+                </div>
+              </template>
+            </SectionHeader>
+            <div v-if="purchaseData.po_status_summary?.length" class="mt-4 overflow-x-auto">
+              <List class="tnum list-row-px-4 min-w-[420px]" :columns="['minmax(0,1.6fr)', 'minmax(0,0.7fr)', 'minmax(0,1fr)']">
+                <ListHeader class="bg-surface-gray-1">
+                  <ListHeaderCell class="text-sm text-ink-gray-7">Status</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-sm text-ink-gray-7">POs</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-sm text-ink-gray-7">Amount</ListHeaderCell>
+                </ListHeader>
+                <ListRows :items="purchaseData.po_status_summary" row-key="status" v-slot="{ item: status }">
+                  <ListRow class="py-3">
+                    <ListCell class="text-sm text-ink-gray-9">{{ status.status }}</ListCell>
+                    <ListCell class="justify-end text-sm font-medium text-ink-gray-9">{{ formatCount(status.count) }}</ListCell>
+                    <ListCell class="justify-end text-sm text-ink-gray-7">{{ formatCurrency(status.value) }}</ListCell>
+                  </ListRow>
+                </ListRows>
+              </List>
+            </div>
+            <div v-else class="py-6 text-center text-sm text-ink-gray-7">No purchase order status data</div>
+          </div>
+
+          <!-- Monthly PO trend -->
+          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+            <SectionHeader variant="caption" title="Monthly purchase order amount" :hint="`PO amount in ${baseCurrency}, complete months`" :level="2" />
+            <IntelligenceChart v-if="poTrend.rows.length" class="mt-4 h-48 sm:h-56 lg:h-64" :config="monthlyPOConfig" :value-format="(v) => formatMoney(v, baseCurrency, { compact: true })" />
+            <div v-else class="flex h-48 items-center justify-center text-sm text-ink-gray-7">
+              No purchase order data available
+            </div>
+            <p v-if="poTrendNote && !poTrend.rows.length" class="mt-3 text-sm text-ink-gray-7">{{ poTrendNote }}</p>
+            <table v-if="poTrend.rows.length" class="sr-only">
+              <caption>Monthly purchase order value</caption>
               <thead>
-                <tr class="bg-surface-gray-1">
-                  <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">PO#</th>
-                  <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Supplier</th>
-                  <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Date</th>
-                  <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Amount</th>
-                  <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Days Pending</th>
-                  <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Status</th>
+                <tr>
+                  <th scope="col">Month</th>
+                  <th scope="col">PO amount</th>
+                  <th scope="col">PO count</th>
                 </tr>
               </thead>
-              <tbody class="divide-y divide-outline-gray-1">
-                <tr v-for="po in purchaseData.pending_pos?.slice(0, 15)" :key="po.name">
-                  <td class="px-4 py-3">
-                    <button type="button" :class="LINK_BUTTON_CLASS" :aria-label="`Open purchase order ${po.name}`"
-                            @click="openDocument('Purchase Order', po.name)">
-                      {{ po.name }}
-                    </button>
-                  </td>
-                  <td class="px-4 py-3 text-sm text-ink-gray-9">{{ po.supplier }}</td>
-                  <td class="px-4 py-3 text-sm text-ink-gray-6">{{ formatDate(po.transaction_date) }}</td>
-                  <td class="px-4 py-3 text-right text-sm font-medium text-ink-gray-9">
-                    {{ formatCurrency(po.grand_total) }}
-                  </td>
-                  <td class="px-4 py-3 text-right">
-                    <Badge v-bind="severityBadge(scoreSeverity(po.days_pending, { good: 7, warn: 14, higherIsBetter: false }))"
-                           :label="`${formatCount(po.days_pending)} days`" size="sm" />
-                  </td>
-                  <td class="px-4 py-3 text-sm text-ink-gray-6">{{ po.status }}</td>
-                </tr>
-              </tbody>
-              <tfoot v-if="Number.isFinite(purchaseData.pending_count)">
-                <tr v-if="(purchaseData.pending_count as number) > Math.min(15, purchaseData.pending_pos?.length ?? 0)" class="bg-surface-gray-1">
-                  <td colspan="6" class="px-4 py-2 text-center text-xs text-ink-gray-6">+ {{ formatCount((purchaseData.pending_count as number) - Math.min(15, purchaseData.pending_pos?.length ?? 0)) }} more pending purchase orders</td>
-                </tr>
-                <tr class="border-t border-outline-gray-1">
-                  <td colspan="3" class="px-4 py-3 text-sm font-semibold text-ink-gray-9">Total {{ formatCount(purchaseData.pending_count) }} POs</td>
-                  <td class="px-4 py-3 text-right text-sm font-semibold text-ink-gray-9">{{ Number.isFinite(purchaseData.pending_value) ? formatCurrency(purchaseData.pending_value) : NO_VALUE }}</td>
-                  <td colspan="2"></td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
-          <div v-else class="text-center py-6 text-sm text-ink-gray-6">No pending purchase orders</div>
-        </div>
-        <TabActions class="mt-6" :actions="tabBriefs.analytics?.actions" />
-      </div>
-
-      <!-- Tab 4: Price Intelligence -->
-      <div v-if="activeTab === 'pricing'" class="space-y-6">
-        <TabBrief :brief="tabBriefs.pricing" :as-of="procurementData?.generated_at" />
-        <StatStrip :items="pricingStrip" :currency="baseCurrency" />
-
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <!-- Price Increases -->
-          <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-            <SectionHeader variant="caption" title="Items Priced Above Average" hint="Per stock UOM, select an item for its purchases" :level="3" />
-            <div class="mt-4 space-y-3" v-if="priceData.price_increases?.length">
-              <div v-for="item in priceData.price_increases?.slice(0, 8)" :key="item.item_code"
-                   class="p-3 bg-surface-gray-1 rounded-lg border border-outline-gray-1 cursor-pointer hover:bg-surface-gray-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-3 motion-reduce:transition-none"
-                   role="button"
-                   tabindex="0"
-                   @click="openItemPurchases(item)"
-                   @keydown.enter.prevent="openItemPurchases(item)"
-                   @keydown.space.prevent="openItemPurchases(item)">
-                <div class="flex justify-between items-start">
-                  <div>
-                    <div class="font-medium text-ink-gray-9">{{ item.item_name || item.item_code }}</div>
-                    <div class="text-sm text-ink-gray-6">{{ item.item_group }}</div>
-                  </div>
-                  <div class="text-right">
-                    <Badge v-bind="severityBadge('high')" :label="`+${formatPercent(item.price_variance_pct)}`" size="sm" />
-                    <div class="text-xs text-ink-gray-6 mt-1">vs avg</div>
-                  </div>
-                </div>
-                <div class="mt-2 flex gap-4 text-sm text-ink-gray-6">
-                  <span>Last: {{ formatCurrency(item.last_rate) }}</span>
-                  <span>Avg: {{ formatCurrency(item.avg_rate) }}</span>
-                  <span>Min: {{ formatCurrency(item.min_rate) }}</span>
-                </div>
-              </div>
-            </div>
-            <div v-else class="text-center py-6 text-sm text-ink-gray-6">No price increases found</div>
-          </div>
-
-          <!-- Volatile Items -->
-          <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-            <SectionHeader variant="caption" title="High Price Variance Items" hint="Per stock UOM, select an item for its purchases" :level="3" />
-            <div class="mt-4 space-y-3" v-if="priceData.volatile_items?.length">
-              <div v-for="item in priceData.volatile_items?.slice(0, 8)" :key="item.item_code"
-                   class="p-3 bg-surface-gray-1 rounded-lg border border-outline-gray-1 cursor-pointer hover:bg-surface-gray-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-3 motion-reduce:transition-none"
-                   role="button"
-                   tabindex="0"
-                   @click="openItemPurchases(item)"
-                   @keydown.enter.prevent="openItemPurchases(item)"
-                   @keydown.space.prevent="openItemPurchases(item)">
-                <div class="flex justify-between items-start">
-                  <div>
-                    <div class="font-medium text-ink-gray-9">{{ item.item_name || item.item_code }}</div>
-                    <div class="text-sm text-ink-gray-6">{{ formatCount(item.purchase_count) }} purchases</div>
-                  </div>
-                  <div class="text-right">
-                    <Badge v-bind="severityBadge('medium')" :label="`${formatPercent(item.price_range_pct)} variance`" size="sm" />
-                  </div>
-                </div>
-                <div class="mt-2 flex gap-4 text-sm text-ink-gray-6">
-                  <span>Min: {{ formatCurrency(item.min_rate) }}</span>
-                  <span>Max: {{ formatCurrency(item.max_rate) }}</span>
-                </div>
-              </div>
-            </div>
-            <div v-else class="text-center py-6 text-sm text-ink-gray-6">No high-variance items found</div>
-          </div>
-        </div>
-
-        <!-- Savings by item -->
-        <div v-if="topSavings.length" class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-          <SectionHeader variant="caption" title="Savings by Item" hint="Top six items by potential savings" :level="3" />
-          <div class="mt-4 space-y-3">
-            <div v-for="item in topSavings" :key="item.item_code" class="grid grid-cols-[minmax(0,14rem)_1fr_auto] items-center gap-4 text-sm">
-              <span class="truncate text-ink-gray-8">{{ item.item_name || item.item_code }}</span>
-              <div class="h-2 rounded-full bg-surface-gray-2">
-                <div class="h-2 rounded-full bg-surface-gray-5" :style="{ width: `${item.width}%` }" />
-              </div>
-              <span class="tnum font-medium text-ink-gray-9">{{ formatCurrency(item.potential_savings) }}</span>
-            </div>
-          </div>
-        </div>
-        <!-- Price Variance Table -->
-        <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-          <SectionHeader variant="caption" title="Item Price Analysis" hint="Per stock UOM, select an item for its purchases" :level="3" />
-          <div class="mt-4 overflow-x-auto" v-if="priceData.price_variance_items?.length">
-            <table class="min-w-full">
-              <thead>
-                <tr class="bg-surface-gray-1">
-                  <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Item</th>
-                  <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Category</th>
-                  <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Purchases</th>
-                  <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Avg Rate</th>
-                  <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Last Rate</th>
-                  <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Variance</th>
-                  <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Savings</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-outline-gray-1">
-                <tr v-for="item in priceData.price_variance_items" :key="item.item_code"
-                    class="cursor-pointer hover:bg-surface-gray-1 transition-colors motion-reduce:transition-none"
-                    @click="openItemPurchases(item)">
-                  <td class="px-4 py-3">
-                    <button type="button" :class="LINK_BUTTON_CLASS">{{ item.item_name || item.item_code }}</button>
-                  </td>
-                  <td class="px-4 py-3 text-sm text-ink-gray-6">{{ item.item_group }}</td>
-                  <td class="px-4 py-3 text-right text-sm text-ink-gray-6">{{ formatCount(item.purchase_count) }}</td>
-                  <td class="px-4 py-3 text-right text-sm text-ink-gray-9">{{ formatCurrency(item.avg_rate) }}</td>
-                  <td class="px-4 py-3 text-right text-sm text-ink-gray-9">{{ formatCurrency(item.last_rate) }}</td>
-                  <td class="px-4 py-3 text-right">
-                    <span :class="deltaInk(item.price_variance_pct, { higherIsBetter: false })" class="font-medium">
-                      {{ deltaGlyph(item.price_variance_pct) }}{{ formatAbsPercent(item.price_variance_pct) }}
-                    </span>
-                  </td>
-                  <td class="px-4 py-3 text-right text-sm text-ink-gray-9 font-medium">
-                    {{ formatCurrency(item.potential_savings) }}
-                  </td>
+              <tbody>
+                <tr v-for="month in poTrend.rows" :key="month.period">
+                  <th scope="row">{{ monthLabel(month) }}</th>
+                  <td>{{ formatCurrency(month.po_value) }}</td>
+                  <td>{{ formatCount(month.po_count) }}</td>
                 </tr>
               </tbody>
             </table>
           </div>
-          <div v-else class="text-center py-6 text-sm text-ink-gray-6">No price variance data available</div>
+
+          <!-- Pending POs -->
+          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+            <SectionHeader variant="caption" :title="`Pending purchase orders, ${formatCount(purchaseData.pending_count)} open`" :hint="`Current, amounts in ${baseCurrency}. Pending days: marks at ${PENDING_MARKS.good} and ${PENDING_MARKS.warn} days, over ${PENDING_MARKS.warn} is late`" :level="2" />
+            <div v-if="purchaseData.pending_pos?.length" class="mt-4 overflow-x-auto">
+              <List class="tnum list-row-px-4 min-w-[720px]" :columns="['minmax(0,1fr)', 'minmax(0,1.4fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,0.9fr)']">
+                <ListHeader class="bg-surface-gray-1">
+                  <ListHeaderCell class="text-sm text-ink-gray-7">PO</ListHeaderCell>
+                  <ListHeaderCell class="text-sm text-ink-gray-7">Supplier</ListHeaderCell>
+                  <ListHeaderCell class="text-sm text-ink-gray-7">Date</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-sm text-ink-gray-7">Amount</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-sm text-ink-gray-7">Pending, days</ListHeaderCell>
+                  <ListHeaderCell class="text-sm text-ink-gray-7">Status</ListHeaderCell>
+                </ListHeader>
+                <ListRows :items="capRows('pendingPos', purchaseData.pending_pos?.slice(0, 15))" row-key="name" v-slot="{ item: po }">
+                  <ListRow class="py-3">
+                    <ListCell>
+                      <button type="button" :class="LINK_BUTTON_CLASS" :aria-label="`Open purchase order ${po.name}`"
+                              @click="openDocument('Purchase Order', po.name)">
+                        {{ po.name }}
+                      </button>
+                    </ListCell>
+                    <ListCell class="text-sm text-ink-gray-9"><span class="truncate">{{ po.supplier_name || po.supplier }}</span></ListCell>
+                    <ListCell class="text-sm text-ink-gray-7">{{ formatDate(po.transaction_date) }}</ListCell>
+                    <ListCell class="justify-end text-sm font-medium text-ink-gray-9">
+                      {{ formatCurrency(po.grand_total) }}
+                    </ListCell>
+                    <ListCell class="justify-end gap-2 text-sm text-ink-gray-9">
+                      <span v-if="Number.isFinite(po.days_pending)" class="relative h-1.5 w-14 shrink-0 rounded-full bg-surface-gray-2" aria-hidden="true">
+                        <span class="block h-full rounded-full bg-accent" :style="{ width: `${markPct(po.days_pending as number, pendingScale)}%` }"></span>
+                        <span v-for="mark in [PENDING_MARKS.good, PENDING_MARKS.warn]" :key="mark" class="absolute -top-0.5 h-2.5 w-px bg-surface-gray-7" :style="{ left: `${markPct(mark, pendingScale)}%` }"></span>
+                      </span>
+                      <StatusDot v-if="isAlert(pendingSeverity(po.days_pending))" :severity="pendingSeverity(po.days_pending)" :label="formatCount(po.days_pending)" />
+                      <template v-else>{{ formatCount(po.days_pending) }}</template>
+                    </ListCell>
+                    <ListCell class="text-sm text-ink-gray-7">{{ po.status }}</ListCell>
+                  </ListRow>
+                </ListRows>
+                <template v-if="Number.isFinite(purchaseData.pending_count)">
+                  <ListRow v-if="(purchaseData.pending_count as number) > Math.min(15, purchaseData.pending_pos?.length ?? 0)" class="bg-surface-gray-1 py-2">
+                    <ListCell class="col-span-full justify-center text-sm text-ink-gray-7">+ {{ formatCount((purchaseData.pending_count as number) - Math.min(15, purchaseData.pending_pos?.length ?? 0)) }} more pending purchase orders</ListCell>
+                  </ListRow>
+                  <ListRow class="py-3">
+                    <ListCell class="col-span-3 text-sm font-semibold text-ink-gray-9">Total</ListCell>
+                    <ListCell class="justify-end text-sm font-semibold text-ink-gray-9">{{ Number.isFinite(purchaseData.pending_value) ? formatCurrency(purchaseData.pending_value) : NO_VALUE }}</ListCell>
+                  </ListRow>
+                </template>
+              </List>
+              <ShowAllRow v-model="expanded.pendingPos" :total="Math.min(15, purchaseData.pending_pos?.length ?? 0)" />
+            </div>
+            <div v-else class="py-6 text-center text-sm text-ink-gray-7">No pending purchase orders</div>
+          </div>
         </div>
-        <TabActions class="mt-6" :actions="tabBriefs.pricing?.actions" />
-      </div>
 
-      <!-- Tab 5: Risk Analysis -->
-      <div v-if="activeTab === 'risks'" class="space-y-6">
-        <TabBrief :brief="tabBriefs.risks" :as-of="procurementData?.generated_at" />
-        <!-- Risk Score Card -->
-        <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-          <div class="flex items-center justify-between">
-            <div>
-              <SectionHeader variant="caption" title="Procurement Risk Score" hint="Lower is better" :level="3" />
-              <p class="text-sm text-ink-gray-6 mt-1">Based on concentration, single-source, and overdue payment risks.</p>
-            </div>
-            <div class="text-center">
-              <div class="text-5xl font-bold text-ink-gray-9">
-                {{ formatCount(riskData.risk_score) }}
-              </div>
-              <Badge v-if="hasRiskScore" v-bind="severityBadge(riskSeverity)"
-                     :label="getRiskLabel(riskData.risk_score) ?? ''" size="sm" class="mt-1" />
-            </div>
-          </div>
-          <div class="mt-4 bg-surface-gray-2 rounded-full h-4 overflow-hidden"
-               role="img"
-               :aria-label="severityAria('Procurement Risk', riskSeverity, riskData.risk_score)">
-            <div
-              class="h-full rounded-full motion-reduce:transition-none transition-all"
-              :class="severityFill(riskSeverity)"
-              :style="{ width: `${riskData.risk_score ?? 0}%` }"
-            ></div>
-          </div>
+        <!-- Tab 4: Price intelligence -->
+        <div v-if="activeTab === 'pricing'" class="flex min-w-0 flex-col gap-6">
+          <InsightBanner :brief="tabBriefs.pricing" />
+          <StatStrip class="sm:!grid-cols-3" :items="pricingStrip" :currency="baseCurrency" />
+          <AttentionList v-if="briefActionItems(tabBriefs.pricing).length" :items="briefActionItems(tabBriefs.pricing)" title="Next steps" :level="2" />
 
-          <!-- Components: text carries the value, the bar is decorative. -->
-          <ul class="mt-6 space-y-3">
-            <li v-for="comp in riskComponentRows" :key="comp.key">
-              <div class="flex items-center justify-between text-sm">
-                <span class="text-ink-gray-7">{{ comp.label }}</span>
-                <span class="font-medium text-ink-gray-9">{{ formatCount(comp.value, { decimals: 1 }) }} / {{ comp.max }}</span>
-              </div>
-              <div class="mt-1 bg-surface-gray-2 rounded-full h-2 overflow-hidden" aria-hidden="true">
-                <div class="bg-surface-gray-5 h-full rounded-full" :style="{ width: `${comp.pct}%` }"></div>
-              </div>
-            </li>
-          </ul>
+          <!-- One table per item: the range plot replaces the two card lists that repeated the same rows. -->
+          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+            <SectionHeader
+              variant="caption"
+              title="Purchase price range by item"
+              :hint="`Rates per stock UOM in ${baseCurrency}. Line is lowest to highest rate, tick is the average, dot is the last rate. Select an item for its purchases`"
+              :level="2"
+            />
+            <div v-if="priceData.price_variance_items?.length" class="mt-4 overflow-x-auto">
+              <List class="tnum list-row-px-4 min-w-[960px]" :columns="['minmax(0,1.5fr)', 'minmax(0,1fr)', 'minmax(0,0.7fr)', 'minmax(0,1.4fr)', 'minmax(0,0.9fr)', 'minmax(0,0.9fr)', 'minmax(0,0.8fr)', 'minmax(0,0.9fr)', 'minmax(0,0.9fr)']">
+                <ListHeader class="bg-surface-gray-1">
+                  <ListHeaderCell class="text-sm text-ink-gray-7">Item</ListHeaderCell>
+                  <ListHeaderCell class="text-sm text-ink-gray-7">Category</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-sm text-ink-gray-7">Purchases</ListHeaderCell>
+                  <ListHeaderCell class="text-sm text-ink-gray-7">Range, low to high</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-sm text-ink-gray-7">Average rate</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-sm text-ink-gray-7">Last rate</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-sm text-ink-gray-7">Range, % of average</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-sm text-ink-gray-7">Last vs average</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-sm text-ink-gray-7">Potential savings</ListHeaderCell>
+                </ListHeader>
+                <ListRows :items="capRows('priceVariance', priceData.price_variance_items)" row-key="item_code" v-slot="{ item }">
+                  <ListRow class="py-3" @click="openItemPurchases(item)">
+                    <ListCell>
+                      <button type="button" :class="LINK_BUTTON_CLASS" class="min-w-0 truncate" @click.stop="openItemPurchases(item)">
+                        {{ item.item_name || item.item_code }}
+                      </button>
+                    </ListCell>
+                    <ListCell class="text-sm text-ink-gray-7"><span class="truncate">{{ groupLabel(item.item_group) }}</span></ListCell>
+                    <ListCell class="justify-end text-sm text-ink-gray-7">{{ formatCount(item.purchase_count) }}</ListCell>
+                    <ListCell>
+                      <div class="relative h-4 w-full" role="img" :aria-label="priceRangeAria(item)">
+                        <div class="absolute inset-x-0 top-1/2 h-px bg-surface-gray-5"></div>
+                        <span class="absolute top-0.5 h-3 w-px bg-surface-gray-7" :style="{ left: `${priceMark(item, item.avg_rate)}%` }"></span>
+                        <span class="absolute top-1/2 -ml-1 -mt-1 size-2 rounded-full bg-surface-gray-7" :style="{ left: `${priceMark(item, item.last_rate)}%` }"></span>
+                      </div>
+                    </ListCell>
+                    <ListCell class="justify-end text-sm text-ink-gray-9">{{ formatCurrency(item.avg_rate) }}</ListCell>
+                    <ListCell class="justify-end text-sm text-ink-gray-9">{{ formatCurrency(item.last_rate) }}</ListCell>
+                    <ListCell class="justify-end text-sm text-ink-gray-7">{{ formatPercent(item.price_range_pct) }}</ListCell>
+                    <ListCell class="justify-end">
+                      <span :class="item.price_variance_pct == null ? 'text-ink-gray-7' : deltaInk(item.price_variance_pct, { higherIsBetter: false })" class="text-sm font-medium">
+                        {{ fmtSigned(item.price_variance_pct) }}
+                      </span>
+                    </ListCell>
+                    <ListCell class="justify-end text-sm font-medium text-ink-gray-9">
+                      {{ formatCurrency(item.potential_savings) }}
+                    </ListCell>
+                  </ListRow>
+                </ListRows>
+              </List>
+              <ShowAllRow v-model="expanded.priceVariance" :total="priceData.price_variance_items?.length ?? 0" />
+            </div>
+            <div v-else class="py-6 text-center text-sm text-ink-gray-7">No price variance data available</div>
+          </div>
         </div>
 
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <!-- Supplier Concentration -->
-          <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-            <SectionHeader variant="caption" title="Supplier Concentration Risk" hint="Share of period spend" :level="3" />
-            <div class="mt-4 space-y-3" v-if="riskData.supplier_concentration?.length">
-              <div v-for="sup in riskData.supplier_concentration" :key="sup.supplier"
-                   class="flex items-center gap-3 p-3 rounded-lg border border-outline-gray-1">
-                <div class="flex-1">
-                  <div class="font-medium text-ink-gray-9">{{ supplierLabel(sup) }}</div>
-                  <div class="text-sm text-ink-gray-6">{{ formatCurrency(sup.spend) }} spend</div>
-                </div>
-                <div class="text-right">
-                  <div class="text-lg font-bold text-ink-gray-9">{{ formatPercent(sup.concentration_pct) }}</div>
-                  <Badge v-bind="severityBadge(prioritySeverity(sup.risk_level))"
-                         :label="sup.risk_level ?? ''" size="sm" />
-                </div>
-              </div>
-            </div>
-            <div v-else class="text-center py-6 text-sm text-ink-gray-6">No supplier concentration data</div>
-          </div>
+        <!-- Tab 5: Risk analysis -->
+        <div v-if="activeTab === 'risks'" class="flex min-w-0 flex-col gap-6">
+          <InsightBanner :brief="tabBriefs.risks" />
+          <StatStrip :items="risksStrip" :currency="baseCurrency" />
+          <AttentionList v-if="briefActionItems(tabBriefs.risks).length" :items="briefActionItems(tabBriefs.risks)" title="Next steps" :level="2" />
 
-          <!-- Single Source Items -->
-          <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-            <SectionHeader variant="caption" title="Single Source Items" hint="Select an item for its purchases" :level="3" />
-            <p class="text-sm text-ink-gray-6 mt-1 mb-4">
-              {{ formatCount(riskData.single_source_count) }} items with only one supplier
-              ({{ formatCurrency(riskData.single_source_value) }} spend in period)
+          <!-- Risk score -->
+          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+            <SectionHeader variant="caption" title="Procurement risk score and its components" hint="0-100, lower is better" :level="2" />
+            <p class="mt-1 text-sm text-ink-gray-7">Based on concentration, single-source, and overdue payment risks.</p>
+            <div class="relative mt-4 h-1.5 rounded-full bg-surface-gray-2" role="img" :aria-label="riskScoreAria">
+              <div class="h-full rounded-full bg-accent" :style="{ width: `${Math.min(100, Math.max(0, riskData.risk_score ?? 0))}%` }"></div>
+              <span v-for="mark in [RISK_THRESHOLDS.good, RISK_THRESHOLDS.warn]" :key="mark"
+                    class="absolute -top-1 h-3.5 w-px bg-surface-gray-7" :style="{ left: `${mark}%` }" aria-hidden="true"></span>
+            </div>
+            <p class="mt-2 text-sm text-ink-gray-7">
+              Marks at {{ RISK_THRESHOLDS.good }} and {{ RISK_THRESHOLDS.warn }}: low risk up to {{ RISK_THRESHOLDS.good }}, medium up to {{ RISK_THRESHOLDS.warn }}, high above.
             </p>
-            <div class="space-y-2 max-h-64 overflow-auto" v-if="riskData.single_source_items?.length">
-              <div v-for="item in riskData.single_source_items?.slice(0, 10)" :key="item.item_code"
-                   class="flex items-center justify-between p-2 bg-surface-gray-1 rounded cursor-pointer hover:bg-surface-gray-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-3 motion-reduce:transition-none"
-                   role="button"
-                   tabindex="0"
-                   @click="openItemPurchases(item)"
-                   @keydown.enter.prevent="openItemPurchases(item)"
-                   @keydown.space.prevent="openItemPurchases(item)">
-                <div>
-                  <div class="font-medium text-ink-gray-9 text-sm">{{ item.item_name || item.item_code }}</div>
-                  <div class="text-xs text-ink-gray-6">{{ item.only_supplier }}</div>
-                </div>
-                <div class="text-sm font-medium text-ink-gray-9">{{ formatCurrency(item.total_spend) }}</div>
-              </div>
-            </div>
-            <div v-else class="text-center py-6 text-sm text-ink-gray-6">No single-source items found</div>
-          </div>
-        </div>
 
-        <!-- Payment Exposure -->
-        <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-          <SectionHeader variant="caption" :title="`Payment Exposure (${formatCurrency(riskData.total_outstanding)} outstanding)`" hint="Current" :level="3" />
-          <div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div>
-              <h4 class="font-medium text-ink-gray-7 mb-3">Outstanding by Supplier</h4>
-              <div class="space-y-2" v-if="riskData.payment_exposure?.length">
-                <div v-for="pay in riskData.payment_exposure?.slice(0, 8)" :key="pay.supplier"
-                     class="flex items-center justify-between p-2 bg-surface-gray-1 rounded">
-                  <span class="text-sm text-ink-gray-9">{{ supplierLabel(pay) }}</span>
-                  <span class="text-sm font-medium text-ink-gray-9">{{ formatCurrency(pay.outstanding) }}</span>
+            <!-- Components share one 0-35 scale; the tick marks each component's own maximum. Text carries the value. -->
+            <ul class="mt-6 space-y-3">
+              <li v-for="comp in riskComponentRows" :key="comp.key">
+                <div class="flex items-center justify-between text-sm">
+                  <span class="text-ink-gray-7">{{ comp.label }}</span>
+                  <span class="tnum font-medium text-ink-gray-9">{{ formatCount(comp.value, { decimals: 1 }) }} / {{ comp.max }}</span>
+                </div>
+                <div class="relative mt-1 h-1.5 rounded-full bg-surface-gray-2" aria-hidden="true">
+                  <div class="h-full rounded-full bg-accent" :style="{ width: `${comp.pct}%` }"></div>
+                  <span class="absolute -top-0.5 h-2.5 w-px bg-surface-gray-7" :style="{ left: `${comp.capPct}%` }"></span>
+                </div>
+              </li>
+            </ul>
+            <p class="mt-3 text-sm text-ink-gray-7">All three bars use one 0-{{ COMPONENT_SCALE }} scale; the tick is each component's maximum.</p>
+          </div>
+
+          <div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+            <!-- Supplier concentration -->
+            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+              <SectionHeader variant="caption" title="Supplier spend concentration" hint="Share of period spend, bars on a 0-100% scale, with the running total" :level="2" />
+              <div v-if="concentrationRows.length" class="mt-4 space-y-3">
+                <div v-for="sup in concentrationRows" :key="sup.supplier"
+                     class="flex items-center gap-3 rounded-lg border border-outline-gray-1 p-3">
+                  <div class="min-w-0 flex-1">
+                    <div class="truncate font-medium text-ink-gray-9">{{ supplierLabel(sup) }}</div>
+                    <div class="tnum text-sm text-ink-gray-7">{{ formatCurrency(sup.spend) }} spend, running total {{ formatPercent(sup.cum) }}</div>
+                    <div class="mt-1 h-1.5 rounded-full bg-surface-gray-2" aria-hidden="true">
+                      <div class="h-full rounded-full bg-accent" :style="{ width: `${sup.width}%` }"></div>
+                    </div>
+                  </div>
+                  <div class="flex shrink-0 flex-col items-end gap-0.5">
+                    <div class="tnum text-lg font-semibold text-ink-gray-9">{{ formatPercent(sup.concentration_pct) }}</div>
+                    <StatusDot v-if="isAlert(prioritySeverity(sup.risk_level))" :severity="prioritySeverity(sup.risk_level)" :label="sup.risk_level ?? ''" class="text-sm" />
+                  </div>
                 </div>
               </div>
-              <div v-else class="text-center py-6 text-sm text-ink-gray-6">No outstanding payments</div>
+              <div v-else class="py-6 text-center text-sm text-ink-gray-7">No supplier concentration data</div>
             </div>
-            <div>
-              <h4 class="font-medium text-ink-gray-7 mb-3">
-                <button type="button" :class="LINK_BUTTON_CLASS" @click="openOverdueInvoices">
-                  Overdue Invoices ({{ formatCount(riskData.overdue_count) }})
-                </button>
-              </h4>
-              <div class="space-y-2 max-h-48 overflow-auto" v-if="riskData.overdue_invoices?.length">
-                <div v-for="inv in riskData.overdue_invoices?.slice(0, 8)" :key="inv.name"
-                     class="flex items-center justify-between gap-3 p-2 bg-surface-gray-1 rounded">
+
+            <!-- Single-source items -->
+            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+              <SectionHeader variant="caption" title="Single-source items" hint="Select an item for its purchases" :level="2" />
+              <div v-if="riskData.single_source_items?.length" class="space-y-2">
+                <div v-for="item in capRows('singleSource', riskData.single_source_items, 8)" :key="item.item_code"
+                     :class="ROW_BUTTON_CLASS"
+                     class="!justify-between !gap-3 !p-2"
+                     role="button"
+                     tabindex="0"
+                     @click="openItemPurchases(item)"
+                     @keydown.enter.prevent="openItemPurchases(item)"
+                     @keydown.space.prevent="openItemPurchases(item)">
                   <div class="min-w-0">
-                    <button type="button" :class="LINK_BUTTON_CLASS" class="text-sm" @click="openOverdueInvoices">
-                      {{ inv.name }}
-                    </button>
-                    <div class="text-xs text-ink-gray-6">{{ inv.supplier }}</div>
-                    <button type="button" class="text-xs text-ink-gray-6 underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-3"
-                            :aria-label="`Open purchase invoice ${inv.name}`"
-                            @click="openDocument('Purchase Invoice', inv.name)">
-                      Open document
-                    </button>
+                    <div class="truncate text-sm font-medium text-ink-gray-9">{{ item.item_name || item.item_code }}</div>
+                    <div class="truncate text-sm text-ink-gray-7">{{ item.only_supplier }}</div>
                   </div>
-                  <div class="text-right shrink-0">
-                    <div class="text-sm font-medium text-ink-gray-9">{{ formatCurrency(inv.outstanding_amount) }}</div>
-                    <Badge v-bind="severityBadge(scoreSeverity(inv.days_overdue, { good: 0, warn: 30, higherIsBetter: false }))"
-                           :label="`${formatCount(inv.days_overdue)}d overdue`" size="sm" />
+                  <div class="tnum shrink-0 text-sm font-medium text-ink-gray-9">{{ formatCurrency(item.total_spend) }}</div>
+                </div>
+                <ShowAllRow v-model="expanded.singleSource" :total="riskData.single_source_items.length" :limit="8" />
+              </div>
+              <div v-else class="py-6 text-center text-sm text-ink-gray-7">No single-source items found</div>
+            </div>
+          </div>
+
+          <!-- Payment exposure -->
+          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+            <SectionHeader variant="caption" title="Payment exposure" :hint="`${formatCurrency(riskData.total_outstanding)} outstanding, current`" :level="2" />
+            <div class="mt-4 grid grid-cols-1 items-start gap-6 md:grid-cols-2">
+              <div class="min-w-0">
+                <h3 class="mb-3 font-medium text-ink-gray-8">Outstanding by supplier</h3>
+                <div v-if="riskData.payment_exposure?.length" class="space-y-2">
+                  <div v-for="pay in riskData.payment_exposure?.slice(0, 8)" :key="pay.supplier"
+                       class="flex items-center justify-between gap-3 rounded bg-surface-gray-1 p-2">
+                    <span class="min-w-0 truncate text-sm text-ink-gray-9">{{ supplierLabel(pay) }}</span>
+                    <span class="tnum shrink-0 text-sm font-medium text-ink-gray-9">{{ formatCurrency(pay.outstanding) }}</span>
+                  </div>
+                </div>
+                <div v-else class="py-6 text-center text-sm text-ink-gray-7">No outstanding payments</div>
+              </div>
+              <div class="min-w-0">
+                <h3 class="mb-3 font-medium text-ink-gray-8">
+                  <button type="button" :class="LINK_BUTTON_CLASS" @click="openOverdueInvoices">
+                    Overdue invoices ({{ formatCount(riskData.overdue_count) }})
+                  </button>
+                </h3>
+                <div v-if="riskData.overdue_invoices?.length" class="space-y-2">
+                  <div v-for="inv in riskData.overdue_invoices?.slice(0, 8)" :key="inv.name"
+                       class="flex items-center justify-between gap-3 rounded bg-surface-gray-1 p-2">
+                    <div class="min-w-0">
+                      <button type="button" :class="LINK_BUTTON_CLASS" class="text-sm" @click="openOverdueInvoices">
+                        {{ inv.name }}
+                      </button>
+                      <div class="truncate text-sm text-ink-gray-7">{{ inv.supplier_name || inv.supplier }}</div>
+                      <button type="button" class="rounded text-sm text-ink-gray-7 underline"
+                              :aria-label="`Open purchase invoice ${inv.name}`"
+                              @click="openDocument('Purchase Invoice', inv.name)">
+                        Open document
+                      </button>
+                    </div>
+                    <div class="flex shrink-0 flex-col items-end gap-0.5">
+                      <div class="tnum text-sm font-medium text-ink-gray-9">{{ formatCurrency(inv.outstanding_amount) }}</div>
+                      <StatusDot :severity="scoreSeverity(inv.days_overdue, { good: 0, warn: 30, higherIsBetter: false })" :label="`${fmtDays(inv.days_overdue)} overdue`" class="text-sm" />
+                    </div>
+                  </div>
+                  <div v-if="(riskData.overdue_count ?? 0) > 8" class="flex justify-center border-t border-outline-gray-1 p-2">
+                    <Button size="sm" variant="ghost" @click="openOverdueInvoices">Show all {{ formatCount(riskData.overdue_count) }}</Button>
+                  </div>
+                </div>
+                <div v-else class="py-6 text-center text-sm text-ink-gray-7">No overdue invoices</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 6: Forecasts and planning -->
+        <div v-if="activeTab === 'forecasts'" class="flex min-w-0 flex-col gap-6">
+          <InsightBanner :brief="tabBriefs.forecasts" />
+          <StatStrip class="sm:!grid-cols-3" :items="forecastStrip" :currency="baseCurrency" />
+          <AttentionList v-if="briefActionItems(tabBriefs.forecasts).length" :items="briefActionItems(tabBriefs.forecasts)" title="Next steps" :level="2" />
+
+          <div v-if="forecastData.status === 'insufficient_data'" class="rounded-lg border border-outline-gray-1 bg-surface-white p-4">
+            <p class="text-ink-gray-8">{{ forecastData.message }}</p>
+          </div>
+
+          <div v-else class="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+            <!-- Spend forecast -->
+            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+              <SectionHeader variant="caption" title="Spend forecast, next 3 months" :hint="`Linear trend, ${baseCurrency}`" :level="2" />
+              <div v-if="forecastData.forecasts?.length" class="mt-4 space-y-3">
+                <div v-for="forecast in forecastData.forecasts" :key="forecast.period"
+                     class="flex items-center gap-4 rounded-lg bg-surface-gray-1 p-4">
+                  <div class="min-w-0 flex-1 font-medium text-ink-gray-9">{{ formatPeriod(forecast.period) }}</div>
+                  <div class="tnum text-xl font-semibold text-ink-gray-9">
+                    {{ formatCurrency(forecast.predicted_spend) }}
+                  </div>
+                </div>
+                <div class="flex items-center justify-between border-t border-outline-gray-1 px-4 pt-3">
+                  <span class="text-sm font-medium text-ink-gray-7">Total</span>
+                  <span class="tnum text-xl font-semibold text-ink-gray-9">{{ formatCurrency(forecastTotal) }}</span>
+                </div>
+              </div>
+              <div v-else class="py-6 text-center text-sm text-ink-gray-7">No forecast data available</div>
+            </div>
+
+            <!-- Category run-rate -->
+            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+              <SectionHeader variant="caption" title="Category run-rate, next 3 months" :hint="`Trailing 12-month average x 3, flat, ${baseCurrency}`" :level="2" />
+              <div v-if="forecastData.category_forecast?.length" class="mt-4 space-y-3">
+                <div v-for="cat in forecastData.category_forecast" :key="cat.category"
+                     class="flex items-center justify-between gap-3 rounded-lg bg-surface-gray-1 p-3">
+                  <div class="min-w-0">
+                    <div class="truncate font-medium text-ink-gray-9">{{ tidyName(cat.category) }}</div>
+                    <div class="tnum text-sm text-ink-gray-7">Average {{ formatCurrency(cat.avg_monthly_spend) }} a month</div>
+                  </div>
+                  <div class="tnum shrink-0 text-lg font-semibold text-ink-gray-9">
+                    {{ formatCurrency(cat.forecast_3m) }}
                   </div>
                 </div>
               </div>
-              <div v-else class="text-center py-6 text-sm text-ink-gray-6">No overdue invoices</div>
+              <div v-else class="py-6 text-center text-sm text-ink-gray-7">No category forecast data</div>
             </div>
           </div>
+
+          <!-- Historical trend and forecast -->
+          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+            <SectionHeader variant="caption" title="Monthly spend, actual and forecast" :hint="`Last 24 complete months and 3 forecast months (hatched), ${baseCurrency}. Not affected by the period filter`" :level="2" />
+            <IntelligenceChart v-if="forecastData.historical?.length" class="mt-4 h-48 sm:h-56 lg:h-64" :config="historicalSpendConfig" :value-format="(v) => formatMoney(v, baseCurrency, { compact: true })" />
+            <div v-else class="flex h-48 items-center justify-center text-sm text-ink-gray-7">
+              No historical data available
+            </div>
+            <table v-if="forecastData.historical?.length" class="sr-only">
+              <caption>Monthly spend history and forecast</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Month</th>
+                  <th scope="col">Actual spend</th>
+                  <th scope="col">Forecast spend</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in historyChartData" :key="row.period">
+                  <th scope="row">{{ row.period }}</th>
+                  <td>{{ formatCurrency(row.Actual) }}</td>
+                  <td>{{ formatCurrency(row.Forecast) }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-if="historyNote && !historyTrim.rows.length" class="mt-3 text-sm text-ink-gray-7">{{ historyNote }}</p>
+          </div>
         </div>
-        <TabActions class="mt-6" :actions="tabBriefs.risks?.actions" />
+
+        <p v-if="activeTab !== 'spend' && hasData" class="text-sm text-ink-gray-7">
+          Source: {{ SOURCES.join('; ') }}. {{ FOOTNOTE }}<template v-if="retrieved"> Retrieved {{ retrieved }}.</template>
+        </p>
       </div>
-
-      <!-- Tab 6: Forecasts & Planning -->
-      <div v-if="activeTab === 'forecasts'" class="space-y-6">
-        <TabBrief :brief="tabBriefs.forecasts" :as-of="procurementData?.generated_at" />
-        <StatStrip :items="forecastStrip" :currency="baseCurrency" />
-
-        <div v-if="forecastData.status === 'insufficient_data'" class="bg-surface-gray-1 border border-outline-gray-2 rounded-lg p-4">
-          <p class="text-ink-gray-7">{{ forecastData.message }}</p>
-        </div>
-
-        <div v-else class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <!-- Spend Forecast -->
-          <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-            <SectionHeader variant="caption" title="3-Month Spend Forecast" hint="Linear trend" :level="3" />
-            <div class="mt-4 space-y-4" v-if="forecastData.forecasts?.length">
-              <div v-for="forecast in forecastData.forecasts" :key="forecast.period"
-                   class="flex items-center gap-4 p-4 bg-surface-gray-1 rounded-lg">
-                <div class="flex-1">
-                  <div class="font-medium text-ink-gray-9">{{ formatPeriod(forecast.period) }}</div>
-                </div>
-                <div class="text-xl font-bold text-ink-gray-9">
-                  {{ formatCurrency(forecast.predicted_spend) }}
-                </div>
-              </div>
-              <div class="flex items-center justify-between border-t border-outline-gray-1 px-4 pt-3">
-                <span class="text-sm font-medium text-ink-gray-6">3-month total</span>
-                <span class="tnum text-xl font-bold text-ink-gray-9">{{ formatCurrency(forecastTotal) }}</span>
-              </div>
-            </div>
-            <div v-else class="text-center py-6 text-sm text-ink-gray-6">No forecast data available</div>
-          </div>
-
-          <!-- Category Forecast -->
-          <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-            <SectionHeader variant="caption" title="Category run-rate (3M, flat)" hint="Trailing 12-month average x 3" :level="3" />
-            <div class="mt-4 space-y-3" v-if="forecastData.category_forecast?.length">
-              <div v-for="cat in forecastData.category_forecast" :key="cat.category"
-                   class="flex items-center justify-between p-3 bg-surface-gray-1 rounded-lg">
-                <div>
-                  <div class="font-medium text-ink-gray-9">{{ cat.category }}</div>
-                  <div class="text-sm text-ink-gray-6">Avg: {{ formatCurrency(cat.avg_monthly_spend) }}/mo</div>
-                </div>
-                <div class="text-lg font-bold text-ink-gray-9">
-                  {{ formatCurrency(cat.forecast_3m) }}
-                </div>
-              </div>
-            </div>
-            <div v-else class="text-center py-6 text-sm text-ink-gray-6">No category forecast data</div>
-          </div>
-        </div>
-
-        <!-- Historical Trend + forecast -->
-        <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-          <SectionHeader variant="caption" title="Monthly Spend History and Forecast" hint="Last 24 months, dashed = forecast, not affected by the period filter" :level="3" />
-          <IntelligenceChart v-if="forecastData.historical?.length" class="mt-4 h-48 sm:h-56 lg:h-64" :config="historicalSpendConfig" :value-format="(v) => formatMoney(v, baseCurrency)" />
-          <div v-else class="h-48 flex items-center justify-center text-ink-gray-6">
-            No historical data available
-          </div>
-          <table v-if="forecastData.historical?.length" class="sr-only">
-            <caption>Monthly spend history and forecast</caption>
-            <thead>
-              <tr>
-                <th scope="col">Month</th>
-                <th scope="col">Actual spend</th>
-                <th scope="col">Forecast spend</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in historyChartData" :key="row.period">
-                <th scope="row">{{ row.period }}</th>
-                <td>{{ formatCurrency(row.Actual) }}</td>
-                <td>{{ formatCurrency(row.Forecast) }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <TabActions class="mt-6" :actions="tabBriefs.forecasts?.actions" />
-      </div>
-    </div>
     </IntelligenceDashboardShell>
 
-    <!-- AI Chat Button -->
     <IntelligenceDrillDown
       v-model:show="drillDown.show.value"
       :title="drillDown.title.value"
@@ -831,28 +617,37 @@
 
 <script setup lang="ts">
 import IntelligenceChart from '../components/IntelligenceChart.vue'
+import OverviewTemplate from '../components/OverviewTemplate.vue'
+import OverviewEmptyState from '../components/OverviewEmptyState.vue'
 defineOptions({ name: 'ProcurementIntelligence' })
-import { ref, computed } from 'vue'
-import { Button, Badge, Tabs } from 'frappe-ui'
-import { RefreshCcw } from 'lucide-vue-next'
+import { computed, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { Button, Tabs } from 'frappe-ui'
+import { tidyName } from '../helpers/names'
+import ShowAllRow from '../components/ShowAllRow.vue'
+import RefreshButton from '../components/RefreshButton.vue'
+import { List, ListCell, ListHeader, ListHeaderCell, ListRow, ListRows } from 'frappe-ui/list'
 import { useQueryIndex, useQueryParam } from '../composables/useQueryParam'
 import {
-  scoreSeverity, severityBadge, severityFill, severityAria, severityTint,
-  deltaInk, deltaGlyph, prioritySeverity, type Severity,
+  scoreSeverity, deltaInk, prioritySeverity, type Severity,
 } from '../utils/status'
 import IntelligenceDateFilter from '../components/IntelligenceDateFilter.vue'
 import { useDrillDown } from '../composables/useDrillDown'
 import IntelligenceDrillDown from '../components/IntelligenceDrillDown.vue'
 import IntelligenceDashboardShell from '../components/IntelligenceDashboardShell.vue'
 import { useIntelligenceDashboard } from '../composables/useIntelligenceDashboard'
-import KpiCard from '../components/KpiCard.vue'
 import SectionHeader from '../components/SectionHeader.vue'
-import TabBrief, { type Brief } from '../components/TabBrief.vue'
-import TabActions from '../components/TabActions.vue'
+import type { Brief } from '../components/TabBrief.vue'
+import InsightBanner from '../components/InsightBanner.vue'
+import AttentionList, { type AttentionItem } from '../components/AttentionList.vue'
+import StatusDot from '../components/StatusDot.vue'
+import { briefActionItems, headlineOnlyBriefs } from '../helpers/briefActions'
 import StatStrip, { type StatItem } from '../components/StatStrip.vue'
-import { chartPalette, themeColor } from '../utils/chartTheme'
-import { formatCount, formatDate, formatMoney, formatPercent, NO_VALUE } from '../utils/format'
+import { dashboardTitle } from '../helpers/dashboards'
+import { fmtDays, fmtInt, fmtSigned, formatCount, formatDate, formatMoney, formatPercent, NO_VALUE } from '../utils/format'
 import { formatPeriod } from '../components/financial/format'
+
+const route = useRoute()
 
 
 /** One calendar month of spend; `partial` for a month cut by the window start or still in progress. */
@@ -886,6 +681,7 @@ interface POMonthRow { period: string; po_value: number; po_count?: number; part
 interface PendingPORow {
   name: string
   supplier?: string
+  supplier_name?: string
   transaction_date?: string
   grand_total?: number
   days_pending?: number
@@ -918,7 +714,7 @@ interface SingleSourceItem { item_code: string; item_name?: string; only_supplie
 /** Payment exposure by supplier row. */
 interface PaymentExposureRow { supplier: string; supplier_name?: string; outstanding?: number }
 /** Overdue invoice row. */
-interface OverdueInvoiceRow { name: string; supplier?: string; outstanding_amount?: number; days_overdue?: number }
+interface OverdueInvoiceRow { name: string; supplier?: string; supplier_name?: string; outstanding_amount?: number; days_overdue?: number }
 /** Spend forecast row. */
 interface ForecastRow { period: string; predicted_spend?: number }
 /** Category-level run-rate row. */
@@ -927,8 +723,13 @@ interface CategoryForecastRow { category: string; avg_monthly_spend?: number; fo
 /** Typed spend overview sub-section from procurement_intelligence endpoint. */
 interface SpendData {
   total_spend?: number | null
+  category_total?: number | null
   /** % change vs the preceding window of equal length; null when there is no comparable base. */
   prior_period_growth?: number | null
+  /** % change vs the preceding window; null when there is no comparable base. */
+  invoice_count_change?: number | null
+  supplier_count_change?: number | null
+  avg_invoice_change?: number | null
   invoice_count?: number
   supplier_count?: number
   monthly_trend?: SpendMonthRow[]
@@ -953,6 +754,8 @@ interface PurchaseData {
   avg_grn_to_invoice_days?: number | null
   total_po_count?: number
   overdue_po_count?: number
+  /** % change in PO-to-receipt days vs the preceding window. */
+  po_to_grn_change?: number | null
   pending_count?: number
   pending_value?: number
   po_status_summary?: POStatusRow[]
@@ -1008,12 +811,12 @@ const tabIds = ['spend', 'suppliers', 'analytics', 'pricing', 'risks', 'forecast
 const tabIndex = useQueryIndex('tab', tabIds)
 
 const tabs = [
-  { label: 'Spend Overview', value: 'spend' },
-  { label: 'Supplier Performance', value: 'suppliers' },
-  { label: 'Purchase Analytics', value: 'analytics' },
-  { label: 'Price Intelligence', value: 'pricing' },
-  { label: 'Risk Analysis', value: 'risks' },
-  { label: 'Forecasts & Planning', value: 'forecasts' },
+  { label: 'Spend overview', value: 'spend' },
+  { label: 'Supplier performance', value: 'suppliers' },
+  { label: 'Purchase analytics', value: 'analytics' },
+  { label: 'Purchase prices', value: 'pricing' },
+  { label: 'Risk analysis', value: 'risks' },
+  { label: 'Forecasts and planning', value: 'forecasts' },
 ]
 // Risk Score KPI card (above) navigates here on click -- it's a blended
 // 0-100 composite (concentration/single-source/payment risk), not a single
@@ -1023,7 +826,7 @@ const tabs = [
 // point the click at the wrong tab.
 const RISKS_TAB_INDEX = tabs.findIndex(t => t.value === 'risks')
 
-const tabDefs = tabs.map(t => ({ label: t.label }))
+const tabDefs = tabs.map((t, value) => ({ label: t.label, value }))
 const activeTab = computed(() => tabs[tabIndex.value]?.value ?? 'spend')
 
 /** Typed payload from procurement_intelligence endpoint. */
@@ -1036,6 +839,7 @@ interface ProcurementData {
   forecasts?: ForecastData
   generated_at?: string
   base_currency?: string
+  company?: string
   tab_briefs?: Record<string, Brief>
   date_filter?: string
   /** `start` is null when the window is all history. */
@@ -1073,70 +877,171 @@ const riskData = computed(() => procurementData.value?.risk_analysis ?? ({} as P
 const forecastData = computed(() => procurementData.value?.forecasts ?? ({} as ForecastData))
 const baseCurrency = computed(() => procurementData.value?.base_currency)
 const lastUpdated = computed(() => procurementData.value?.generated_at ?? null)
-const tabBriefs = computed(() => procurementData.value?.tab_briefs ?? {})
+const tabBriefs = computed(() => headlineOnlyBriefs(procurementData.value?.tab_briefs))
+const toneOf = (s: Severity): StatItem['tone'] => (s === 'critical' || s === 'high' ? 'neg' : s === 'medium' ? 'warn' : undefined)
+const isAlert = (s: Severity) => s === 'medium' || s === 'high' || s === 'critical'
+const outOf100 = (v: number | null | undefined) => (Number.isFinite(v) ? `${scoreLabel(v)}/100` : null)
+
+// The verdict states spend and its growth; the strip holds volumes and service levels, each against a comparison.
+const spendStrip = computed<StatItem[]>(() => {
+  const s = spendData.value
+  const onTime = supplierData.value.avg_on_time_rate
+  // Prior-period changes compare against the same window a year earlier only for the 12-month range.
+  const deltaLabel = 'vs prior period'
+  const basis = dateFilter.value === '12m' ? { deltaBasis: 'PY' as const } : {}
+  return [
+    { label: 'Invoices', value: fmtInt(s.invoice_count), delta: s.invoice_count_change, deltaLabel, ...basis },
+    { label: 'Active suppliers', value: fmtInt(s.supplier_count), delta: s.supplier_count_change, deltaLabel, ...basis },
+    {
+      label: 'Average invoice',
+      amount: s.total_spend && s.invoice_count ? s.total_spend / s.invoice_count : null,
+      delta: s.avg_invoice_change,
+      deltaLabel,
+      ...basis,
+    },
+    {
+      label: 'On-time delivery',
+      percent: onTime ?? null,
+      target: onTime == null ? undefined : `${RATE_THRESHOLDS.good}%`,
+      tone: toneOf(onTimeSeverity.value),
+    },
+    {
+      label: 'PO to receipt',
+      value: fmtDays(purchaseData.value.avg_po_to_grn_days),
+      delta: purchaseData.value.po_to_grn_change,
+      deltaLabel,
+      ...basis,
+      higherIsBetter: false,
+    },
+  ]
+})
 const suppliersStrip = computed<StatItem[]>(() => [
-  { label: 'Suppliers Scored', value: supplierData.value.all_suppliers?.length || null, sublabel: 'top by spend, 2+ POs' },
-  { label: 'Avg Performance Score', value: supplierData.value.avg_score ?? null, unit: '/100' },
-  { label: 'Avg On-Time Rate', percent: supplierData.value.avg_on_time_rate ?? null },
-  { label: qualityStatus.value === 'not_implemented' ? 'Avg Quality Rate (not tracked)' : 'Avg Quality Rate', percent: qualityStatus.value === 'not_implemented' ? null : (supplierData.value.avg_quality_rate ?? null) },
-  { label: 'Avg Lead Time', value: supplierData.value.avg_lead_time ?? null, unit: ' days' },
+  { label: 'Suppliers scored', value: fmtInt(supplierData.value.all_suppliers?.length || null), sublabel: 'Top by spend, 2+ POs' },
+  { label: 'Average performance score', value: outOf100(supplierData.value.avg_score) },
+  { label: 'Average on-time rate', percent: supplierData.value.avg_on_time_rate ?? null },
+  {
+    label: 'Average quality rate',
+    percent: qualityStatus.value === 'not_implemented' ? null : (supplierData.value.avg_quality_rate ?? null),
+    sublabel: qualityStatus.value === 'not_implemented' ? 'Not tracked on this site' : undefined,
+  },
+  { label: 'Average lead time', value: fmtDays(supplierData.value.avg_lead_time) },
+])
+const risksStrip = computed<StatItem[]>(() => [
+  { label: 'Risk score', value: outOf100(riskData.value.risk_score), sublabel: getRiskLabel(riskData.value.risk_score), tone: toneOf(riskSeverity.value) },
+  { label: 'Single-source items', value: fmtInt(riskData.value.single_source_count), sublabel: 'Only one supplier' },
+  { label: 'Single-source spend', amount: riskData.value.single_source_value ?? null, sublabel: 'In period' },
+  { label: 'Overdue invoices', value: fmtInt(riskData.value.overdue_count), sublabel: 'Past due date' },
+])
+const analyticsStrip = computed<StatItem[]>(() => [
+  { label: 'Total POs', value: fmtInt(purchaseData.value.total_po_count), sublabel: 'Ordered in period' },
+  {
+    label: 'Overdue POs (current)',
+    value: fmtInt(purchaseData.value.overdue_po_count),
+    sublabel: 'Past expected date, not closed',
+    tone: (purchaseData.value.overdue_po_count ?? 0) > 0 ? 'warn' : undefined,
+  },
+  {
+    label: 'Material request to PO',
+    value: fmtDays(purchaseData.value.avg_mr_to_po_days),
+    sublabel: purchaseData.value.avg_mr_to_po_days == null ? 'No material request links' : 'Average processing time',
+  },
+  { label: 'PO to goods receipt', value: fmtDays(purchaseData.value.avg_po_to_grn_days), sublabel: 'Average delivery time' },
+  { label: 'Goods receipt to invoice', value: fmtDays(purchaseData.value.avg_grn_to_invoice_days), sublabel: 'Average invoice time' },
 ])
 const pricingStrip = computed<StatItem[]>(() => [
-  { label: 'Items Analyzed', value: priceData.value.items_analyzed ?? null, sublabel: 'Stock items purchased in period' },
-  { label: 'Items with Price Increases', value: priceData.value.price_increases_count ?? null, sublabel: 'Last price over 5% above average' },
-  { label: 'Potential Savings', amount: priceData.value.total_potential_savings ?? null },
+  { label: 'Items analyzed', value: fmtInt(priceData.value.items_analyzed), sublabel: 'Stock items purchased in period' },
+  { label: 'Items with price increases', value: fmtInt(priceData.value.price_increases_count), sublabel: 'Last price over 5% above average' },
+  { label: 'Potential savings', amount: priceData.value.total_potential_savings ?? null },
 ])
 const forecastTotal = computed(() => (forecastData.value.forecasts ?? []).reduce((s, f) => s + (f.predicted_spend ?? 0), 0))
-const topSavings = computed(() => {
-  const rows = [...(priceData.value.price_variance_items ?? [])]
-    .filter(i => (i.potential_savings ?? 0) > 0)
-    .sort((a, b) => (b.potential_savings ?? 0) - (a.potential_savings ?? 0))
-    .slice(0, 6)
-  const max = rows[0]?.potential_savings ?? 0
-  return rows.map(i => ({ ...i, width: max > 0 ? Math.round(((i.potential_savings ?? 0) / max) * 100) : 0 }))
-})
 const forecastStrip = computed<StatItem[]>(() => [
-  { label: 'Avg Monthly Spend', amount: forecastData.value.avg_monthly_spend ?? null, sublabel: 'Last 6 complete months' },
-  { label: 'Trend Direction', value: trendLabel.value, sublabel: forecastData.value.trend_amount ? `${formatCurrency(forecastData.value.trend_amount)}/month` : undefined },
-  { label: 'Data Points', value: completeMonthCount.value, unit: ' months', sublabel: 'Complete months in fit' },
+  { label: 'Average monthly spend', amount: forecastData.value.avg_monthly_spend ?? null, sublabel: 'Last 6 complete months' },
+  { label: 'Trend direction', value: trendLabel.value, sublabel: forecastData.value.trend_amount ? `${formatCurrency(forecastData.value.trend_amount)} a month` : undefined },
+  { label: 'Months in fit', value: fmtInt(completeMonthCount.value), sublabel: 'Complete months' },
 ])
 
-const windowLabel = computed(() => {
+const unitLabel = computed(() => procurementData.value?.company ?? '')
+const measureLabel = computed(() => `Purchase spend in ${baseCurrency.value ?? ''}`.trim())
+const periodLabel = computed(() => {
   const period = procurementData.value?.period
-  if (!period) return null
-  return `${period.start ? formatDate(period.start) : 'All history'} \u2013 ${formatDate(period.end)}`
+  if (!period) return ''
+  return `${period.start ? formatDate(period.start) : 'all history'}..${formatDate(period.end)} AC`
 })
+const SOURCES = ['ERPNext Purchase Invoice', 'ERPNext Purchase Order', 'ERPNext Purchase Receipt', 'ERPNext Purchase Invoice Item']
+// A computed, not a constant: it reads the thresholds declared just below.
+const FOOTNOTE = computed(
+  () => `On-time: ${RATE_THRESHOLDS.good}% and above is good, below ${RATE_THRESHOLDS.warn}% is poor. Risk score is 0-100, lower is better. Pending purchase orders: marks at ${PENDING_MARKS.good} and ${PENDING_MARKS.warn} days. Months cut from a monthly chart are named in its numbered notes.`,
+)
+const retrieved = computed(() => procurementData.value?.generated_at?.slice(0, 10) ?? '')
 
-// Score thresholds shared by the KPI strip and the table cells so both tint alike.
+// Score thresholds shared by the KPI strip and the attention list so both rate alike.
 const RATE_THRESHOLDS = { good: 90, warn: 70 } as const
-const SCORE_THRESHOLDS = { good: 80, warn: 60 } as const
+/** Days a purchase order may stay pending before it is flagged, and before it is late. */
+const PENDING_MARKS = { good: 7, warn: 14 } as const
 const RISK_THRESHOLDS = { good: 30, warn: 60, higherIsBetter: false } as const
 
 const onTimeSeverity = computed(() => scoreSeverity(supplierData.value.avg_on_time_rate, RATE_THRESHOLDS))
 const riskSeverity = computed(() => scoreSeverity(riskData.value.risk_score, RISK_THRESHOLDS))
-const hasRiskScore = computed(() => Number.isFinite(riskData.value.risk_score))
-
-/** Tint for a rate cell; no tint when the supplier has no data for it. */
-const rateTint = (rate: number | null | undefined) =>
-  Number.isFinite(rate) ? severityTint(scoreSeverity(rate, RATE_THRESHOLDS)) : ''
+const pendingSeverity = (days: number | undefined) => scoreSeverity(days, { ...PENDING_MARKS, higherIsBetter: false })
+/** Pending bars share one 0 to max scale, never shorter than twice the late mark so both marks show. */
+const pendingScale = computed(() =>
+  Math.max(PENDING_MARKS.warn * 2, ...(purchaseData.value.pending_pos ?? []).map(p => p.days_pending ?? 0)),
+)
+const markPct = (value: number, scale: number) => Math.min(100, Math.max(0, (value / scale) * 100))
 
 // Formatting helpers
-const formatCurrency = (value: number | null | undefined) => formatMoney(value, baseCurrency.value)
+const formatCurrency = (value: number | null | undefined) => formatMoney(value, baseCurrency.value, { compact: true })
 const scoreLabel = (value: number | null | undefined) => formatCount(value, { decimals: 1 })
-const formatDays = (value: number | null | undefined) =>
-  Number.isFinite(value) ? `${formatCount(value, { decimals: 1 })} days` : NO_VALUE
-const formatAbsPercent = (value: number | null | undefined) =>
-  Number.isFinite(value) ? formatPercent(Math.abs(value as number)) : NO_VALUE
+
 const supplierLabel = (s: { supplier: string; supplier_name?: string }) => s.supplier_name || s.supplier
+/** Supplier scores, best first, on the 0-100 score scale; the mark is the average over all scored suppliers. */
+const supplierScoreRows = computed(() =>
+  (supplierData.value.all_suppliers ?? [])
+    .filter(s => Number.isFinite(s.overall_score))
+    .sort((a, b) => (b.overall_score as number) - (a.overall_score as number))
+    .slice(0, 15),
+)
+const supplierScoreConfig = computed(() => {
+  const avg = supplierData.value.avg_score
+  return {
+    title: '',
+    swapXY: true,
+    data: supplierScoreRows.value.map(s => ({ supplier: supplierLabel(s), Score: s.overall_score as number })),
+    xAxis: { key: 'supplier', type: 'category' as const },
+    yAxis: { title: 'Performance score, 0-100', yMin: 0 },
+    series: [{ name: 'Score', type: 'bar' as const, scenario: 'AC' as const, showDataLabels: true }],
+    reference: Number.isFinite(avg) ? [{ value: avg as number, label: `Average ${scoreLabel(avg)}` }] : undefined,
+  }
+})
+/** The root item group is the ERP default, not a category worth repeating on every row. */
+const groupLabel = (g?: string) => (!g || g === 'All Item Groups' ? NO_VALUE : tidyName(g))
+
+/** Position of a rate on the item's lowest-to-highest line, 0-100; a single-price item sits mid-line. */
+const priceMark = (item: PriceVarianceItem, rate: number | undefined) => {
+  const lo = item.min_rate
+  const hi = item.max_rate
+  if (rate == null || lo == null || hi == null || hi <= lo) return 50
+  return Math.min(100, Math.max(0, ((rate - lo) / (hi - lo)) * 100))
+}
+const priceRangeAria = (item: PriceVarianceItem) =>
+  `${item.item_name || item.item_code}: lowest ${formatCurrency(item.min_rate)}, average ${formatCurrency(item.avg_rate)}, last ${formatCurrency(item.last_rate)}, highest ${formatCurrency(item.max_rate)}`
+
+/** Concentration rows with the running share of period spend; bars sit on the 0-100% scale. */
+const concentrationRows = computed(() => {
+  let cum = 0
+  return (riskData.value.supplier_concentration ?? []).map(s => {
+    cum += s.concentration_pct ?? 0
+    return { ...s, width: Math.min(100, s.concentration_pct ?? 0), cum: Math.min(100, cum) }
+  })
+})
+
+// Tables past 10 rows are capped; each has a "Show all" flag here.
+const expanded = ref<Record<string, boolean>>({})
+const capRows = <T,>(key: string, rows: readonly T[] | undefined, limit = 10): T[] =>
+  expanded.value[key] ? [...(rows ?? [])] : (rows ?? []).slice(0, limit)
 /** Month label; a window-edge or in-progress month is flagged so a low bar is not read as a drop. */
 const monthLabel = (m: { period: string; partial?: boolean }) =>
   m.partial ? `${formatPeriod(m.period)} (partial)` : formatPeriod(m.period)
-
-const pendingSublabel = computed(() =>
-  Number.isFinite(purchaseData.value.pending_value)
-    ? `${formatCurrency(purchaseData.value.pending_value)} open value`
-    : undefined,
-)
 
 // Domain label helpers (non-colour)
 const getRiskLabel = (score: number | null | undefined) => {
@@ -1152,12 +1057,23 @@ const RISK_COMPONENTS = [
   { key: 'overdue', label: 'Overdue payables', max: 30 },
 ] as const
 
+// The three components share one 0-35 scale so bar lengths compare; the tick marks each component's own cap.
+const COMPONENT_SCALE = Math.max(...RISK_COMPONENTS.map(c => c.max))
 const riskComponentRows = computed(() =>
   RISK_COMPONENTS.map(c => {
     const value = riskData.value.risk_components?.[c.key] ?? null
-    return { ...c, value, pct: Math.min(100, Math.max(0, ((value ?? 0) / c.max) * 100)) }
+    return {
+      ...c,
+      value,
+      pct: Math.min(100, Math.max(0, ((value ?? 0) / COMPONENT_SCALE) * 100)),
+      capPct: (c.max / COMPONENT_SCALE) * 100,
+    }
   }),
 )
+const riskScoreAria = computed(() => {
+  const score = riskData.value.risk_score
+  return Number.isFinite(score) ? `Procurement risk score ${scoreLabel(score)} of 100, ${getRiskLabel(score)}` : 'Procurement risk score not available'
+})
 
 const trendLabel = computed(() => {
   const dir = forecastData.value.trend_direction
@@ -1173,79 +1089,109 @@ const completeMonthCount = computed(() => {
 
 // Chart configs — ECharts cannot resolve CSS custom properties from canvas; use themeColor().
 
-// completeTrendData: complete (non-partial) months only; used by the chart and the attention rail.
-// is_partial flag comes from the server-side _month_series helper; partial months at either window
-// edge or the current in-progress month are excluded from the trend so a 0-spend current month
-// does not create a visual cliff.
+// Months at the start or end of the window with nothing in them are not drawn: a ledger that stops
+// early would otherwise plot as a collapse to zero. They are named in a note instead.
+function trimEmptyMonths<T extends { period: string }>(rows: T[], value: (r: T) => number | null | undefined) {
+  const has = (r: T) => (value(r) ?? 0) > 0
+  const first = rows.findIndex(has)
+  if (first < 0) return { rows: [] as T[], dropped: rows.map(r => formatPeriod(r.period)) }
+  const last = rows.length - 1 - [...rows].reverse().findIndex(has)
+  return {
+    rows: rows.slice(first, last + 1),
+    dropped: [...rows.slice(0, first), ...rows.slice(last + 1)].map(r => formatPeriod(r.period)),
+  }
+}
+const trendNote = (partial: string[], dropped: string[]) =>
+  [
+    partial.length ? `${partial.join(', ')} incomplete, not plotted.` : '',
+    dropped.length ? `No activity recorded in ${dropped.join(', ')}, not plotted.` : '',
+  ].filter(Boolean).join(' ')
+
+/**
+ * Months cut from a monthly chart (incomplete, or empty at the edges) are named in numbered notes on
+ * the nearest plotted month, one note per side, instead of a sentence under the chart.
+ */
+function edgeAnnotations(
+  all: { period: string; partial?: boolean }[] | undefined,
+  plotted: { period: string }[],
+  series: string,
+): { x: string; series: string; text: string }[] {
+  if (!plotted.length) return []
+  const kept = new Set(plotted.map(r => r.period))
+  const cut = (all ?? []).filter(r => !kept.has(r.period))
+  const first = plotted[0].period
+  const last = plotted[plotted.length - 1].period
+  const note = (rows: typeof cut, at: string) =>
+    rows.length
+      ? [{
+          x: formatPeriod(at),
+          series,
+          text: trendNote(rows.filter(r => r.partial).map(r => formatPeriod(r.period)), rows.filter(r => !r.partial).map(r => formatPeriod(r.period))),
+        }]
+      : []
+  return [...note(cut.filter(r => r.period < first), first), ...note(cut.filter(r => r.period > last), last)]
+}
+
+// Complete months only: the server flags a partial month (window edge or in progress) with `partial`.
 interface SpendTrendRow { period: string; Spend: number }
+const spendTrend = computed(() =>
+  trimEmptyMonths((spendData.value.monthly_trend ?? []).filter(m => !m.partial), m => m.spend),
+)
 const completeTrendData = computed<SpendTrendRow[]>(() =>
-  (spendData.value.monthly_trend ?? [])
-    .filter(m => !m.partial)
-    .map(m => ({ period: formatPeriod(m.period), Spend: m.spend })),
+  spendTrend.value.rows.map(m => ({ period: formatPeriod(m.period), Spend: m.spend })),
+)
+const spendTrendNote = computed(() =>
+  trendNote((spendData.value.monthly_trend ?? []).filter(m => m.partial).map(m => formatPeriod(m.period)), spendTrend.value.dropped),
 )
 
-/** Average of complete months with non-zero spend; used for the dip note and attention rail. */
+/** Average of complete months with non-zero spend; used for the attention list. */
 const avgMonthlySpend = computed(() => {
   const rows = completeTrendData.value.filter(r => r.Spend > 0)
   return rows.length ? rows.reduce((s, r) => s + r.Spend, 0) / rows.length : null
 })
 
-const monthlyTrendHint = computed(() => {
-  const partial = (spendData.value.monthly_trend ?? []).filter(m => m.partial).map(m => formatPeriod(m.period))
-  const base = baseCurrency.value ?? ''
-  return partial.length ? `${base} · ${partial.join(', ')} excluded (incomplete)` : base
-})
-
-/** Non-null when the last complete month is >30% below the period average; prompts a data-lag check. */
-const lastMonthDipNote = computed(() => {
-  const avg = avgMonthlySpend.value
-  const data = completeTrendData.value
-  if (!avg || data.length < 3) return null
-  const last = data[data.length - 1]
-  if (last.Spend < avg * 0.7) {
-    const dip = Math.round((1 - last.Spend / avg) * 100)
-    return `${last.period} ${formatCurrency(last.Spend)}, ${dip}% below ${formatCurrency(avg)} full-month average. Verify if reporting lag.`
-  }
-  return null
-})
-
+// Monthly totals are discrete values, so they are columns (IBCS CH 2.2), actual in solid dark.
 const monthlySpendConfig = computed(() => ({
   title: '',
   data: completeTrendData.value,
   xAxis: { key: 'period', type: 'category' as const },
-  yAxis: { title: baseCurrency.value ?? '', yMin: 0 },
-  series: [{ name: 'Spend', type: 'area' as const, color: themeColor('--app-accent') }],
+  yAxis: { title: `Spend, ${baseCurrency.value ?? ''}`, yMin: 0 },
+  series: [{ name: 'Spend', type: 'bar' as const, scenario: 'AC' as const, annotate: ['peak', 'latest'] as ('peak' | 'latest')[] }],
+  annotations: edgeAnnotations(spendData.value.monthly_trend, spendTrend.value.rows, 'Spend'),
 }))
 
-/** Verdict sentence assembled from real payload fields (no heuristic framing, Rule 7). */
+/** Verdict sentence from real payload fields; invoices and suppliers sit in the strip, not here. */
 const verdictMessage = computed(() => {
   if (!hasData.value) return null
   const spend = spendData.value.total_spend
   if (!spend) return null
   const growth = spendData.value.prior_period_growth
-  const spendStr = formatMoney(spend, baseCurrency.value, { compact: true })
-  const growthStr = growth != null ? ` (${growth >= 0 ? '+' : ''}${formatPercent(growth)} vs prior period)` : ''
-  let msg = `Spend ${spendStr}${growthStr} across ${formatCount(spendData.value.invoice_count)} invoices from ${formatCount(spendData.value.supplier_count)} suppliers.`
-  const onTime = supplierData.value.avg_on_time_rate
-  if (onTime != null && onTime < RATE_THRESHOLDS.good) {
-    msg += ` On-time delivery ${formatPercent(onTime)}, below ${RATE_THRESHOLDS.good}% target.`
-  }
-  return msg
+  const growthStr = growth != null ? `, ${growth >= 0 ? 'up' : 'down'} ${formatPercent(Math.abs(growth))} on the prior period` : ''
+  return `Spend of ${formatMoney(spend, baseCurrency.value, { compact: true })}${growthStr}.`
+})
+/** The verdict wears the worst severity on the page: the exception list or the on-time rating shown in the strip. */
+const SEVERITY_RANK: Record<string, number> = { none: 0, low: 0, medium: 1, high: 2, critical: 3 }
+const verdictSeverity = computed(() =>
+  [onTimeSeverity.value as string, ...attentionItems.value.map(i => i.severity ?? 'none')]
+    .reduce((worst, s) => ((SEVERITY_RANK[s] ?? 0) > (SEVERITY_RANK[worst] ?? 0) ? s : worst), 'none'),
+)
+const spendBrief = computed<Brief | null>(() =>
+  verdictMessage.value ? { severity: verdictSeverity.value, headline: verdictMessage.value } : null,
+)
+
+/** Ranked suppliers with the running share of period spend (Pareto). Bars sit on the 0-100% share-of-total scale. */
+const topSupplierRows = computed(() => {
+  let cum = 0
+  return (spendData.value.top_suppliers ?? []).map(s => {
+    cum += s.pct_of_total ?? 0
+    return { ...s, width: Math.min(100, s.pct_of_total ?? 0), cum: Math.min(100, cum) }
+  })
 })
 
-/** Bar width for the ranked supplier list; scaled to the top supplier's share. */
-const supBarWidth = (sup: TopSupplierRow) => {
-  const max = spendData.value.top_suppliers?.[0]?.pct_of_total ?? 1
-  return Math.min(100, ((sup.pct_of_total ?? 0) / max) * 100)
-}
-
-interface AttentionItem {
-  severity: Severity
-  label: string
-  body: string
-  actionLabel?: string
-  onClick?: () => void
-}
+/** Largest categories, bars on the same 0-100% share-of-total scale. */
+const categoryRows = computed(() =>
+  (spendData.value.by_category ?? []).slice(0, 6).map(c => ({ ...c, width: Math.min(100, c.pct_of_total ?? 0) })),
+)
 
 /** Dynamically ranked attention items derived from the live payload. */
 const attentionItems = computed<AttentionItem[]>(() => {
@@ -1255,48 +1201,23 @@ const attentionItems = computed<AttentionItem[]>(() => {
   const pendingCount = purchaseData.value.pending_count ?? 0
   if (pendingCount > 0) {
     items.push({
-      severity: 'critical',
-      label: 'Action Required',
-      body: `${formatCount(pendingCount)} pending POs, ${formatCurrency(purchaseData.value.pending_value)} open value`,
-      actionLabel: 'View pending POs',
-      onClick: () => drillDown.open(PROC_ENDPOINT, 'Pending Purchase Orders', { metric: 'pending_pos' }),
+      severity: 'medium',
+      text: `${formatCount(pendingCount)} purchase orders pending`,
+      consequence: `${formatCurrency(purchaseData.value.pending_value)} open value`,
+      link: { label: 'View pending POs', onClick: () => drillDown.open(PROC_ENDPOINT, 'Pending Purchase Orders', { metric: 'pending_pos' }) },
     })
   }
-  // 2. On-time delivery below 90% threshold
-  const onTime = supplierData.value.avg_on_time_rate
-  if (onTime != null && onTime < RATE_THRESHOLDS.good) {
-    const gap = Math.round(RATE_THRESHOLDS.good - onTime)
-    items.push({
-      severity: onTime < RATE_THRESHOLDS.warn ? 'high' : 'medium',
-      label: 'Warning',
-      body: `On-time delivery ${formatPercent(onTime)}, ${gap} pp below ${RATE_THRESHOLDS.good}% target`,
-      actionLabel: 'Supplier performance',
-      onClick: () => { tabIndex.value = tabs.findIndex(t => t.value === 'suppliers') },
-    })
-  }
-  // 3. Single-source supply risk
+  // 2. Single-source supply risk
   const ssCount = riskData.value.single_source_count ?? 0
   if (ssCount > 0) {
     items.push({
       severity: 'medium',
-      label: 'Supply Risk',
-      body: `${formatCount(ssCount)} single-sourced items, ${formatCurrency(riskData.value.single_source_value)} at sole-supplier risk`,
-      actionLabel: 'Risk analysis',
-      onClick: () => { tabIndex.value = RISKS_TAB_INDEX },
+      text: `${formatCount(ssCount)} items rely on a single supplier`,
+      consequence: `${formatCurrency(riskData.value.single_source_value)} of period spend at sole-supplier risk`,
+      link: { label: 'Risk analysis', onClick: () => { tabIndex.value = RISKS_TAB_INDEX } },
     })
   }
-  // 4. Top supplier concentration (>5% = notable)
-  const topSup = spendData.value.top_suppliers?.[0]
-  if (topSup && topSup.pct_of_total > 5) {
-    items.push({
-      severity: 'none',
-      label: 'Monitor',
-      body: `${supplierLabel(topSup)} ${formatPercent(topSup.pct_of_total)} concentration, ${formatCurrency(topSup.spend)} across ${formatCount(topSup.invoice_count)} invoices`,
-      actionLabel: 'View invoices',
-      onClick: () => openSupplierInvoices(topSup),
-    })
-  }
-  // 5. Last complete month >30% below period average (possible reporting lag)
+  // 3. Last complete month >30% below period average (possible reporting lag)
   const avg = avgMonthlySpend.value
   const trendData = completeTrendData.value
   if (avg && trendData.length >= 3) {
@@ -1305,84 +1226,79 @@ const attentionItems = computed<AttentionItem[]>(() => {
       const dipPct = Math.round((1 - last.Spend / avg) * 100)
       items.push({
         severity: 'none',
-        label: 'Investigate',
-        body: `${last.period} spend ${formatCurrency(last.Spend)}, ${dipPct}% below ${formatCurrency(avg)} monthly average`,
+        text: `${last.period} spend is ${dipPct}% below the monthly average`,
+        consequence: `${formatCurrency(last.Spend)} against ${formatCurrency(avg)}. Check for reporting lag.`,
       })
     }
   }
-  // 6. Uncategorised spend (after backend fix, root-group items appear as "Uncategorised")
+  // 4. Uncategorised spend (root-group items appear as "Uncategorised")
   const uncatRow = spendData.value.by_category?.find(c => c.category === 'Uncategorised')
-  const totalSpendVal = spendData.value.total_spend
+  const totalSpendVal = spendData.value.category_total
   if (uncatRow?.spend && totalSpendVal && uncatRow.spend > totalSpendVal * 0.05) {
     const pct = Math.round((uncatRow.spend / totalSpendVal) * 100)
     items.push({
       severity: 'none',
-      label: 'Data Quality',
-      body: `${formatCurrency(uncatRow.spend)} uncategorised (${pct}% of spend), items assigned to root item group`,
+      text: `${formatCurrency(uncatRow.spend)} of spend is uncategorised`,
+      consequence: `${pct}% of period spend, items assigned to the root item group`,
     })
   }
   return items
 })
 
+/** Partial months are left out of every monthly chart, as in the spend chart, and named in a note. */
+const completeOnly = <T extends { partial?: boolean }>(rows: T[] | undefined) => (rows ?? []).filter(m => !m.partial)
+const partialNames = (rows: { period: string; partial?: boolean }[] | undefined) =>
+  (rows ?? []).filter(m => m.partial).map(m => formatPeriod(m.period))
+const poTrend = computed(() => trimEmptyMonths(completeOnly(purchaseData.value.monthly_trend), m => m.po_value))
+const poTrendNote = computed(() => trendNote(partialNames(purchaseData.value.monthly_trend), poTrend.value.dropped))
+
 const monthlyPOConfig = computed(() => ({
   title: '',
-  data: (purchaseData.value.monthly_trend ?? []).map(m => ({
+  data: poTrend.value.rows.map(m => ({
     period: monthLabel(m),
-    'PO Value': m.po_value,
+    'PO amount': m.po_value,
   })),
   xAxis: { key: 'period', type: 'category' as const },
-  yAxis: { title: baseCurrency.value ?? '', yMin: 0 },
-  series: [{ name: 'PO Value', type: 'bar' as const, color: themeColor('--app-info-fill') }],
+  yAxis: { title: `PO amount, ${baseCurrency.value ?? ''}`, yMin: 0 },
+  series: [{ name: 'PO amount', type: 'bar' as const, scenario: 'AC' as const }],
+  annotations: edgeAnnotations(purchaseData.value.monthly_trend, poTrend.value.rows, 'PO amount'),
 }))
 
 /** Actual history then forecast months, one row per month; feeds both the chart and its sr-only table. */
+const historyTrim = computed(() => trimEmptyMonths(completeOnly(forecastData.value.historical), m => m.spend))
+const historyNote = computed(() => trendNote(partialNames(forecastData.value.historical), historyTrim.value.dropped))
 const historyChartData = computed(() => {
-  const historical = forecastData.value.historical ?? []
   const forecasts = forecastData.value.forecasts ?? []
-  const rows: { period: string; Actual: number | null; Forecast: number | null }[] = historical.map(m => ({
+  const rows: { period: string; Actual: number | null; Forecast: number | null }[] = historyTrim.value.rows.map(m => ({
     period: monthLabel(m),
     Actual: m.spend,
     Forecast: null,
   }))
-  // Join the dashed line to the last complete month; an in-progress month is not a fit anchor.
-  const lastRow = rows[rows.length - 1]
-  const lastHistorical = historical[historical.length - 1]
-  if (forecasts.length && lastRow && lastHistorical && !lastHistorical.partial) {
-    lastRow.Forecast = lastHistorical.spend
-  }
   for (const f of forecasts) {
     rows.push({ period: formatPeriod(f.period), Actual: null, Forecast: f.predicted_spend ?? null })
   }
   return rows
 })
 
-const historicalSpendConfig = computed(() => {
-  const palette = chartPalette(2)
-  return {
-    title: '',
-    data: historyChartData.value,
-    xAxis: { key: 'period', type: 'category' as const },
-    yAxis: { title: baseCurrency.value ?? '', yMin: 0 },
-    series: [
-      { name: 'Actual', type: 'area' as const, color: palette[0] },
-      { name: 'Forecast', type: 'line' as const, color: palette[1], lineType: 'dashed' as const, showDataPoints: true },
-    ],
-  }
-})
-
-function poStatusSeverity(status: string): Severity {
-  if (status === 'Cancelled') return 'critical'
-  if (status === 'Completed' || status === 'Closed' || status === 'Draft') return 'none'
-  if (status === 'To Receive and Bill') return 'low'
-  return 'medium'
-}
+// Actual and forecast are separate columns on one axis: AC solid, FC hatched (IBCS notation).
+const historicalSpendConfig = computed(() => ({
+  title: '',
+  stacked: true,
+  data: historyChartData.value,
+  xAxis: { key: 'period', type: 'category' as const },
+  yAxis: { title: `Spend, ${baseCurrency.value ?? ''}`, yMin: 0 },
+  series: [
+    { name: 'Actual', type: 'bar' as const, scenario: 'AC' as const },
+    { name: 'Forecast', type: 'bar' as const, scenario: 'FC' as const },
+  ],
+  annotations: edgeAnnotations(forecastData.value.historical, historyTrim.value.rows, 'Actual'),
+}))
 
 // Shared look for keyboard-operable non-button rows (role="button" + Enter/Space in the template)
-// and for text buttons inside table cells.
+// and for text buttons inside table cells. Focus ring comes from the global :focus-visible rule.
 const ROW_BUTTON_CLASS =
-  'flex items-center gap-3 p-3 bg-surface-gray-1 rounded-lg cursor-pointer hover:bg-surface-gray-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-3 motion-reduce:transition-none'
-const LINK_BUTTON_CLASS =
-  'text-left font-medium text-ink-gray-9 hover:underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-3'
+  'flex items-center gap-3 p-3 bg-surface-gray-1 rounded-lg cursor-pointer hover:bg-surface-gray-2 transition-colors motion-reduce:transition-none'
+const LINK_BUTTON_CLASS = 'text-left font-medium text-ink-gray-9 hover:underline rounded'
 
 // L3 evidence drill-downs. Windowed metrics carry the active date filter.
 function openSupplierPOs(sup: { supplier: string; supplier_name?: string }) {

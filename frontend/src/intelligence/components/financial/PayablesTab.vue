@@ -1,58 +1,28 @@
 <template>
 	<div class="space-y-6">
-		<!-- AP Summary -->
-		<div class="grid grid-cols-2 md:grid-cols-3 wide:grid-cols-6 gap-4">
-			<KpiCard
-				label="Total Outstanding"
-				:amount="data.total_outstanding"
-				:currency="currency"
-				:sublabel="glBalanceDiffers(data.gl_balance, data.total_outstanding) ? `GL balance ${formatCurrency(data.gl_balance, currency)}` : undefined"
-			/>
-			<KpiCard
-				label="Days Payable Outstanding"
-				:value="formatDays(data.current_dpo)"
-			/>
-			<KpiCard
-				label="Invoice Count"
-				:value="data.invoice_count ?? null"
-			/>
-			<KpiCard
-				label="Avg Overdue Days"
-				:value="formatDays(data.avg_overdue_days)"
-			/>
-			<KpiCard
-				label="Avg Invoice Age"
-				:value="formatDays(data.avg_open_payable_age_days)"
-			/>
-			<KpiCard
-				label="90+ Days Overdue"
-				:amount="get90PlusOverdue(data.aging_buckets)"
-				:currency="currency"
-				:severity="get90PlusOverdue(data.aging_buckets) > 0 ? 'high' : undefined"
-				:clickable="true"
-				@click="open90Plus"
-			/>
-		</div>
+		<StatStrip :items="stripItems" :currency="currency" />
 
 		<!-- 7-day cash adequacy bridge + concentration: arithmetic on payload fields only -->
-		<div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+		<div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
 			<div v-if="bridge" class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-				<SectionHeader variant="caption" title="7-Day Cash Adequacy Bridge" hint="Liquid cash and fixed deposits against invoices due within 7 days" :level="3" />
-				<div class="mt-4 space-y-3">
-					<div v-for="row in bridge.rows" :key="row.label" class="grid grid-cols-[9rem_1fr_auto] sm:grid-cols-[12rem_1fr_auto] items-center gap-3 text-sm">
-						<span class="text-ink-gray-7">{{ row.label }}</span>
-						<div class="h-3 bg-surface-gray-2 rounded-full overflow-hidden" role="img" :aria-label="`${row.label}: ${row.text}`">
-							<div :class="['h-full rounded-full', row.fill]" :style="{ width: `${row.pct}%` }" />
-						</div>
-						<span class="tnum text-right font-medium text-ink-gray-9">{{ row.text }}</span>
+				<SectionHeader variant="caption" title="Liquid cash and fixed deposits against bills due within 7 days" :hint="currency" :level="2" />
+				<dl class="mt-4 space-y-3 text-sm">
+					<div
+						v-for="(row, i) in bridge.rows"
+						:key="row.label"
+						class="flex items-baseline justify-between gap-4"
+						:class="{ 'border-t border-outline-gray-1 pt-3 font-semibold': i === bridge.rows.length - 1 }"
+					>
+						<dt class="text-ink-gray-7">{{ row.label }}</dt>
+						<dd class="tnum text-right font-medium text-ink-gray-9">{{ row.text }}</dd>
 					</div>
-				</div>
-				<p class="mt-4 text-sm" :class="bridge.gap > 0 ? 'text-ink-red-3' : 'text-ink-gray-7'">
+				</dl>
+				<p class="mt-4 text-sm text-ink-gray-7">
 					{{ bridge.note }}
 				</p>
 			</div>
 			<div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-				<SectionHeader variant="caption" title="AP Concentration and Aging Health" :level="3" />
+				<SectionHeader variant="caption" title="Concentration" :level="2" />
 				<dl class="mt-4 space-y-3 text-sm">
 					<div v-for="f in concentration" :key="f.label" class="flex items-baseline justify-between gap-4">
 						<dt class="text-ink-gray-7">{{ f.label }}</dt>
@@ -64,125 +34,148 @@
 
 		<!-- Aging Analysis -->
 		<div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-			<SectionHeader variant="caption" title="Accounts Payable Aging" :level="3" />
-			<IntelligenceChart v-if="data.aging_buckets?.length" class="mt-4 h-80" :config="apAgingConfig" :value-format="(v) => formatCurrency(v, currency)" />
-			<table v-if="data.aging_buckets?.length" class="sr-only">
-				<caption>Accounts payable by aging bucket</caption>
-				<thead>
-					<tr>
-						<th scope="col">Bucket</th>
-						<th scope="col">Amount</th>
-						<th scope="col">Bills</th>
-					</tr>
-				</thead>
-				<tbody>
-					<tr v-for="bucket in data.aging_buckets" :key="bucket.bucket">
-						<th scope="row">{{ bucket.bucket }}</th>
-						<td>{{ formatCurrency(bucket.amount, currency) }}</td>
-						<td>{{ bucket.count }}</td>
-					</tr>
-				</tbody>
-			</table>
+			<SectionHeader variant="caption" title="Payables outstanding by age" :hint="`${currency}; open purchase invoices`" :level="2">
+				<template #actions>
+					<button
+						type="button"
+						class="text-sm font-medium text-accent-strong underline underline-offset-2"
+						@click="open90Plus"
+					>View bills overdue 90+ days</button>
+				</template>
+			</SectionHeader>
+			<div v-if="data.aging_buckets?.length" class="mt-4 grid grid-cols-1 items-center gap-6 lg:grid-cols-2">
+				<IntelligenceChart class="h-64" hide-legend :config="apAgingConfig" :value-format="(v) => formatCurrency(v, currency, { compact: true })" />
+				<List :columns="['minmax(0,1fr)', 'minmax(0,1fr)', '5rem', '5rem']" class="list-row-px-3 w-full text-sm" aria-label="Accounts payable by aging bucket">
+					<ListHeader>
+						<ListHeaderCell>Bucket</ListHeaderCell>
+						<ListHeaderCell class="justify-end">Amount</ListHeaderCell>
+						<ListHeaderCell class="justify-end">Bills</ListHeaderCell>
+						<ListHeaderCell class="justify-end">% of AP</ListHeaderCell>
+					</ListHeader>
+					<ListRows :items="agingRows.rows" row-key="bucket">
+						<template #default="{ item: bucket, value }">
+							<ListRow :value="value" class="min-h-10 py-1.5">
+								<ListCell class="text-ink-gray-9">{{ bucket.bucket }}</ListCell>
+								<ListCell class="justify-end tabular-nums text-ink-gray-9">{{ formatCurrency(bucket.amount, currency, { compact: true }) }}</ListCell>
+								<ListCell class="justify-end tabular-nums text-ink-gray-7">{{ bucket.count }}</ListCell>
+								<ListCell class="justify-end tabular-nums text-ink-gray-7">{{ bucket.share === null ? NO_VALUE : formatPercent(bucket.share) }}</ListCell>
+							</ListRow>
+						</template>
+					</ListRows>
+					<ListRow class="min-h-10 py-1.5 font-semibold text-ink-gray-9">
+						<ListCell>Total</ListCell>
+						<ListCell class="justify-end tabular-nums">{{ formatCurrency(agingRows.amount, currency, { compact: true }) }}</ListCell>
+						<ListCell class="justify-end tabular-nums">{{ agingRows.count }}</ListCell>
+						<ListCell class="justify-end tabular-nums">{{ agingRows.amount > 0 ? formatPercent(100) : NO_VALUE }}</ListCell>
+					</ListRow>
+				</List>
+			</div>
 		</div>
 
 		<!-- Due soon + schedule -->
-		<div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-			<div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-				<SectionHeader variant="caption" title="Due Soon" :level="3" />
-				<div v-if="data.upcoming_payments?.length" class="mt-4 overflow-x-auto max-h-72 overflow-y-auto">
-					<table class="min-w-full">
-						<thead>
-							<tr class="bg-surface-gray-1">
-								<th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Supplier</th>
-								<th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Due</th>
-								<th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Amount</th>
-							</tr>
-						</thead>
-						<tbody class="divide-y divide-outline-gray-1">
-							<tr v-for="bill in data.upcoming_payments" :key="bill.name">
-								<td class="px-4 py-3 font-medium text-ink-gray-9">{{ bill.supplier_name || bill.supplier }}</td>
-								<td class="px-4 py-3 text-right text-sm text-ink-gray-6">
-									{{ formatDate(bill.due_date) }}
-									<span class="block text-xs">{{ bill.days_until_due === 0 ? 'today' : `in ${bill.days_until_due} days` }}</span>
-								</td>
-								<td class="px-4 py-3 text-right text-sm font-medium text-ink-gray-9">
-									{{ formatCurrency(bill.outstanding_amount, currency) }}
-								</td>
-							</tr>
-						</tbody>
-					</table>
+		<div class="grid grid-cols-1 items-start gap-6" :class="{ 'lg:grid-cols-2': data.upcoming_payments?.length }">
+			<div v-if="data.upcoming_payments?.length" class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
+				<SectionHeader variant="caption" title="Bills falling due" :hint="`${currency}; soonest first`" :level="2" />
+				<div class="mt-4 overflow-x-auto max-h-72 overflow-y-auto">
+					<List :columns="['minmax(0,1fr)', '8rem', '8rem']" class="list-row-px-3 w-full" aria-label="Bills falling due soon">
+						<ListHeader>
+							<ListHeaderCell>Supplier</ListHeaderCell>
+							<ListHeaderCell class="justify-end">Due</ListHeaderCell>
+							<ListHeaderCell class="justify-end">Amount</ListHeaderCell>
+						</ListHeader>
+						<ListRows :items="data.upcoming_payments" row-key="name">
+							<template #default="{ item: bill, value }">
+								<ListRow :value="value" class="min-h-12 py-1.5">
+									<ListCell class="font-medium text-ink-gray-9"><span class="truncate">{{ bill.supplier_name || bill.supplier }}</span></ListCell>
+									<ListCell class="flex-col items-end justify-center text-sm tabular-nums text-ink-gray-7">
+										{{ formatDate(bill.due_date) }}
+										<span class="text-sm">{{ bill.days_until_due === 0 ? 'today' : `in ${fmtDays(bill.days_until_due)}` }}</span>
+									</ListCell>
+									<ListCell class="justify-end text-sm font-medium tabular-nums text-ink-gray-9">
+										{{ formatCurrency(bill.outstanding_amount, currency, { compact: true }) }}
+									</ListCell>
+								</ListRow>
+							</template>
+						</ListRows>
+					</List>
 				</div>
-				<div v-else class="mt-4 py-4 text-center text-sm text-ink-gray-6">No bills falling due soon</div>
 			</div>
 
 			<div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-				<SectionHeader variant="caption" title="Payment Schedule" :level="3" />
+				<SectionHeader variant="caption" title="Payment schedule by period" :hint="currency" :level="2" />
 				<div v-if="data.payment_schedule?.length" class="mt-4 overflow-x-auto">
-					<table class="min-w-full">
-						<thead>
-							<tr class="bg-surface-gray-1">
-								<th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Period</th>
-								<th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Bills</th>
-								<th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Amount</th>
-							</tr>
-						</thead>
-						<tbody class="divide-y divide-outline-gray-1">
-							<tr v-for="row in data.payment_schedule" :key="row.period">
-								<td class="px-4 py-3 font-medium text-ink-gray-9">{{ row.period }}</td>
-								<td class="px-4 py-3 text-right text-sm text-ink-gray-6">{{ row.count }}</td>
-								<td class="px-4 py-3 text-right text-sm font-medium text-ink-gray-9">
-									{{ formatCurrency(row.amount, currency) }}
-								</td>
-							</tr>
-						</tbody>
-					</table>
+					<List :columns="['minmax(0,1fr)', '5rem', '8rem']" class="list-row-px-3 w-full" aria-label="Payment schedule">
+						<ListHeader>
+							<ListHeaderCell>Period</ListHeaderCell>
+							<ListHeaderCell class="justify-end">Bills</ListHeaderCell>
+							<ListHeaderCell class="justify-end">Amount</ListHeaderCell>
+						</ListHeader>
+						<ListRows :items="data.payment_schedule" row-key="period">
+							<template #default="{ item: row, value }">
+								<ListRow :value="value" class="min-h-10 py-1.5">
+									<ListCell class="font-medium text-ink-gray-9">{{ row.period }}</ListCell>
+									<ListCell class="justify-end text-sm tabular-nums text-ink-gray-7">{{ row.count }}</ListCell>
+									<ListCell class="justify-end text-sm font-medium tabular-nums text-ink-gray-9">
+										{{ formatCurrency(row.amount, currency, { compact: true }) }}
+									</ListCell>
+								</ListRow>
+							</template>
+						</ListRows>
+					</List>
 				</div>
 				<div v-else class="mt-4 py-4 text-center text-sm text-ink-gray-6">No open bills</div>
+				<p v-if="!data.upcoming_payments?.length" class="mt-4 text-sm text-ink-gray-7">No bills falling due soon.</p>
 			</div>
 		</div>
 
 		<!-- Top Creditors -->
 		<div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-			<SectionHeader variant="caption" title="Top Outstanding Suppliers" :level="3" />
+			<SectionHeader variant="caption" title="Suppliers by outstanding amount" :hint="`${currency}; largest first`" :level="2">
+				<template #actions>
+					<button
+						v-if="topSuppliers.length > SUPPLIER_CAP"
+						type="button"
+						class="text-sm font-medium text-accent-strong underline underline-offset-2"
+						@click="showAllSuppliers = !showAllSuppliers"
+					>{{ showAllSuppliers ? 'Show top 5' : `Show all ${topSuppliers.length}` }}</button>
+				</template>
+			</SectionHeader>
 			<div class="mt-4 overflow-x-auto">
-				<table class="min-w-full">
-					<thead>
-						<tr class="bg-surface-gray-1">
-							<th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Supplier</th>
-							<th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Outstanding</th>
-							<th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Invoices</th>
-						</tr>
-					</thead>
-					<tbody class="divide-y divide-outline-gray-1">
-						<tr v-for="supplier in data.top_suppliers?.slice(0, 10)" :key="supplier.supplier"
-							class="cursor-pointer hover:bg-surface-gray-1 transition-colors motion-reduce:transition-none"
-							role="button"
-							tabindex="0"
-							@click="openSupplier(supplier)"
-							@keydown.enter="openSupplier(supplier)"
-							@keydown.space.prevent="openSupplier(supplier)">
-							<td class="px-4 py-3 font-medium text-ink-gray-9">{{ supplier.supplier_name || supplier.supplier }}</td>
-							<td class="px-4 py-3 text-right text-sm font-medium text-ink-gray-9">
-								{{ formatCurrency(supplier.total_outstanding, currency) }}
-							</td>
-							<td class="px-4 py-3 text-right text-sm text-ink-gray-6">{{ supplier.invoice_count }}</td>
-						</tr>
-					</tbody>
-				</table>
+				<List :columns="['minmax(0,1fr)', '9rem', '6rem']" class="list-row-px-3 w-full" aria-label="Top outstanding suppliers">
+					<ListHeader>
+						<ListHeaderCell>Supplier</ListHeaderCell>
+						<ListHeaderCell class="justify-end">Outstanding</ListHeaderCell>
+						<ListHeaderCell class="justify-end">Invoices</ListHeaderCell>
+					</ListHeader>
+					<ListRows :items="visibleSuppliers" row-key="supplier">
+						<template #default="{ item: supplier, value }">
+							<ListRow :value="value" class="min-h-10 py-1.5" @click="openSupplier(supplier)">
+								<ListCell class="font-medium text-ink-gray-9"><span class="truncate">{{ supplier.supplier_name || supplier.supplier }}</span></ListCell>
+								<ListCell class="justify-end text-sm font-medium tabular-nums text-ink-gray-9">
+									{{ formatCurrency(supplier.total_outstanding, currency, { compact: true }) }}
+								</ListCell>
+								<ListCell class="justify-end text-sm tabular-nums text-ink-gray-7">{{ supplier.invoice_count }}</ListCell>
+							</ListRow>
+						</template>
+					</ListRows>
+				</List>
 			</div>
 		</div>
+
+		<TabSource :sources="['Purchase Invoice', 'ERPNext General Ledger (payable accounts, cash and deposit accounts)']" footnote="Aging buckets count days past due date." />
 	</div>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { List, ListCell, ListHeader, ListHeaderCell, ListRow, ListRows } from 'frappe-ui/list'
+import { computed, ref } from 'vue'
 import IntelligenceChart from '../IntelligenceChart.vue'
-import KpiCard from '../KpiCard.vue'
+import StatStrip, { type StatItem } from '../StatStrip.vue'
 import SectionHeader from '../SectionHeader.vue'
-import { themeColor } from '../../utils/chartTheme'
+import TabSource from './TabSource.vue'
 import type { useDrillDown } from '../../composables/useDrillDown'
-import { formatDate, formatDays, get90PlusOverdue, glBalanceDiffers } from './format'
-import { formatMoney as formatCurrency, formatPercent, NO_VALUE } from '../../utils/format'
+import { formatDate, get90PlusOverdue, glBalanceDiffers } from './format'
+import { formatMoney as formatCurrency, formatPercent, fmtDays, NO_VALUE } from '../../utils/format'
 import type { CashFlowData, PayablesData, TopSupplierRow } from './types'
 
 const props = defineProps<{
@@ -201,8 +194,36 @@ const apAgingConfig = computed(() => ({
 	})),
 	xAxis: { key: 'bucket', type: 'category' as const },
 	yAxis: { title: props.currency, yMin: 0 },
-	series: [{ name: 'Amount', type: 'bar' as const, color: themeColor('--app-warn-fill') }],
+	series: [{ name: 'Amount', type: 'bar' as const, scenario: 'AC' as const }],
 }))
+
+const agingRows = computed(() => {
+	const rows = props.data.aging_buckets ?? []
+	const amount = rows.reduce((s, b) => s + Number(b.amount), 0)
+	const count = rows.reduce((s, b) => s + Number(b.count), 0)
+	return { rows: rows.map(b => ({ ...b, share: amount > 0 ? (Number(b.amount) / amount) * 100 : null })), amount, count }
+})
+
+const over90 = computed(() => get90PlusOverdue(props.data.aging_buckets))
+const stripItems = computed<StatItem[]>(() => [
+	{
+		label: 'Total outstanding',
+		amount: props.data.total_outstanding,
+		sublabel: glBalanceDiffers(props.data.gl_balance, props.data.total_outstanding)
+			? `Open invoices. GL balance ${formatCurrency(props.data.gl_balance, props.currency, { compact: true })}, ${formatCurrency(Math.abs((props.data.gl_balance ?? 0) - (props.data.total_outstanding ?? 0)), props.currency, { compact: true })} ${(props.data.gl_balance ?? 0) < (props.data.total_outstanding ?? 0) ? 'lower' : 'higher'}`
+			: undefined,
+	},
+	{ label: 'Overdue 90+ days', amount: over90.value, tone: over90.value > 0 ? 'neg' : undefined },
+	{ label: 'Days payable outstanding', value: fmtDays(props.data.current_dpo, 1) },
+	{ label: 'Average overdue days', value: fmtDays(props.data.avg_overdue_days, 1), sublabel: props.data.avg_overdue_basis },
+	{ label: 'Average invoice age', value: fmtDays(props.data.avg_open_payable_age_days, 1) },
+	{ label: 'Open invoices', value: props.data.invoice_count ?? null },
+])
+
+const SUPPLIER_CAP = 5
+const showAllSuppliers = ref(false)
+const topSuppliers = computed(() => props.data.top_suppliers ?? [])
+const visibleSuppliers = computed(() => topSuppliers.value.slice(0, showAllSuppliers.value ? 10 : SUPPLIER_CAP))
 
 const bridge = computed(() => {
 	const cash = props.cashFlow
@@ -213,23 +234,22 @@ const bridge = computed(() => {
 		.filter(b => b.days_until_due <= 7)
 		.reduce((s, b) => s + Number(b.outstanding_amount), 0)
 	const net = liquid + fd - due
-	const gap = Math.max(due - liquid, 0)
-	const scale = Math.max(Math.abs(liquid), fd, due, Math.abs(net)) || 1
+	const gap = due > 0 ? Math.max(due - liquid, 0) : 0
 	const money = (n: number) => formatCurrency(n, props.currency)
-	const row = (label: string, amount: number, fill: string, text: string) => ({
-		label, fill, text, pct: Math.min(Math.abs(amount) / scale * 100, 100),
-	})
+	const row = (label: string, amount: number) => ({ label, amount, text: money(amount) })
 	return {
 		gap,
 		rows: [
-			row('Liquid cash', liquid, liquid >= 0 ? 'bg-pos-fill' : 'bg-neg-fill', money(liquid)),
-			row('Fixed deposits', fd, 'bg-muted-fill', money(fd)),
-			row('Due within 7 days', due, 'bg-warn-fill', `-${money(due)}`),
-			row('Net after 7-day payments', net, net >= 0 ? 'bg-pos-fill' : 'bg-neg-fill', money(net)),
+			row('Liquid cash', liquid),
+			row('Fixed deposits', fd),
+			row('Due within 7 days', -due),
+			row('Net after 7-day payments', net),
 		],
-		note: gap > 0
-			? `Payments due within 7 days exceed liquid cash by ${money(gap)}. After counting fixed deposits the net is ${money(net)}.`
-			: `Liquid cash covers the ${money(due)} due within 7 days.`,
+		note: due <= 0
+			? `Nothing falls due within 7 days.${liquid < 0 ? ` Liquid cash is ${money(liquid)} (overdrawn).` : ''}`
+			: gap > 0
+				? `Payments due within 7 days exceed liquid cash by ${money(gap)}. After counting fixed deposits the net is ${money(net)}.`
+				: `Liquid cash covers the ${money(due)} due within 7 days.`,
 	}
 })
 
@@ -240,9 +260,6 @@ const concentration = computed(() => {
 	const bucket = [...(d.aging_buckets ?? [])].sort((a, b) => Number(b.amount) - Number(a.amount))[0]
 	const share = (n: number) => (total > 0 ? formatPercent(n / total * 100) : NO_VALUE)
 	return [
-		{ label: 'Days payable outstanding', value: formatDays(d.current_dpo) },
-		{ label: 'Average open invoice age', value: formatDays(d.avg_open_payable_age_days) },
-		{ label: 'Average overdue days', value: formatDays(d.avg_overdue_days) },
 		{
 			label: top ? `Largest supplier: ${top.supplier_name || top.supplier}` : 'Largest supplier',
 			value: top ? `${formatCurrency(top.total_outstanding, props.currency)} (${share(Number(top.total_outstanding))} of AP, ${top.invoice_count} invoices)` : NO_VALUE,

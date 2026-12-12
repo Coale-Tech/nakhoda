@@ -126,10 +126,7 @@ export const INTELLIGENCE_DASHBOARDS: IntelligenceDashboard[] = [
 		label: 'Pricing',
 		searchName: 'Price Intelligence',
 		icon: Tag,
-		// No `Price` agent exists server-side (`get_agent_for_dashboard` throws on
-		// an unknown type), so this surface mounts no chat rather than a button
-		// that fails into console.error.
-		chatType: null,
+		chatType: 'Pricing',
 		// `CrossDashboardSearchService._get_domain_data` has no `price` branch, so
 		// offering it as a search filter would find nothing.
 		searchable: false,
@@ -188,10 +185,7 @@ export const INTELLIGENCE_DASHBOARDS: IntelligenceDashboard[] = [
 		label: 'Machine Learning',
 		searchName: 'Machine Learning',
 		icon: BrainCircuit,
-		// No agent server-side: `get_agent_for_dashboard` throws on anything
-		// outside its map (`api/dashboard_chat.py:103`) and the frontend swallows
-		// it with console.error, so a value here would be a silently dead button.
-		chatType: null,
+		chatType: 'ML',
 		// Model metadata, not domain data -- nothing for search to match on.
 		searchable: false,
 	},
@@ -297,4 +291,13 @@ export function chatAgent(routeName: unknown): { name: string; label: string } {
 		name: `nakhoda/${dashboard?.chatType ?? 'General'} Intelligence`,
 		label: dashboard?.chatType ? `Chat · ${dashboard.label}` : 'Chat',
 	}
+}
+
+/**
+ * The page heading for a dashboard route. It is the sidebar `label`, so the nav
+ * entry, the browser-tab title and the `<h1>` can never name one dashboard three
+ * ways ("People" in the nav, "HR Intelligence" on the page). Empty off the dashboards.
+ */
+export function dashboardTitle(routeName: unknown): string {
+	return INTELLIGENCE_DASHBOARDS.find((d) => d.route === routeName)?.label ?? ''
 }

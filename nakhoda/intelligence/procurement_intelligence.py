@@ -30,6 +30,7 @@ import frappe
 import ibis
 
 from nakhoda.intelligence.base import linear_trend as _linear_trend
+from nakhoda.intelligence.shared_metrics import label_items
 
 if TYPE_CHECKING:
     import pandas as pd  # noqa: F401
@@ -76,6 +77,13 @@ def _pct(part: float | None, whole: float | None, digits: int = 1) -> float | No
     if part is None or not whole or whole <= 0:
         return None
     return round(part / whole * 100, digits)
+
+
+def _change(current: float | None, prior: float | None) -> float | None:
+    """Percentage change vs a positive prior figure; ``None`` when there is nothing to compare."""
+    if current is None or not prior or prior <= 0:
+        return None
+    return round((current - prior) / prior * 100, 1)
 
 
 def _add_months(d: date, n: int) -> date:
@@ -202,16 +210,27 @@ class ProcurementIntelligence:
         )
         total_spend = _num(summary.get("total_spend"))
 
-        # Growth vs the immediately preceding window of equal length.
-        prior_period_growth = None
+        # Change vs the immediately preceding window of equal length.
+        prior_period_growth = invoice_count_change = supplier_count_change = avg_invoice_change = None
         prior = self._prior_window()
         if prior and total_spend is not None:
             pi_prior = PI.filter(self._between(PI.posting_date, *prior))
-            prior_spend = _num(
-                pi_prior.aggregate(spend=pi_prior.base_grand_total.sum()).execute().iloc[0]["spend"]
+            p = (
+                pi_prior.aggregate(
+                    spend=pi_prior.base_grand_total.sum(),
+                    invoice_count=pi_prior.name.nunique(),
+                    supplier_count=pi_prior.supplier.nunique(),
+                )
+                .execute()
+                .iloc[0]
             )
-            if prior_spend and prior_spend > 0:
-                prior_period_growth = round((total_spend - prior_spend) / prior_spend * 100, 1)
+            prior_spend, prior_invoices = _num(p["spend"]), int(p["invoice_count"] or 0)
+            invoices, suppliers = int(summary.get("invoice_count") or 0), int(summary.get("supplier_count") or 0)
+            prior_period_growth = _change(total_spend, prior_spend)
+            invoice_count_change = _change(invoices, prior_invoices)
+            supplier_count_change = _change(suppliers, int(p["supplier_count"] or 0))
+            if prior_spend and prior_invoices and invoices:
+                avg_invoice_change = _change(total_spend / invoices, prior_spend / prior_invoices)
 
         monthly_rows = (
             pi_win.group_by(pi_win.posting_date.strftime("%Y-%m").name("period"))
@@ -229,40 +248,37 @@ class ProcurementIntelligence:
         # By category (item group). Filter the parent PI BEFORE the
         # semi-join: after a semi-join the right-side relation is no
         # longer in scope, so a `.filter(PI.posting_date >= ...)` here
-        # would raise "they belong to another relation". Every category is
-        # fetched (a few dozen rows); pct_of_total is computed against
-        # total_spend (PI.base_grand_total total) so figures reconcile to
-        # the KPI strip. Items assigned to the root Item Group ("All Item
-        # Groups") are uncategorised; they are labelled explicitly.
+        # would raise "they belong to another relation".
+        # Category shares use item net amounts; invoice gross totals are
+        # retained separately for supplier and cash-spend reporting.
         categories = (
             PII.join(pi_win, PII.parent == pi_win.name, how="semi")
             .select(PII.item_code, PII.base_amount, PII.parent)
             .left_join(Item, PII.item_code == Item.name)
             .group_by(Item.item_group)
             .aggregate(spend=PII.base_amount.sum(), invoice_count=PII.parent.nunique())
-            .order_by(ibis.desc("spend"))
+            .order_by([ibis.desc("spend"), "item_group"])
             .execute()
             .pipe(_to_records)
         )
-        # Root item group in ERPNext is the catch-all parent (parent_item_group="").
-        # Items assigned directly to it are uncategorised; label them so, and
-        # compute pct_of_total against total_spend not the category sub-sum.
+        category_total = sum(c.get("spend") or 0 for c in categories)
+        # Root item group is the catch-all parent, not a classified category.
         root_grp = frappe.db.get_value("Item Group", {"parent_item_group": ""}, "name") or "All Item Groups"
         by_category = [
             {
                 "category": "Uncategorised" if (c.get("item_group") or root_grp) == root_grp else (c.get("item_group") or "Uncategorised"),
                 "spend": c.get("spend"),
                 "invoice_count": c.get("invoice_count"),
-                "pct_of_total": _pct(c.get("spend"), total_spend),
+                "pct_of_total": _pct(c.get("spend"), category_total, 2),
             }
-            for c in categories[:15]
+            for c in categories
         ]
 
         top_suppliers = (
             pi_win.left_join(Supplier, pi_win.supplier == Supplier.name)
             .group_by(pi_win.supplier, Supplier.supplier_name)
             .aggregate(invoice_count=pi_win.name.nunique(), spend=pi_win.base_grand_total.sum())
-            .order_by(ibis.desc("spend"))
+            .order_by([ibis.desc("spend"), "supplier"])
             .limit(10)
             .execute()
             .pipe(_to_records)
@@ -273,14 +289,19 @@ class ProcurementIntelligence:
         return {
             "total_spend": total_spend,
             "prior_period_growth": prior_period_growth,
+            "invoice_count_change": invoice_count_change,
+            "supplier_count_change": supplier_count_change,
+            "avg_invoice_change": avg_invoice_change,
             "invoice_count": int(summary.get("invoice_count") or 0),
             "supplier_count": int(summary.get("supplier_count") or 0),
             "monthly_trend": monthly,
             "by_category": by_category,
+            "category_total": category_total,
+            "category_spend_basis": "base_amount",
             "top_suppliers": top_suppliers,
         }
 
-    def _po_pr_pairs(self, PO, PR, PRI):
+    def _po_pr_pairs(self, PO, PR, PRI, window: tuple[date | None, date] | None = None):
         """Distinct (PO, PR) fulfilment pairs for POs in the window, linked
         through ``PRI.purchase_order`` (each PR belongs to exactly one PO;
         a multi-item PR has several item rows for the same PO, hence
@@ -289,8 +310,9 @@ class ProcurementIntelligence:
         The explicit ``select`` before ``distinct`` is required: chained
         joins raise IntegrityError on unresolved name collisions (every
         Frappe doctype table shares name/owner/creation/...)."""
+        start, end = window or (self.start, self.end)
         return (
-            PO.filter(self._win(PO.transaction_date))
+            PO.filter(self._between(PO.transaction_date, start, end))
             .inner_join(PRI, PRI.purchase_order == PO.name)
             .inner_join(PR, (PRI.parent == PR.name) & (PR.docstatus == 1))
             .select(po=PO.name, pr=PR.name, po_date=PO.transaction_date, pr_date=PR.posting_date)
@@ -340,7 +362,7 @@ class ProcurementIntelligence:
         suppliers = suppliers[suppliers["po_count"] >= 2]
         if len(suppliers) == 0:
             return empty
-        suppliers = suppliers.sort_values("total_value", ascending=False).head(50)
+        suppliers = suppliers.sort_values(["total_value", "supplier"], ascending=[False, True]).head(50)
 
         # Supplier-per-PO lookup, used below to map (PO, PR) rows to
         # their supplier.
@@ -490,7 +512,7 @@ class ProcurementIntelligence:
                 }
             )
 
-        all_rows.sort(key=lambda x: x["overall_score"], reverse=True)
+        all_rows.sort(key=lambda x: (-x["overall_score"], x["supplier"]))
 
         def _avg(key: str) -> float | None:
             vals = [r[key] for r in all_rows if r[key] is not None]
@@ -505,7 +527,7 @@ class ProcurementIntelligence:
             # Every (PO, PR) pair, same basis as purchase_analytics.avg_po_to_grn_days.
             "avg_lead_time": round(sum(all_leads) / len(all_leads), 1) if all_leads else None,
             "top_performers": all_rows[:10],
-            "bottom_performers": sorted(all_rows, key=lambda x: x["overall_score"])[:5],
+            "bottom_performers": sorted(all_rows, key=lambda x: (x["overall_score"], x["supplier"]))[:5],
             "all_suppliers": all_rows[:50],
         }
 
@@ -525,6 +547,7 @@ class ProcurementIntelligence:
             PO.filter(self._win(PO.transaction_date))
             .group_by(PO.status)
             .aggregate(count=PO.name.count(), value=PO.base_grand_total.sum())
+            .order_by("status")
             .execute()
             .pipe(_to_records)
         )
@@ -543,12 +566,12 @@ class ProcurementIntelligence:
         pending = (
             pending_filtered
             .select(
-                PO.name, PO.supplier, PO.transaction_date, PO.base_grand_total.name("grand_total"), PO.status
+                PO.name, PO.supplier, PO.supplier_name, PO.transaction_date, PO.base_grand_total.name("grand_total"), PO.status
             )
             .mutate(
                 days_pending=(today - PO.transaction_date).cast("int32")
             )
-            .order_by(ibis.desc("days_pending"))
+            .order_by([ibis.desc("days_pending"), "name"])
             .limit(20)
             .execute()
             .pipe(_to_records)
@@ -582,6 +605,11 @@ class ProcurementIntelligence:
         avg_mr_to_po = _mean_days(mr_to_po, "later", "earlier")
 
         avg_po_to_grn = _mean_days(self._po_pr_pairs(PO, PR, PRI), "pr_date", "po_date")
+        po_to_grn_change = None
+        prior = self._prior_window()
+        if prior and avg_po_to_grn is not None:
+            prior_avg = _mean_days(self._po_pr_pairs(PO, PR, PRI, prior), "pr_date", "po_date")
+            po_to_grn_change = _change(avg_po_to_grn, prior_avg)
 
         grn_to_inv = (
             PR.filter(self._win(PR.posting_date))
@@ -633,6 +661,7 @@ class ProcurementIntelligence:
             "pending_value": pending_value,
             "avg_mr_to_po_days": avg_mr_to_po,
             "avg_po_to_grn_days": avg_po_to_grn,
+            "po_to_grn_change": po_to_grn_change,
             "avg_grn_to_invoice_days": avg_grn_to_inv,
             "monthly_trend": monthly,
             "total_po_count": total_po_count,
@@ -658,6 +687,7 @@ class ProcurementIntelligence:
             # base currency per stock UOM
             unit=PII.base_rate / ibis.ifelse(PII.conversion_factor > 0, PII.conversion_factor, 1),
             qty=PII.stock_qty,
+            idx=PII.idx,
         )
         stock_items = Item.filter(Item.is_stock_item == 1).select(Item.name)
         base = lines.join(stock_items, lines.item_code == stock_items.name, how="semi")
@@ -677,7 +707,8 @@ class ProcurementIntelligence:
         # Last price: per item, the line of the latest invoice (window
         # function, one row per item -- no row-level fetch into pandas).
         newest_first = ibis.window(
-            group_by=base.item_code, order_by=[ibis.desc(base.posting_date), ibis.desc(base.parent)]
+            group_by=base.item_code,
+            order_by=[ibis.desc(base.posting_date), ibis.desc(base.parent), ibis.desc(base.idx)],
         )
         ranked = base.mutate(rn=ibis.row_number().over(newest_first))
         last = ranked.filter(ranked.rn == 0).select(last_item=ranked.item_code, last_rate=ranked.unit)
@@ -728,20 +759,18 @@ class ProcurementIntelligence:
                 }
             )
 
-        records.sort(key=lambda x: x["purchase_count"], reverse=True)
+        records.sort(key=lambda x: (-x["purchase_count"], x["item_code"]))
         increases = sorted(
             [r for r in records if (r["price_variance_pct"] or 0) > 5],
-            key=lambda x: x["price_variance_pct"],
-            reverse=True,
+            key=lambda x: (-x["price_variance_pct"], x["item_code"]),
         )
         volatile = sorted(
             [r for r in records if (r["price_range_pct"] or 0) > 20],
-            key=lambda x: x["price_range_pct"],
-            reverse=True,
+            key=lambda x: (-x["price_range_pct"], x["item_code"]),
         )
 
         return {
-            "price_variance_items": records[:20],
+            "price_variance_items": label_items(records[:20]),
             "price_increases": increases[:10],
             "price_increases_count": len(increases),
             "volatile_items": volatile[:10],
@@ -768,7 +797,7 @@ class ProcurementIntelligence:
             pi_win.left_join(Supplier, pi_win.supplier == Supplier.name)
             .group_by(pi_win.supplier, Supplier.supplier_name)
             .aggregate(spend=pi_win.base_grand_total.sum())
-            .order_by(ibis.desc("spend"))
+            .order_by([ibis.desc("spend"), "supplier"])
             .limit(10)
             .execute()
             .pipe(_to_records)
@@ -804,7 +833,7 @@ class ProcurementIntelligence:
         single_source_count = int(ss_totals["single_source_count"].iloc[0]) if len(ss_totals) else 0
         single_source_value = _num(ss_totals["single_source_value"].iloc[0]) or 0.0 if len(ss_totals) else 0.0
 
-        single_source = single_source_all.order_by(ibis.desc("total_spend")).limit(20).execute()
+        single_source = single_source_all.order_by([ibis.desc("total_spend"), "item_code"]).limit(20).execute()
         ss_records = []
         if len(single_source):
             items_meta = (
@@ -836,7 +865,7 @@ class ProcurementIntelligence:
                 invoice_count=open_pi.name.count(),
                 earliest_due=open_pi.due_date.min(),
             )
-            .order_by(ibis.desc("outstanding"))
+            .order_by([ibis.desc("outstanding"), "supplier"])
             .limit(15)
             .execute()
             .pipe(_to_records)
@@ -853,13 +882,14 @@ class ProcurementIntelligence:
             overdue_pi.select(
                 overdue_pi.name,
                 overdue_pi.supplier,
+                overdue_pi.supplier_name,
                 overdue_pi.posting_date,
                 overdue_pi.due_date,
                 overdue_pi.base_grand_total.name("grand_total"),
                 (overdue_pi.outstanding_amount * overdue_pi.conversion_rate).name("outstanding_amount"),
             )
             .mutate(days_overdue=(today - overdue_pi.due_date).cast("int32"))
-            .order_by(ibis.desc("days_overdue"))
+            .order_by([ibis.desc("days_overdue"), "name"])
             .limit(20)
             .execute()
             .pipe(_to_records)
@@ -893,7 +923,7 @@ class ProcurementIntelligence:
             "risk_score": risk_score,
             "risk_components": risk_components,
             "supplier_concentration": supplier_conc,
-            "single_source_items": ss_records,
+            "single_source_items": label_items(ss_records),
             "single_source_count": single_source_count,
             "single_source_value": single_source_value,
             "payment_exposure": payment_exposure,
@@ -962,7 +992,7 @@ class ProcurementIntelligence:
             .left_join(Item, PII.item_code == Item.name)
             .group_by(Item.item_group)
             .aggregate(total_12m=PII.base_amount.sum())
-            .order_by(ibis.desc("total_12m"))
+            .order_by([ibis.desc("total_12m"), "item_group"])
             .limit(10)
             .execute()
             .pipe(_to_records)

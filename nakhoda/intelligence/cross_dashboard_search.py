@@ -108,68 +108,68 @@ class CrossDashboardSearchService:
 
         self.dashboard_domains = {
             "executive": {
-                "name": "Executive Intelligence",
+                "name": "Overview",
                 "keywords": ["executive", "overview", "summary", "kpi", "performance", "strategic"],
                 "search_fields": ["summary", "kpis", "alerts", "recommendations"],
                 "weight": 1.2,
             },
             "revenue-customers": {
-                "name": "Revenue & Customers Intelligence",
+                "name": "Revenue & Customers",
                 "keywords": ["sales", "revenue", "pipeline", "customer", "client", "deal", "quota",
                              "territory", "churn", "retention", "lifetime value"],
                 "search_fields": ["sales_summary", "pipeline_analysis", "customer_summary", "churn_analysis"],
                 "weight": 1.0,
             },
             "financial": {
-                "name": "Financial Intelligence",
+                "name": "Finance",
                 "keywords": ["financial", "profit", "revenue", "cost", "budget", "cash", "margin", "variance"],
                 "search_fields": ["financial_summary", "ratios", "cash_flow", "profitability"],
                 "weight": 1.0,
             },
             "tax": {
-                "name": "Tax Intelligence",
+                "name": "Tax",
                 "keywords": ["tax", "vat", "gst", "rcm", "liability", "compliance", "filing"],
                 "search_fields": ["tax_summary", "liability_analysis"],
                 "weight": 1.0,
             },
             "procurement": {
-                "name": "Procurement Intelligence",
+                "name": "Procurement",
                 "keywords": ["procurement", "purchase", "supplier", "vendor", "sourcing", "spend"],
                 "search_fields": ["procurement_summary", "supplier_analysis"],
                 "weight": 1.0,
             },
             "inventory": {
-                "name": "Inventory Intelligence",
+                "name": "Inventory",
                 "keywords": ["inventory", "stock", "item", "warehouse", "reorder", "low stock"],
                 "search_fields": ["inventory_summary", "stock_analysis"],
                 "weight": 1.0,
             },
             "hr": {
-                "name": "HR Intelligence",
+                "name": "People",
                 "keywords": ["hr", "employee", "staff", "workforce", "talent", "retention", "payroll"],
                 "search_fields": ["workforce_summary", "retention_analysis", "performance_metrics"],
                 "weight": 1.0,
             },
             "manufacturing": {
-                "name": "Manufacturing Intelligence",
+                "name": "Manufacturing",
                 "keywords": ["manufacturing", "production", "oee", "quality", "efficiency", "capacity"],
                 "search_fields": ["production_summary", "oee_analysis", "quality_metrics"],
                 "weight": 1.0,
             },
             "marketing": {
-                "name": "Marketing & CRM Intelligence",
+                "name": "Marketing & CRM",
                 "keywords": ["marketing", "campaign", "lead", "opportunity", "conversion", "crm"],
                 "search_fields": ["marketing_summary", "campaign_analysis"],
                 "weight": 1.0,
             },
             "esg": {
-                "name": "ESG Intelligence",
+                "name": "Sustainability",
                 "keywords": ["esg", "environmental", "social", "governance", "sustainability", "carbon"],
                 "search_fields": ["esg_summary", "environmental_metrics", "social_metrics"],
                 "weight": 1.0,
             },
             "risk": {
-                "name": "Risk Intelligence",
+                "name": "Risk",
                 "keywords": ["risk", "exposure", "credit", "overdue", "default", "fraud"],
                 "search_fields": ["risk_summary", "exposure_analysis"],
                 "weight": 1.0,
@@ -177,12 +177,12 @@ class CrossDashboardSearchService:
         }
 
         self.result_categories = {
-            "metrics": {"label": "Key Metrics", "icon": "trending-up"},
-            "alerts": {"label": "Alerts & Issues", "icon": "alert-circle"},
+            "metrics": {"label": "Key metrics", "icon": "trending-up"},
+            "alerts": {"label": "Alerts and issues", "icon": "alert-circle"},
             "recommendations": {"label": "Recommendations", "icon": "lightbulb"},
-            "trends": {"label": "Trends & Analysis", "icon": "bar-chart"},
+            "trends": {"label": "Trends", "icon": "bar-chart"},
             "summary": {"label": "Summaries", "icon": "file-text"},
-            "departmental": {"label": "Departmental Data", "icon": "building"},
+            "departmental": {"label": "Departments", "icon": "building"},
         }
 
         self.available_filters = {
@@ -265,7 +265,7 @@ class CrossDashboardSearchService:
             return {
                 "search_session": {"query": query},
                 "query_analysis": {"original_query": query, "keywords": []},
-                "summary": {"query": query, "total_results": 0, "search_quality": "no_results"},
+                "summary": {"query": query, "total_results": 0},
                 "search_results": {
                     "results": {"top_results": [], "by_category": {}, "related_searches": []},
                     "navigation": {"quick_actions": [], "related_dashboards": [], "contextual_navigation": []},
@@ -823,21 +823,11 @@ class CrossDashboardSearchService:
         relevant_domains: List[str],
         aggregated_results: Dict,
     ) -> Dict[str, Any]:
-        if total_results == 0:
-            quality = "no_results"
-        elif total_results < 5:
-            quality = "limited"
-        elif total_results > 50:
-            quality = "extensive"
-        else:
-            quality = "good"
         return {
             "query": query,
             "total_results": total_results,
             "domains_searched": len(relevant_domains),
             "categories_found": len(aggregated_results.get("by_category", {})),
-            "search_quality": quality,
-            "response_time": "fast",
             "suggestions_available": len(aggregated_results.get("related_searches", [])),
         }
 

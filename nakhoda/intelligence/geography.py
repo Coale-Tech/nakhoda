@@ -152,7 +152,7 @@ def compute_geography_breakdown(
                 "transactions": int(r["transactions"] or 0),
             }
         )
-    rows.sort(key=lambda x: x["revenue"], reverse=True)
+    rows.sort(key=lambda x: (-x["revenue"], x["key"]))
 
     total_rev = sum(x["revenue"] for x in rows)
     total_gp = sum(x["gross_profit"] for x in rows)

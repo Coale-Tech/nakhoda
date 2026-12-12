@@ -7,6 +7,8 @@ permission boundary (`insights_bridge`, `NotPermitted`). The tools below only ex
 as the session user, read-only.
 """
 
+import re
+
 import frappe
 from frappe.flow import Agent, ToolContext, tool
 
@@ -68,6 +70,131 @@ def run_pipeline(operations: list[dict], data_source: str | None = None, *, ctx:
 		return _trim(run(operations, data_source or None, MODEL_ROWS))
 	except (frappe.ValidationError, ValueError, TypeError) as exc:
 		return {"error": str(exc)}
+
+
+# What each dashboard's page loads, as (module, function); the chat reads the same cached payloads.
+SNAPSHOTS = {
+	"Sales": [("sales", "sales_intelligence"), ("customer", "customer_intelligence")],
+	"Customer": [("customer", "customer_intelligence")],
+	"Financial": [("financial", "financial_intelligence")],
+	"Tax": [("tax", "tax_intelligence")],
+	"Procurement": [("procurement", "procurement_intelligence")],
+	"Inventory": [("inventory", "inventory_intelligence")],
+	"Risk": [("risk", "risk_intelligence")],
+	"HR": [("hr", "get_hr_overview")],
+	"Marketing": [("marketing", "get_marketing_overview")],
+	"Manufacturing": [("manufacturing", "get_manufacturing_overview")],
+	"ESG": [("esg", "get_esg_overview")],
+	"Executive": [("executive", "get_executive_summary")],
+	"Pricing": [("price", "get_selling_price_intelligence")],
+	"ML": [("model_ops", "model_health")],
+}
+
+
+def _call_page(endpoint: str):
+	"""Call a dashboard endpoint as the person's page did: with the filter it last asked for, and
+	with the request context `cached_run` reads, so a cold cache queues this endpoint (not the
+	chat's own callback) and a hot one is the payload on screen."""
+	from nakhoda.intelligence.utils import last_params
+
+	params = last_params(endpoint, str(frappe.session.user))
+	saved = frappe.local.form_dict
+	frappe.local.form_dict = frappe._dict(cmd=endpoint, **params)
+	try:
+		return frappe.get_attr(endpoint)(**params)
+	finally:
+		frappe.local.form_dict = saved
+
+
+SNAPSHOT_CHARS = 7000
+
+
+def _compact(value, items: int, limit: int, depth: int = 0):
+	"""Shrink a payload for the model: short lists, short strings, rounded numbers, no empties."""
+	if isinstance(value, dict):
+		if depth >= limit and not all(not isinstance(v, (dict, list, tuple)) for v in value.values()):
+			return f"<{len(value)} fields>"
+		out = {k: _compact(v, items, limit, depth + 1) for k, v in value.items()}
+		return {k: v for k, v in out.items() if v not in (None, "", [], {})}
+	if isinstance(value, (list, tuple)):
+		head = [_compact(v, items, limit, depth + 1) for v in value[:items]]
+		return [*head, f"... {len(value) - items} more"] if len(value) > items else head
+	if isinstance(value, float):
+		return round(value, 2)
+	if isinstance(value, str):
+		return value[:200]
+	return value
+
+
+SECTION_CHARS = 9000
+
+
+@tool
+def dashboard_snapshot(
+	dashboard: str, section: str | None = None, skill: str | None = None, *, ctx: ToolContext
+) -> dict:
+	"""Read the dashboard's figures with the same filters and permissions as its page.
+	For a topic, pass its available skill name (e.g. "nakhoda/financial-receivables"):
+	this returns the playbook AND its referenced topic data in one call, no load_skill needed.
+	For a narrower followup, pass a dotted section path (list indexes allowed).
+	Without a skill or section, returns an overview and the available sections."""
+	pages = SNAPSHOTS.get(dashboard)
+	if not pages:
+		return {"error": f"No snapshot for {dashboard!r}; use find_tables and run_pipeline."}
+	instructions = ""
+	if skill:
+		from frappe.flow.tools.builtins import bind_load_skill
+
+		from nakhoda.ai.domains import SKILLS
+
+		if skill not in {f"nakhoda/{name}" for name in SKILLS.get(dashboard, [])}:
+			return {"error": f"Skill {skill!r} is not configured for {dashboard!r}."}
+		instructions = bind_load_skill(ctx.agent)(name=skill, ctx=ctx)
+	extra = {"skill": {"name": skill, "instructions": instructions}} if skill else {}
+	out = {}
+	for module, name in pages:
+		try:
+			payload = _call_page(f"nakhoda.api.intelligence.{module}.{name}")
+		except (frappe.PermissionError, frappe.ServiceUnavailableError) as exc:
+			out[name] = {"error": str(exc) or "not permitted"}
+			continue
+		out[name] = payload.get("data", payload) if isinstance(payload, dict) else payload
+	if section:
+		node = out
+		for part in section.split("."):
+			if isinstance(node, dict) and part in node:
+				node = node[part]
+			elif isinstance(node, list) and part.isdigit() and int(part) < len(node):
+				node = node[int(part)]
+			else:
+				keys = list(node)[:60] if isinstance(node, dict) else f"a list of {len(node)}" if isinstance(node, list) else "a value"
+				return {"error": f"No section {section!r}; at {part!r} the choices are {keys}."}
+		for items, limit in ((30, 6), (15, 5), (8, 4), (4, 3)):
+			text = frappe.as_json(_compact(node, items, limit), indent=None)
+			if len(text) <= SECTION_CHARS:
+				break
+		return {"dashboard": dashboard, "section": section, "data": frappe.parse_json(text), **extra}
+	if instructions:
+		# The shipped playbook names its payload paths; only select keys the real page returned.
+		roots = "|".join(re.escape(name) for _, name in pages)
+		focused = {}
+		for name, key in re.findall(rf"\b({roots})\.([a-z_]\w*)", instructions):
+			payload = out[name]
+			if isinstance(payload, dict) and key in payload:
+				focused.setdefault(name, {})[key] = payload[key]
+		if focused:
+			out = focused
+		for items, limit in ((30, 6), (15, 5), (8, 4), (4, 3)):
+			text = frappe.as_json(_compact(out, items, limit), indent=None)
+			if len(text) <= SECTION_CHARS:
+				break
+		return {"dashboard": dashboard, "data": frappe.parse_json(text), **extra}
+	for items, limit in ((8, 6), (5, 5), (3, 4), (2, 4), (2, 3), (1, 3)):
+		text = frappe.as_json(_compact(out, items, limit), indent=None)
+		if len(text) <= SNAPSHOT_CHARS:
+			break
+	sections = {n: list(p) if isinstance(p, dict) else [] for n, p in out.items()}
+	return {"dashboard": dashboard, "data": frappe.parse_json(text), "sections": sections}
 
 
 def agents() -> list[Agent]:

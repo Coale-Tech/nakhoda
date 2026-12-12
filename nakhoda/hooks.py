@@ -173,6 +173,8 @@ scheduler_events = {
 	"daily_long": ["nakhoda.semantic.profile.refresh"],
 	"cron": {
 		"0 6,13 * * *": ["nakhoda.intelligence.utils.refresh_dashboard_caches"],
+		# `refresh` only enqueues the rebuild, on the `long` queue.
+		"0 0 * * *": ["nakhoda.intelligence.warehouse.refresh"],
 	},
 }
 

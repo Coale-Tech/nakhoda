@@ -6,7 +6,7 @@ and the payload's per-fact categories; nothing is re-scored here.
 
 from datetime import datetime
 
-from . import action, brief, detail, money, plural, to_float as _f
+from . import action, brief, days, detail, group_label, money, plural, to_float as _f
 
 _ORDER = ["none", "low", "medium", "high", "critical"]
 TOP_N = 3
@@ -23,7 +23,7 @@ def _component(p: dict, key: str):
 
 
 def _month(period: str) -> str:
-    return datetime.strptime(period, "%Y-%m").strftime("%b %Y")
+    return datetime.strptime(period, "%Y-%m").strftime("%Y-%m")
 
 
 def _names(rows: list, key: str, name_key: str, cur, amount_key: str = "outstanding") -> str:
@@ -55,7 +55,7 @@ def _credit(p: dict):
         ))
     scored = sorted(c.get("customer_risk_scores") or [], key=lambda r: -_f(r.get("outstanding")))
     if avg is not None:
-        details.append(detail("Collection speed", f"Open receivables average {avg:g} days overdue."))
+        details.append(detail("Collection speed", f"Open receivables average {days(avg)} overdue."))
     if scored:
         top = scored[:TOP_N]
         details.append(detail(f"Largest balances among {len(scored)} scored customers", _names(top, "customer", "customer_name", cur)))
@@ -90,7 +90,7 @@ def _payables(p: dict):
     text += "."
     details, actions = [], []
     if avg is not None:
-        details.append(detail("Payment speed", f"Open bills average {avg:g} days overdue."))
+        details.append(detail("Payment speed", f"Open bills average {days(avg)} overdue."))
     big = max(past_buckets, key=lambda b: _f(b.get("outstanding_amount")), default=None)
     if big:
         details.append(detail(
@@ -115,10 +115,14 @@ def _cashflow(p: dict):
         return None
     cur = p.get("base_currency")
     trend = [r for r in c.get("overdue_days_trend") or [] if r.get("avg_days_overdue") is not None]
-    text = f"Cash position is {money(cash, cur)}."
+    liquid = (c.get("cash_risk") or {}).get("liquid_cash")
+    if liquid is None:
+        text = f"Total cash is {money(cash, cur)}."
+    else:
+        text = f"Total cash including fixed deposits is {money(cash, cur)}; liquid cash is {money(liquid, cur)}."
     if len(trend) > 1:
         first, last = trend[0], trend[-1]
-        text += f" Invoices raised in {_month(first['period'])} ran {first['avg_days_overdue']:g} days late on average, those raised in {_month(last['period'])} {last['avg_days_overdue']:g}."
+        text += f" Invoices raised in {_month(first['period'])} ran {days(first['avg_days_overdue'])} late on average, those raised in {_month(last['period'])} {last['avg_days_overdue']:g}."
     if c.get("top_customer_share") is not None:
         text += f" The top customer is {c['top_customer_share']:g}% of revenue."
 
@@ -145,7 +149,9 @@ def _cashflow(p: dict):
             "Cash is negative; this is the largest past-due receivable bucket.",
             impact=money(big["outstanding_amount"], cur),
         ))
-    return brief(_sev(_component(p, "cashflow_risk")), text, details, actions)
+    # The shared liquid-cash rating (same as Finance and Executive); the score band is the fallback for an old payload.
+    sev = (c.get("cash_risk") or {}).get("severity") or _sev(_component(p, "cashflow_risk"))
+    return brief(sev, text, details, actions)
 
 
 def _operational(p: dict):
@@ -170,7 +176,7 @@ def _operational(p: dict):
         details.append(detail("Stock position", f"The {total - items:,} items with stock are worth {money(value, cur)}."))
     if sup:
         worst = max(sup, key=lambda s: s["avg_delay_days"])
-        details.append(detail("Supplier timing", f"{worst['supplier_name']} has the latest average delivery, {worst['avg_delay_days']:g} days against the due date (negative is early)."))
+        details.append(detail("Supplier timing", f"{worst['supplier_name']} has the latest average delivery, {days(worst['avg_delay_days'])} against the due date (negative is early)."))
     err = (o.get("process_risks") or {}).get("invoice_error_rate")
     if err is not None:
         details.append(detail("Invoice error rate", f"{err:.2f}%."))
@@ -178,7 +184,7 @@ def _operational(p: dict):
     if groups:
         actions.append(action(
             "Review reorder levels for the item groups in stockout",
-            "; ".join(f"{g['item_group']} ({g['stockout_items']:,} of {g['total_items']:,} items)" for g in groups) + ".",
+            "; ".join(f"{group_label(g['item_group'])} ({g['stockout_items']:,} of {g['total_items']:,} items)" for g in groups) + ".",
             impact=money(value, cur) if value is not None else None,
         ))
     if late:
@@ -223,7 +229,8 @@ def _compliance(p: dict):
 
 def _predictive(p: dict):
     a = p.get("predictive_analytics") or {}
-    fc = (a.get("cash_flow_forecast") or {}).get("forecast") or []
+    fcd = a.get("cash_flow_forecast") or {}
+    fc = fcd.get("forecast") or []
     if not fc:
         return None
     cur = p.get("base_currency")
@@ -231,7 +238,9 @@ def _predictive(p: dict):
     d = datetime.strptime(last["ds"], "%Y-%m-%d")
     risky = (a.get("payment_risk_forecast") or {}).get("high_risk_customers") or []
     text = (
-        f"{len(fc)}-day cash forecast: {money(last['yhat'], cur)} on {d.day} {d:%b %Y}. "
+        f"{len(fc)}-day forecast of total cash including fixed deposits: {money(last['yhat'], cur)} on {d:%Y-%m-%d}"
+        + (f" ({money(fcd['ending_liquid_cash'], cur)} liquid, fixed deposits excluded)" if fcd.get("ending_liquid_cash") is not None else "")
+        + ". "
         f"{plural(len(risky), 'customer')} flagged for payment delay risk."
     )
     warnings = a.get("early_warnings") or []
@@ -241,14 +250,16 @@ def _predictive(p: dict):
     perf = (a.get("cash_flow_forecast") or {}).get("model_performance") or {}
     if perf.get("method"):
         pace = float(perf["trend"].rstrip("%")) if perf.get("trend") else None
-        details.append(detail("Forecast model", f"{perf['method']} over {len(fc)} days" + (f"; the last week's net cash flow runs {abs(pace):g}% {'above' if pace >= 0 else 'below'} the 30-day pace." if pace is not None else ".")))
+        details.append(detail("Forecast model", f"{perf['method']} over {plural(len(fc), 'day')}" + (f"; the last week's net cash flow runs {abs(pace):g}% {'above' if pace >= 0 else 'below'} the 30-day pace." if pace is not None else ".")))
     for w in warnings:
-        details.append(detail(w.get("title") or "Warning", f"{w.get('description')} ({w.get('timeframe')})."))
-        actions.append(action(w.get("title") or "Act on the warning", f"{w.get('description')} ({w.get('timeframe')}).", impact=money(abs(w["amount"]), cur) if w.get("amount") is not None else None))
+        when = f" ({w['timeframe']})" if w.get("timeframe") else ""
+        details.append(detail(w.get("title") or "Warning", f"{w.get('description')}{when}."))
+        actions.append(action(w.get("title") or "Act on the warning", f"{w.get('description')}{when}.", impact=money(abs(w["amount"]), cur) if w.get("amount") is not None else None))
     if risky:
         names = {r["customer"]: r.get("customer_name") for r in (p.get("credit_risk") or {}).get("customer_risk_scores") or []}
+        names.update({r["customer"]: r["customer_name"] for r in risky if r.get("customer_name")})
         top = sorted(risky, key=lambda r: -_f(r.get("avg_delay_days")))[:TOP_N]
-        line = ", ".join(f"{names.get(r['customer']) or r['customer']} ({r['avg_delay_days']:g} days)" for r in top) + "."
+        line = ", ".join(f"{names.get(r['customer']) or r['customer']} ({days(r['avg_delay_days'])})" for r in top) + "."
         details.append(detail("Longest forecast payment delays", line))
         actions.append(action("Follow up the customers forecast to pay latest", line))
     return brief(sev, text, details, actions)
@@ -260,7 +271,7 @@ def _ledger(p: dict):
         return None
     rows = a.get("anomalies") or []
     if not rows:
-        return brief("none", "The daily revenue and expense scan flagged nothing in the last 7 days of invoices. Run the ledger scan on this tab to rank the last 12 months of ledger entries.")
+        return brief("none", "The daily revenue and expense scan flagged no invoice day in the last 7 days (a separate check from the model-ranked ledger entries on the ML tab). Run the ledger scan on this tab to rank the last 12 months of ledger entries.")
     text = f"{plural(len(rows), 'unusual day', 'unusual days')} flagged by the daily revenue and expense scan."
     top = sorted(rows, key=lambda r: -_ORDER.index(_sev(r.get("severity"))))[:TOP_N]
     details = [detail(str(r.get("type") or "anomaly").replace("_", " ").capitalize(), f"{r.get('description')}.") for r in top]

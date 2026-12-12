@@ -1,21 +1,16 @@
 <template>
-  <div class="ink-fix flex h-full flex-col overflow-hidden">
-    <header class="flex flex-shrink-0 flex-col items-start gap-3 border-b border-outline-gray-1 bg-surface-white px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
-      <div class="flex items-center gap-2">
-        <Search class="w-5 h-5 text-ink-gray-6" aria-hidden="true" />
-        <div>
-          <h1 class="text-xl font-semibold text-ink-gray-9">Global Intelligence Search</h1>
-          <p class="mt-0.5 text-sm text-ink-gray-6">Search across all business intelligence dashboards</p>
-        </div>
-      </div>
-    </header>
-
-    <div class="flex-1 overflow-auto px-6 py-5 space-y-5">
+  <IntelligenceDashboardShell
+    title="Search dashboards"
+    subtitle="Find metrics, alerts and trends by keyword"
+    :has-data="true"
+    subject="search"
+  >
+    <div class="space-y-5 px-4 py-4 md:px-6 md:py-5">
 
       <div class="space-y-4">
         <div class="relative">
           <div
-            class="relative flex items-center bg-surface-white border rounded-lg shadow-sm transition-all duration-200 motion-reduce:transition-none"
+            class="relative flex items-center bg-surface-white border rounded-lg"
             :class="searchFocused ? 'border-outline-gray-3 ring-1 ring-outline-gray-3' : 'border-outline-gray-2'"
           >
             <Search class="absolute left-3 w-5 h-5 text-ink-gray-5" aria-hidden="true" />
@@ -23,8 +18,8 @@
               ref="searchInput"
               v-model="searchQuery"
               type="text"
-              placeholder="Search across all dashboards... (e.g., 'budget variance alerts', 'employee metrics', 'sales trends')"
-              class="flex-1 pl-10 pr-32 py-3 border-0 rounded-lg bg-transparent focus:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-3 text-ink-gray-8 placeholder-ink-gray-5 text-sm sm:text-base"
+              placeholder="Search across all dashboards, e.g. budget variance alerts, employee metrics, sales trends"
+              class="flex-1 pl-10 pr-32 py-3 border-0 rounded-lg bg-transparent text-ink-gray-8 placeholder-ink-gray-5 text-sm sm:text-base"
               @focus="searchFocused = true"
               @blur="handleSearchBlur"
               @input="handleSearchInput"
@@ -41,7 +36,7 @@
 
           <div
             v-show="showSuggestions && suggestions.length > 0"
-            class="absolute top-full mt-1 w-full bg-surface-white border border-outline-gray-1 rounded-lg shadow-lg z-50 max-h-64 overflow-y-auto"
+            class="absolute top-full mt-1 w-full bg-surface-white border border-outline-gray-1 rounded-lg z-50 max-h-64 overflow-y-auto"
           >
             <div
               v-for="(suggestion, index) in suggestions"
@@ -58,7 +53,7 @@
             >
               <div class="flex items-center justify-between">
                 <span class="text-ink-gray-8 text-sm">{{ suggestion.text }}</span>
-                <Badge :theme="getSuggestionTheme(suggestion.type)" :label="getSuggestionLabel(suggestion.type)" size="sm" />
+                <span class="text-sm text-ink-gray-7">{{ getSuggestionLabel(suggestion.type) }}</span>
               </div>
             </div>
           </div>
@@ -71,7 +66,7 @@
               <Select id="filter-dashboard" v-model="searchFilters.dashboard" :options="dashboardOptions" class="text-sm" />
             </div>
             <div class="space-y-1">
-              <label class="text-sm font-medium text-ink-gray-7" for="filter-time">Time Period</label>
+              <label class="text-sm font-medium text-ink-gray-7" for="filter-time">Time period</label>
               <Select id="filter-time" v-model="searchFilters.time_period" :options="timePeriodOptions" class="text-sm" />
             </div>
             <div class="space-y-1">
@@ -84,19 +79,19 @@
             </div>
           </div>
           <div class="flex items-center justify-end gap-2">
-            <Button variant="ghost" size="sm" @click="clearFilters">Clear Filters</Button>
-            <Button variant="solid" theme="gray" size="sm" @click="applyFilters">Apply Filters</Button>
+            <Button variant="ghost" size="sm" @click="clearFilters">Clear filters</Button>
+            <Button variant="solid" theme="gray" size="sm" @click="applyFilters">Apply filters</Button>
           </div>
         </div>
 
         <div class="flex items-center flex-wrap gap-2">
           <Button variant="ghost" size="sm" @click="toggleAdvancedFilters">
             <template #prefix><Filter class="w-4 h-4" /></template>
-            {{ showAdvancedFilters ? 'Hide' : 'Show' }} Filters
+            {{ showAdvancedFilters ? 'Hide' : 'Show' }} filters
           </Button>
           <Button variant="ghost" size="sm" @click="showSearchHistory = !showSearchHistory">
             <template #prefix><Clock class="w-4 h-4" /></template>
-            Search History
+            Search history
           </Button>
           <Button variant="ghost" size="sm" @click="showSearchHelp = true">
             <template #prefix><HelpCircle class="w-4 h-4" /></template>
@@ -116,19 +111,19 @@
 
         <div v-else-if="searchError" class="rounded-lg border border-outline-gray-1 bg-surface-white p-4 space-y-3">
           <p class="text-sm text-ink-gray-7">{{ searchError }}</p>
-          <Button variant="subtle" size="sm" @click="performSearch">Try Again</Button>
+          <Button variant="subtle" size="sm" @click="performSearch">Try again</Button>
         </div>
 
         <template v-else>
           <div class="flex items-center justify-between">
             <div>
-              <p class="text-xl font-semibold text-ink-gray-9">
-                Search Results
+              <h2 class="text-xl font-semibold text-ink-gray-9">
+                Search results
                 <span v-if="searchResults?.total_results" class="text-base font-normal text-ink-gray-6">
                   ({{ searchResults.total_results }} found)
                 </span>
-              </p>
-              <p v-if="lastSearchQuery" class="text-sm text-ink-gray-6">Results for: "{{ lastSearchQuery }}"</p>
+              </h2>
+              <p v-if="lastSearchQuery" class="text-sm text-ink-gray-7">Results for: "{{ lastSearchQuery }}"</p>
             </div>
             <Button variant="ghost" size="sm" @click="exportSearchResults">
               <template #prefix><Download class="w-4 h-4" /></template>
@@ -136,47 +131,30 @@
             </Button>
           </div>
 
-          <div v-if="searchResults?.summary">
-            <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-4">
-              <div class="space-y-4">
-                <div class="flex items-center flex-wrap gap-x-6 gap-y-3">
-                  <div class="flex items-center gap-2">
-                    <Database class="w-5 h-5 text-ink-gray-6" aria-hidden="true" />
-                    <div class="flex flex-col">
-                      <span class="text-lg font-semibold text-ink-gray-9">{{ searchResults.summary.domains_searched }}</span>
-                      <span class="text-xs text-ink-gray-6 uppercase tracking-wide">Dashboards Searched</span>
-                    </div>
-                  </div>
-                  <div class="flex items-center gap-2">
-                    <Tag class="w-5 h-5 text-ink-gray-6" aria-hidden="true" />
-                    <div class="flex flex-col">
-                      <span class="text-lg font-semibold text-ink-gray-9">{{ searchResults.summary.categories_found }}</span>
-                      <span class="text-xs text-ink-gray-6 uppercase tracking-wide">Categories Found</span>
-                    </div>
-                  </div>
-                  <div class="flex items-center gap-2">
-                    <Zap class="w-5 h-5 text-ink-gray-6" aria-hidden="true" />
-                    <div class="flex flex-col">
-                      <span class="text-lg font-semibold text-ink-gray-9">{{ searchResults.summary.search_quality }}</span>
-                      <span class="text-xs text-ink-gray-6 uppercase tracking-wide">Search Quality</span>
-                    </div>
-                  </div>
-                </div>
-                <div v-if="agentResponse" class="flex flex-col gap-1">
-                  <div class="flex items-center gap-2">
-                    <Bot class="w-4 h-4 text-ink-gray-6" aria-hidden="true" />
-                    <span class="text-sm font-medium text-ink-gray-7">Search Assistant</span>
-                  </div>
-                  <p class="text-ink-gray-7 text-sm leading-relaxed">{{ agentResponse }}</p>
-                </div>
+          <div v-if="searchResults?.summary" class="space-y-4 rounded-lg border border-outline-gray-1 bg-surface-white p-4">
+            <div class="flex flex-wrap items-center gap-x-6 gap-y-3">
+              <div class="flex flex-col">
+                <span class="tnum text-lg font-semibold text-ink-gray-9">{{ searchResults.summary.domains_searched }}</span>
+                <span class="text-sm text-ink-gray-7">Dashboards searched</span>
+              </div>
+              <div class="flex flex-col">
+                <span class="tnum text-lg font-semibold text-ink-gray-9">{{ searchResults.summary.categories_found }}</span>
+                <span class="text-sm text-ink-gray-7">Categories found</span>
               </div>
             </div>
+            <div v-if="agentResponse" class="flex flex-col gap-1">
+              <span class="text-sm font-medium text-ink-gray-7">Search assistant</span>
+              <p class="text-ink-gray-7 text-sm leading-relaxed">{{ agentResponse }}</p>
+            </div>
+            <p class="text-xs text-ink-gray-7">
+              <template v-if="searchResults.search_time">Retrieved {{ formatDateTime(searchResults.search_time) }}. </template>
+              Match is the share of your search words found in the record: 100% when all appear as whole words, partial words count half. Relevant is how closely your words match a dashboard's topic keywords.
+            </p>
           </div>
 
           <div v-if="searchResults?.total_results === 0" class="text-center py-12">
             <div class="space-y-6">
-              <SearchX class="w-12 h-12 text-ink-gray-5 mx-auto" aria-hidden="true" />
-              <p class="text-lg font-semibold text-ink-gray-9">No Results Found</p>
+              <p class="text-lg font-semibold text-ink-gray-9">No results found</p>
               <p class="text-ink-gray-6">We couldn't find any results matching your search criteria.</p>
               <div v-if="searchResults?.suggestions?.length" class="space-y-3">
                 <p class="text-sm font-medium text-ink-gray-7">Try these suggestions:</p>
@@ -224,15 +202,16 @@
                 @click="navigateToResult(result)"
                 @keydown.enter="navigateToResult(result)"
               >
-                <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-4 hover:bg-surface-gray-1 transition-all duration-150 motion-reduce:transition-none">
+                <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-4 hover:bg-surface-gray-1">
                   <div class="space-y-3">
                     <div class="flex items-start justify-between gap-3">
                       <div class="flex-1 min-w-0 space-y-2">
-                        <h4 class="text-base font-medium text-ink-gray-9 leading-tight">{{ result.title }}</h4>
+                        <h3 class="text-base font-medium text-ink-gray-9 leading-tight">{{ result.title }}</h3>
                         <div class="flex items-center flex-wrap gap-2">
-                          <Badge :theme="getCategoryTheme(result.category)" :label="getCategoryLabel(result.category)" size="sm" />
-                          <Badge :label="getDomainLabel(result.metadata?.domain || '')" size="sm" />
-                          <span class="text-xs text-ink-gray-6">{{ Math.round((result.relevance_score || 0) * 100) }}% match</span>
+                          <StatusDot v-if="result.category === 'alerts'" severity="high" :label="getCategoryLabel(result.category)" class="text-sm" />
+                          <span v-else class="text-sm text-ink-gray-7">{{ getCategoryLabel(result.category) }}</span>
+                          <span class="text-sm text-ink-gray-7">{{ getDomainLabel(result.metadata?.domain || '') }}</span>
+                          <span class="tnum text-sm text-ink-gray-7">{{ Math.round((result.relevance_score || 0) * 100) }}% match</span>
                         </div>
                       </div>
                       <div class="flex items-center gap-1 flex-shrink-0">
@@ -243,11 +222,9 @@
                     <p class="text-ink-gray-6 text-sm leading-relaxed">{{ result.preview }}</p>
                     <div class="flex items-center justify-between text-xs text-ink-gray-6">
                       <div class="flex items-center gap-1">
-                        <Folder class="w-3 h-3" aria-hidden="true" />
                         <span class="truncate max-w-xs">{{ result.source_path }}</span>
                       </div>
                       <div v-if="result.metadata?.last_updated" class="flex items-center gap-1">
-                        <Clock class="w-3 h-3" aria-hidden="true" />
                         <span>Updated {{ formatDateTime(result.metadata.last_updated) }}</span>
                       </div>
                     </div>
@@ -255,29 +232,24 @@
                 </div>
               </div>
             </div>
-            <!-- Load more hidden until pagination is implemented -->
-            <div v-if="false" class="text-center py-4">
-              <Button variant="outline" @click="loadMoreResults">Load More Results</Button>
-            </div>
           </div>
         </template>
       </div>
 
       <div v-if="navigationSuggestions?.related_dashboards?.length" class="space-y-4">
-        <SectionHeader variant="caption" title="Explore Related Dashboards" />
+        <SectionHeader variant="caption" title="Explore related dashboards" :level="2" />
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           <div
             v-for="dashboard in navigationSuggestions.related_dashboards"
             :key="dashboard.id"
             role="button"
             tabindex="0"
-            class="rounded-lg border border-outline-gray-1 bg-surface-white p-4 hover:bg-surface-gray-1 cursor-pointer transition-all duration-150 motion-reduce:transition-none"
+            class="rounded-lg border border-outline-gray-1 bg-surface-white p-4 hover:bg-surface-gray-1 cursor-pointer"
             @click="navigateToDashboard(dashboard.url, dashboard.id)"
             @keydown.enter="navigateToDashboard(dashboard.url, dashboard.id)"
           >
             <div class="space-y-3">
               <div class="flex items-center gap-2">
-                <component :is="getDashboardIcon(dashboard.id)" class="w-5 h-5 text-ink-gray-6" aria-hidden="true" />
                 <span class="text-sm font-medium text-ink-gray-9">{{ dashboard.name }}</span>
               </div>
               <div class="space-y-1">
@@ -287,7 +259,7 @@
                   :aria-label="`${dashboard.name}: ${Math.round(dashboard.relevance * 100)}% relevant`"
                 >
                   <div
-                    class="h-full bg-surface-gray-4 transition-all duration-300 motion-reduce:transition-none"
+                    class="h-full bg-surface-gray-4"
                     :style="{ width: `${dashboard.relevance * 100}%` }"
                   ></div>
                 </div>
@@ -302,13 +274,12 @@
 
     <div
       v-show="showSearchHistory"
-      class="fixed right-0 top-0 h-full w-80 bg-surface-white shadow-lg z-50 p-4 overflow-y-auto sm:w-80 w-full"
+      class="fixed right-0 top-0 h-full w-full bg-surface-white border-l border-outline-gray-1 z-50 p-4 overflow-y-auto sm:w-80"
     >
       <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-4">
         <div class="flex items-center justify-between mb-4">
           <p class="flex items-center gap-2 text-base font-semibold text-ink-gray-9">
-            <Clock class="w-4 h-4" aria-hidden="true" />
-            Search History
+            Search history
           </p>
           <Button variant="ghost" size="sm" :icon="X" label="Close search history" @click="showSearchHistory = false" />
         </div>
@@ -332,18 +303,18 @@
       </div>
     </div>
 
-    <Dialog v-model="showSearchHelp" :options="{ title: 'Search Help' }">
-      <template #body-content>
+    <Dialog v-model="showSearchHelp" title="Search help">
+      <template #default>
         <div class="space-y-6">
           <div v-if="searchHelpContent" class="space-y-6">
             <div class="space-y-3">
-              <p class="text-sm font-semibold text-ink-gray-9">What I Can Do</p>
+              <p class="text-sm font-semibold text-ink-gray-9">What I can do</p>
               <ul class="space-y-2 text-sm text-ink-gray-6 list-disc list-inside">
                 <li v-for="capability in searchHelpContent.capabilities" :key="capability">{{ capability }}</li>
               </ul>
             </div>
             <div class="space-y-3">
-              <p class="text-sm font-semibold text-ink-gray-9">Sample Queries</p>
+              <p class="text-sm font-semibold text-ink-gray-9">Sample queries</p>
               <div class="flex flex-wrap gap-2">
                 <Button
                   v-for="query in searchHelpContent.sample_queries"
@@ -355,7 +326,7 @@
               </div>
             </div>
             <div class="space-y-3">
-              <p class="text-sm font-semibold text-ink-gray-9">Search Tips</p>
+              <p class="text-sm font-semibold text-ink-gray-9">Search tips</p>
               <ul class="space-y-2 text-sm text-ink-gray-6 list-disc list-inside">
                 <li v-for="tip in searchHelpContent.tips" :key="tip">{{ tip }}</li>
               </ul>
@@ -364,7 +335,7 @@
         </div>
       </template>
     </Dialog>
-  </div>
+  </IntelligenceDashboardShell>
 </template>
 
 <script setup>
@@ -377,14 +348,8 @@ import {
   Clock,
   HelpCircle,
   Download,
-  Database,
-  Tag,
-  Zap,
-  Bot,
-  SearchX,
   ArrowRight,
   Star,
-  Folder,
   BarChart3,
   TrendingUp,
   PieChart,
@@ -398,12 +363,14 @@ import {
   Lightbulb,
   FileText
 } from 'lucide-vue-next'
-import { Button, Badge, Dialog, Select, Tabs } from 'frappe-ui'
+import { Button, Dialog, Select, Tabs } from 'frappe-ui'
 import { apiCall } from '../helpers/api'
-import { DASHBOARD_ICONS, SEARCH_DASHBOARD_OPTIONS } from '../helpers/dashboards'
+import { SEARCH_DASHBOARD_OPTIONS } from '../helpers/dashboards'
 import { formatDateTime } from '../utils/format'
 import SkeletonBlock from '../components/SkeletonBlock.vue'
 import SectionHeader from '../components/SectionHeader.vue'
+import StatusDot from '../components/StatusDot.vue'
+import IntelligenceDashboardShell from '../components/IntelligenceDashboardShell.vue'
 
 const router = useRouter()
 
@@ -450,46 +417,45 @@ const availableDashboards = ref(SEARCH_DASHBOARD_OPTIONS)
  * @type {import('vue').Ref<Record<string, { label: string, icon: string }>>}
  */
 const resultCategories = ref({
-  metrics: { label: 'Key Metrics', icon: 'trending-up' },
-  alerts: { label: 'Alerts & Issues', icon: 'alert-circle' },
+  metrics: { label: 'Key metrics', icon: 'trending-up' },
+  alerts: { label: 'Alerts and issues', icon: 'alert-circle' },
   recommendations: { label: 'Recommendations', icon: 'lightbulb' },
-  trends: { label: 'Trends & Analysis', icon: 'bar-chart' },
+  trends: { label: 'Trends', icon: 'bar-chart' },
   summary: { label: 'Summaries', icon: 'file-text' },
-  departmental: { label: 'Departmental Data', icon: 'building' }
+  departmental: { label: 'Departments', icon: 'building' }
 })
 
 // Result category tabs: 'all' + one per category key, in order.
 const RESULT_VIEW_IDS = ['all', 'metrics', 'alerts', 'recommendations', 'trends', 'summary', 'departmental']
 const activeResultViewIndex = ref(0)
 const activeResultView = computed(() => RESULT_VIEW_IDS[activeResultViewIndex.value] ?? 'all')
-const resultTabItems = computed(() => [
-  { label: 'All Results' },
-  ...Object.values(resultCategories.value).map((c) => ({ label: c.label })),
-])
+const resultTabItems = computed(() =>
+  ['All results', ...Object.values(resultCategories.value).map((c) => c.label)].map((label, value) => ({ label, value })),
+)
 
 const dashboardOptions = computed(() => [
-  { value: '', label: 'All Dashboards' },
+  { value: '', label: 'All dashboards' },
   ...availableDashboards.value.map(d => ({ value: d.id, label: d.name })),
 ])
 const timePeriodOptions = [
-  { value: '', label: 'All Time' },
+  { value: '', label: 'All time' },
   { value: 'today', label: 'Today' },
-  { value: 'this_week', label: 'This Week' },
-  { value: 'this_month', label: 'This Month' },
-  { value: 'this_quarter', label: 'This Quarter' },
-  { value: 'this_year', label: 'This Year' },
+  { value: 'this_week', label: 'This week' },
+  { value: 'this_month', label: 'This month' },
+  { value: 'this_quarter', label: 'This quarter' },
+  { value: 'this_year', label: 'This year' },
 ]
 const categoryOptions = [
-  { value: '', label: 'All Categories' },
-  { value: 'metrics', label: 'Key Metrics' },
-  { value: 'alerts', label: 'Alerts & Issues' },
+  { value: '', label: 'All categories' },
+  { value: 'metrics', label: 'Key metrics' },
+  { value: 'alerts', label: 'Alerts and issues' },
   { value: 'recommendations', label: 'Recommendations' },
-  { value: 'trends', label: 'Trends & Analysis' },
+  { value: 'trends', label: 'Trends' },
   { value: 'summary', label: 'Summaries' },
-  { value: 'departmental', label: 'Departmental Data' },
+  { value: 'departmental', label: 'Departments' },
 ]
 const priorityOptions = [
-  { value: '', label: 'All Priorities' },
+  { value: '', label: 'All priorities' },
   { value: 'high', label: 'High' },
   { value: 'medium', label: 'Medium' },
   { value: 'low', label: 'Low' },
@@ -608,6 +574,7 @@ const performSearch = async () => {
       ...response.search_results,
       total_results: response.total_results,
       summary: response.summary,
+      search_time: response.search_time,
     }
     agentResponse.value = response.agent_response || ''
     navigationSuggestions.value = response.search_results?.navigation
@@ -673,10 +640,6 @@ const exportSearchResults = () => {
   a.download = `search-results-${Date.now()}.json`
   a.click()
   URL.revokeObjectURL(url)
-}
-
-const loadMoreResults = async () => {
-  // Implement pagination
 }
 
 const loadSearchHistory = async () => {
@@ -750,20 +713,6 @@ const getDomainLabel = (domainId) => {
   const domain = availableDashboards.value.find(d => d.id === domainId)
   return domain?.name || domainId
 }
-
-const getDashboardIcon = (dashboardId) => DASHBOARD_ICONS[dashboardId] || BarChart3
-
-// Badge theme helpers — returns a valid frappe-ui Badge `theme` value.
-const getSuggestionTheme = (type) => {
-  const themes = { query_completion: 'blue', context_suggestion: 'gray', popular_search: 'green' }
-  return themes[type] || 'gray'
-}
-
-const getCategoryTheme = (category) => {
-  const themes = { alerts: 'red', recommendations: 'blue', metrics: 'gray', trends: 'gray', summary: 'gray', departmental: 'gray' }
-  return themes[category] || 'gray'
-}
-
 
 const searchInput = ref(null)
 

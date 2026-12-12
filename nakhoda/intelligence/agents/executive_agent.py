@@ -44,13 +44,13 @@ class ExecutiveIntelligenceAgent(BaseIntelligenceAgent):
         """Compress executive-specific context for token optimization."""
         kpis = full_context.get("kpis", {})
         alerts = full_context.get("alerts", [])
-        health_score = full_context.get("business_health_score", {})
+        health_score = full_context.get("business_health_score") or {}
 
         key_metrics = {}
         for dept_key in ["financial", "sales", "customer", "operations", "risk"]:
             dept = kpis.get(dept_key, {})
             for metric_name, metric_data in dept.items():
-                if isinstance(metric_data, dict) and "value" in metric_data:
+                if isinstance(metric_data, dict) and metric_data.get("value") is not None:
                     key_metrics[f"{dept_key}_{metric_name}"] = {
                         "value": metric_data.get("value", 0),
                         "rag_status": metric_data.get("rag_status", "amber"),
@@ -64,16 +64,19 @@ class ExecutiveIntelligenceAgent(BaseIntelligenceAgent):
 
         critical_alerts = [a for a in alerts if a.get("priority") == "critical"]
         high_alerts = [a for a in alerts if a.get("priority") == "high"]
+        score = health_score.get("overall_score")
+        health_summary = f"Business health: {score}/100" if score is not None else "Business health: not available"
 
         return {
-            "summary": f"Business health: {health_score.get('overall_score', 0)}/100 "
-                       f"({health_score.get('overall_rag', 'amber')}), "
+            "summary": f"{health_summary} "
+                       f"({health_score.get('overall_rag', 'none')}), "
                        f"{green_kpis}/{total_kpis} KPIs green, "
                        f"{len(critical_alerts)} critical alerts",
-            "overall_health_score": health_score.get("overall_score", 0),
-            "overall_rag": health_score.get("overall_rag", "amber"),
+            "overall_health_score": score,
+            "overall_rag": health_score.get("overall_rag", "none"),
             "key_metrics": key_metrics,
             "department_scores": health_score.get("department_scores", {}),
+            "coverage": health_score.get("coverage"),
             "priority_alerts": (critical_alerts + high_alerts)[:5],
             "period": full_context.get("period", "YTD"),
         }

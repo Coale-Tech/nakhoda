@@ -12,6 +12,9 @@
 
   Segment order is fixed matched -> pending -> issue, worst last, so the eye
   lands on the unresolved tail without needing the colour to carry it.
+
+  The bar is thin because a lane is a share, not an absolute amount; each segment's name and count
+  sit in a row directly under it, and the right-hand tick marks 100% of the stream.
 -->
 <template>
   <div class="min-w-0">
@@ -27,21 +30,20 @@
       With no rows there is nothing to apportion, so the track stays flat and
       empty rather than being filled by a division that has no denominator.
     -->
-    <div
-      class="mt-1.5 flex h-2.5 w-full overflow-hidden rounded-full bg-surface-gray-2"
-      role="img"
-      :aria-label="aria"
-    >
-      <template v-if="hasRows">
-        <div
-          v-for="seg in segments"
-          :key="seg.key"
-          class="h-full first:rounded-l-full last:rounded-r-full"
-          :class="severityFill(seg.severity)"
-          :style="{ width: `${seg.pct}%` }"
-        />
-      </template>
+    <!-- A lane is a share of its stream (relative), so the bar is thin; counts read in the row under it (IBCS UN 3.1). -->
+    <div class="relative mt-2">
+      <div class="flex h-2 w-full overflow-hidden bg-surface-gray-2" role="img" :aria-label="aria">
+        <template v-if="hasRows">
+          <div v-for="seg in segments" :key="seg.key" class="h-full" :class="severityFill(seg.severity)" :style="{ width: `${seg.pct}%` }" />
+        </template>
+      </div>
+      <!-- The 100% reference: the track's full width is every row of the stream. -->
+      <span v-if="hasRows" class="absolute -inset-y-1 right-0 w-px bg-ink-gray-9" aria-hidden="true" />
     </div>
+    <div v-if="hasRows" class="mt-1.5 flex w-full text-xs font-medium text-ink-gray-8" aria-hidden="true">
+      <span v-for="seg in segments" :key="seg.key" class="min-w-0 overflow-hidden whitespace-nowrap" :style="{ width: `${seg.pct}%` }">{{ seg.text }}</span>
+    </div>
+    <p v-if="hasRows" class="mt-1 text-right text-xs text-ink-gray-6">100% = {{ formatCount(total) }}</p>
 
     <p v-if="note" class="mt-1.5 text-xs text-ink-gray-5">{{ note }}</p>
 
@@ -108,10 +110,15 @@ const legend = computed(() => [
   { key: 'issue', label: 'Issue', count: counts.value.issue, severity: 'critical' as Severity },
 ])
 
+/** Wide enough for its name and count: both; a middling slice: the count; a sliver: nothing (the legend has it). */
 const segments = computed(() =>
   legend.value
     .filter((seg) => seg.count > 0)
-    .map((seg) => ({ ...seg, pct: (seg.count / total.value) * 100 })),
+    .map((seg) => {
+      const pct = (seg.count / total.value) * 100
+      const text = pct >= 22 ? `${seg.label} ${formatCount(seg.count)}` : pct >= 8 ? formatCount(seg.count) : ''
+      return { ...seg, pct, text }
+    }),
 )
 
 const aria = computed(() => {

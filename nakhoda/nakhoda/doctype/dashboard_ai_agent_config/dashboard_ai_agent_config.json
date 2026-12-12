@@ -32,7 +32,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Dashboard Type",
-   "options": "\nSales\nRisk\nInventory\nProcurement\nFinancial\nCustomer\nGeneral\nHR\nExecutive\nTax\nMarketing\nManufacturing\nESG\nBudget Variance",
+   "options": "\nSales\nRisk\nInventory\nProcurement\nFinancial\nCustomer\nGeneral\nHR\nExecutive\nTax\nMarketing\nManufacturing\nESG\nPricing\nML\nBudget Variance",
    "reqd": 1,
    "unique": 1
   },
@@ -144,7 +144,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-10 09:00:00.000000",
+ "modified": "2026-12-11 09:00:00.000000",
  "modified_by": "Administrator",
  "module": "Nakhoda",
  "name": "Dashboard AI Agent Config",

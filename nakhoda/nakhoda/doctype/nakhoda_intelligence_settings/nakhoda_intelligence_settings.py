@@ -136,6 +136,7 @@ class NakhodaIntelligenceSettings(Document):
 		openai_oauth_expires_at: DF.Int
 		openai_oauth_refresh_token: DF.Password | None
 		openrouter_api_key: DF.Password | None
+		query_engine: DF.Literal["MariaDB", "DuckDB"]
 		refresh_schedule: DF.Literal["Disabled", "Daily", "Weekly", "Monthly"]
 		rent_cost_keywords: DF.SmallText | None
 		rent_pct_ideal: DF.Percent
@@ -147,4 +148,8 @@ class NakhodaIntelligenceSettings(Document):
 		training_pct_ideal: DF.Percent
 		training_pct_risky: DF.Percent
 		variable_cost_centers: DF.SmallText | None
+		warehouse_file: DF.Data | None
+		warehouse_fingerprint: DF.Data | None
+		warehouse_max_age_hours: DF.Int
+		warehouse_synced_at: DF.Datetime | None
 	# end: auto-generated types

@@ -35,6 +35,7 @@ import frappe
 import frappe.defaults
 from frappe.utils import cstr, get_table_name
 
+from nakhoda.intelligence import warehouse
 from nakhoda.intelligence.permissions import permitted
 
 if TYPE_CHECKING:
@@ -161,8 +162,48 @@ def _plain_equality_compiler():
     return _PlainEquality()
 
 
+def engine() -> str:
+    """``"duckdb"`` when this request reads the warehouse, else ``"mysql"``. Safe to ask
+    before ``connection()``: it answers from the same per-request decision, without
+    opening a connection."""
+    conn = getattr(frappe.local, "nakhoda_ml_ibis_conn", None)
+    if conn is not None:
+        return conn.name
+    return "duckdb" if warehouse.active_path() else "mysql"
+
+
+_DUCKDB_MEMORY_LIMIT = "2GB"
+
+
+def _warehouse_connection() -> ibis.BaseBackend | None:
+    """Read-only ibis backend on the DuckDB warehouse, or None to use MariaDB."""
+    import os
+
+    path = warehouse.active_path()
+    if not path:
+        return None
+    import ibis
+
+    try:
+        return ibis.duckdb.connect(
+            path,
+            read_only=True,
+            # MariaDB's utf8mb4 collation is case-insensitive; the dashboards rely on it.
+            default_collation="nocase",
+            memory_limit=_DUCKDB_MEMORY_LIMIT,
+            threads=min(4, os.cpu_count() or 1),
+            temp_directory=os.path.join(os.path.dirname(path), "spill"),
+        )
+    except Exception:
+        # A file that vanished or is corrupt must not take the dashboards down.
+        frappe.log_error(title="Nakhoda warehouse: cannot open, using MariaDB")
+        warehouse.use_mysql()
+        return None
+
+
 def connection() -> ibis.BaseBackend:
-    """Ibis backend bound to the current site's own MariaDB database.
+    """Ibis backend for the current request: the DuckDB warehouse when it is enabled
+    and fresh, otherwise the site's own MariaDB database.
 
     Cached on ``frappe.local`` for the life of the request: connecting is a
     real TCP handshake + auth round trip, and a single dashboard request
@@ -170,24 +211,26 @@ def connection() -> ibis.BaseBackend:
     (not once per table) matters.
     """
     if getattr(frappe.local, "nakhoda_ml_ibis_conn", None) is None:
-        import ibis
+        conn = _warehouse_connection()
+        if conn is None:
+            import ibis
 
-        conf = frappe.conf
-        conn = ibis.mysql.connect(
-            host=conf.get("db_host") or "127.0.0.1",
-            port=int(conf.get("db_port") or 3306),
-            user=conf.get("db_user") or conf.get("db_name"),
-            password=conf.get("db_password"),
-            database=conf.get("db_name"),
-            charset="utf8mb4",
-        )
-        conn.compiler = _plain_equality_compiler()
-        # MariaDB's "lateral derived" plan re-runs a grouped subquery once per
-        # outer row; for ``with_paid_date`` that was 13 s against 0.4 s for a
-        # plain materialisation of the same join. Session-scoped, this
-        # connection only.
-        conn.raw_sql("SET SESSION optimizer_switch='split_materialized=off'").close()
-        conn.get_schema = _cached_get_schema(conn.get_schema, conf.get("db_name"))
+            conf = frappe.conf
+            conn = ibis.mysql.connect(
+                host=conf.get("db_host") or "127.0.0.1",
+                port=int(conf.get("db_port") or 3306),
+                user=conf.get("db_user") or conf.get("db_name"),
+                password=conf.get("db_password"),
+                database=conf.get("db_name"),
+                charset="utf8mb4",
+            )
+            conn.compiler = _plain_equality_compiler()
+            # MariaDB's "lateral derived" plan re-runs a grouped subquery once per
+            # outer row; for ``with_paid_date`` that was 13 s against 0.4 s for a
+            # plain materialisation of the same join. Session-scoped, this
+            # connection only.
+            conn.raw_sql("SET SESSION optimizer_switch='split_materialized=off'").close()
+            conn.get_schema = _cached_get_schema(conn.get_schema, conf.get("db_name"))
         frappe.local.nakhoda_ml_ibis_conn = conn
         _cache_compiled_sql()
         use_pyarrow_materialization()
@@ -247,7 +290,7 @@ def t(doctype: str, extra_columns: tuple[str, ...] = ()) -> ir.Table:
     if cache is None:
         cache = frappe.local.nakhoda_ml_tables = {}
 
-    key = (frappe.session.user, doctype, extra_columns)
+    key = (frappe.session.user, doctype, extra_columns, engine())
     if key not in cache:
         cache[key] = permitted(
             connection().table(get_table_name(doctype)), doctype, extra_columns=extra_columns
@@ -284,18 +327,10 @@ def base_currency(company: str | None, default: str = "USD") -> str:
 
 
 def plain_money(value: float, currency: str | None) -> str:
-    """Currency text for narrative prose, matching the frontend's
-    `formatMoney` (en-US grouping, currency symbol prefix, 0 decimals)
-    instead of `frappe.utils.fmt_money`'s site `number_format`, because the
-    same figure also renders as a `KpiCard` via `formatMoney` on the dashboard.
-    """
-    symbol = (
-        frappe.db.get_value("Currency", currency, "symbol", cache=True)
-        if currency
-        else None
-    ) or (currency or "")
-    sign = "-" if value < 0 else ""
-    return f"{sign}{symbol}{abs(value):,.0f}"
+    """Currency text for narrative prose: the currency's standard format, same as the dashboards."""
+    from nakhoda.intelligence.tab_briefs import money
+
+    return money(value, currency)
 
 
 def rows(expr) -> list[dict]:
@@ -379,7 +414,7 @@ def gl_ledger(company: str | None) -> ir.Table:
     cache = getattr(frappe.local, "nakhoda_gl_ledger", None)
     if cache is None:
         cache = frappe.local.nakhoda_gl_ledger = {}
-    key = (frappe.session.user, company or "")
+    key = (frappe.session.user, company or "", engine())
     if key in cache:
         return cache[key]
 
@@ -390,9 +425,16 @@ def gl_ledger(company: str | None) -> ir.Table:
     )
     narrow = joined.select(*[joined[c] for c in (*_LEDGER_COLUMNS, *_LEDGER_ACCOUNT_COLUMNS)])
     conn = connection()
+    mysql = conn.name == "mysql"
+    quote = "`" if mysql else '"'
     name = "_nakhoda_gl_" + hashlib.sha1(repr(key).encode()).hexdigest()[:10]
-    conn.raw_sql(f"DROP TEMPORARY TABLE IF EXISTS `{name}`").close()
-    conn.raw_sql(f"CREATE TEMPORARY TABLE `{name}` AS {conn.compile(narrow)}").close()
+    if mysql:
+        conn.raw_sql(f"DROP TEMPORARY TABLE IF EXISTS `{name}`").close()
+    # DuckDB's `raw_sql` returns the connection itself: closing it would close the warehouse.
+    create = "TEMPORARY TABLE" if mysql else "OR REPLACE TEMP TABLE"
+    cursor = conn.raw_sql(f"CREATE {create} {quote}{name}{quote} AS {conn.compile(narrow)}")
+    if mysql:
+        cursor.close()
     cache[key] = conn.table(name)
     return cache[key]
 

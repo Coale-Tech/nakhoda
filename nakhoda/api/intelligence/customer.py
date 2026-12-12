@@ -431,10 +431,10 @@ def get_customer_detail(metric: str, filters: str) -> dict:
         db_filters = _in_window({"docstatus": 1, "is_return": 0}, default="12m")
         if company:
             db_filters["company"] = company
-        kw = dict(filters=db_filters, group_by="customer", ignore_permissions=False)
+        kw = dict(filters=db_filters, group_by="customer, customer_name", ignore_permissions=False)
         rows = frappe.get_list(
             "Sales Invoice",
-            fields=["customer", {"SUM": "base_net_total", "as": "revenue"}, {"COUNT": "name", "as": "invoices"}],
+            fields=["customer", "customer_name", {"SUM": "base_net_total", "as": "revenue"}, {"COUNT": "name", "as": "invoices"}],
             order_by="revenue desc", start=start, page_length=page_size, **kw,
         )
         return {
@@ -490,7 +490,7 @@ def get_customer_detail(metric: str, filters: str) -> dict:
         rows = frappe.get_list(
             "Sales Invoice",
             filters=db_filters,
-            fields=["name", "customer", "posting_date", "base_net_total", "base_grand_total", "outstanding_amount"],
+            fields=["name", "customer", "customer_name", "posting_date", "base_net_total", "base_grand_total", "outstanding_amount"],
             start=start, page_length=page_size, order_by=order_by,
             ignore_permissions=False,
         )

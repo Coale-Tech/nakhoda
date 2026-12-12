@@ -1,192 +1,205 @@
 <template>
 	<div class="space-y-6">
-		<!-- Forex Summary -->
-		<div class="grid grid-cols-1 md:grid-cols-4 gap-4">
-			<!--
-				Drills to the foreign-currency accounts behind the figure. The table
-				below answers "which currencies"; this answers "which accounts",
-				which is the step needed before anyone can act on it.
-			-->
-			<div
-				class="bg-surface-white rounded-lg p-4 border border-outline-gray-1 cursor-pointer hover:bg-surface-gray-1 transition-colors"
-				:tabindex="0"
-				role="button"
-				@click="drillDown.open(finEndpoint, 'Foreign Currency Accounts', { metric: 'forex_exposure' })"
-				@keydown.enter="drillDown.open(finEndpoint, 'Foreign Currency Accounts', { metric: 'forex_exposure' })"
-				@keydown.space.prevent="drillDown.open(finEndpoint, 'Foreign Currency Accounts', { metric: 'forex_exposure' })"
-			>
-				<div class="text-sm text-ink-gray-6">Net Forex Exposure</div>
-				<div class="text-xl font-bold"
-					 :class="deltaInk(data.net_exposure_base, { higherIsBetter: true })">
-					{{ formatCurrency(Math.abs(data.net_exposure_base || 0), currency) }}
-				</div>
-				<div class="text-sm text-ink-gray-6">
-					{{ !data.net_exposure_base ? 'No open position' : data.net_exposure_base > 0 ? 'Long (Net Receivable)' : 'Short (Net Payable)' }}
-				</div>
-			</div>
-			<div class="bg-surface-white rounded-lg p-4 border border-outline-gray-1">
-				<div class="text-sm text-ink-gray-6">Foreign Receivables</div>
-				<div class="text-xl font-bold text-ink-gray-9">{{ formatCurrency(data.total_receivable_base || 0, currency) }}</div>
-				<div class="text-sm text-ink-gray-6">In base currency ({{ currency }})</div>
-			</div>
-			<div class="bg-surface-white rounded-lg p-4 border border-outline-gray-1">
-				<div class="text-sm text-ink-gray-6">Foreign Payables</div>
-				<div class="text-xl font-bold text-ink-gray-9">{{ formatCurrency(data.total_payable_base || 0, currency) }}</div>
-				<div class="text-sm text-ink-gray-6">In base currency ({{ currency }})</div>
-			</div>
-			<div class="bg-surface-white rounded-lg p-4 border border-outline-gray-1">
-				<div class="text-sm text-ink-gray-6">Unrealized P&L</div>
-				<div class="text-xl font-bold"
-					 :class="deltaInk(data.net_unrealized, { higherIsBetter: true })">
-					{{ formatCurrency(data.net_unrealized || 0, currency) }}
-				</div>
-				<div class="text-sm text-ink-gray-6">From rate changes</div>
-			</div>
+		<StatStrip v-if="data.exposure_summary?.length" :items="stripItems" :currency="currency" />
+
+		<!-- No open foreign currency invoice: every tile and both tables would be empty, so one line says so. -->
+		<div v-else class="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2 text-sm text-ink-gray-7">
+			<p>No open foreign currency invoice, so there is no exposure or at-risk invoice to show.</p>
+			<button
+				type="button"
+				class="font-medium text-accent-strong underline underline-offset-2"
+				@click="drillDown.open(finEndpoint, 'Foreign currency accounts', { metric: 'forex_exposure' })"
+			>View foreign currency accounts</button>
 		</div>
 
 		<!-- Exposure by Currency -->
-		<div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-			<SectionHeader variant="caption" title="Forex Exposure by Currency" :level="3" />
-			<div class="mt-4 overflow-x-auto">
-				<table class="min-w-full" v-if="data.exposure_summary?.length">
-					<thead>
-						<tr class="bg-surface-gray-1">
-							<th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Currency</th>
-							<th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Receivable</th>
-							<th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Payable</th>
-							<th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Net Exposure</th>
-							<th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Rate</th>
-							<th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Value ({{ currency }})</th>
-							<th scope="col" class="px-4 py-3 text-center text-xs font-medium text-ink-gray-6 uppercase">Position</th>
-						</tr>
-					</thead>
-					<tbody class="divide-y divide-outline-gray-1">
-						<tr v-for="exp in data.exposure_summary" :key="exp.currency">
-							<td class="px-4 py-3 font-medium text-ink-gray-9">{{ exp.currency }}</td>
-							<td class="px-4 py-3 text-right text-sm text-ink-gray-9">
-								{{ formatForeignCurrency(exp.receivable, exp.currency) }}
-							</td>
-							<td class="px-4 py-3 text-right text-sm text-ink-gray-9">
-								{{ formatForeignCurrency(exp.payable, exp.currency) }}
-							</td>
-							<td class="px-4 py-3 text-right text-sm font-medium"
-								:class="deltaInk(exp.net_exposure, { higherIsBetter: true })">
-								{{ formatForeignCurrency(exp.net_exposure, exp.currency) }}
-							</td>
-							<td class="px-4 py-3 text-right text-sm text-ink-gray-6">{{ exp.current_rate }}</td>
-							<td class="px-4 py-3 text-right text-sm font-bold"
-								:class="deltaInk(exp.net_exposure_base, { higherIsBetter: true })">
-								{{ formatCurrency(exp.net_exposure_base, currency) }}
-							</td>
-							<td class="px-4 py-3 text-center">
-								<Badge v-bind="severityBadge(exp.position === 'Long' ? 'none' : 'medium')"
-									   :label="exp.position" size="sm" />
-							</td>
-						</tr>
-					</tbody>
-				</table>
-				<div v-else class="text-center py-8 text-ink-gray-6">
-					No foreign currency exposure
-				</div>
-			</div>
+		<div v-if="data.exposure_summary?.length" class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
+			<SectionHeader variant="caption" title="Forex exposure by currency" hint="Foreign currency per row; value in base currency" :level="2">
+				<template #actions>
+					<button
+						type="button"
+						class="text-sm font-medium text-accent-strong underline underline-offset-2"
+						@click="drillDown.open(finEndpoint, 'Foreign currency accounts', { metric: 'forex_exposure' })"
+					>View foreign currency accounts</button>
+				</template>
+			</SectionHeader>
+			<ScrollX class="mt-4" label="Forex exposure by currency">
+				<List v-if="data.exposure_summary?.length"
+					:columns="['6rem', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', '6rem', 'minmax(0,1fr)', '6rem']"
+					class="list-row-px-3 w-full min-w-[52rem]" aria-label="Forex exposure by currency">
+					<ListHeader>
+						<ListHeaderCell>Currency</ListHeaderCell>
+						<ListHeaderCell class="justify-end">Receivable</ListHeaderCell>
+						<ListHeaderCell class="justify-end">Payable</ListHeaderCell>
+						<ListHeaderCell class="justify-end">Net exposure</ListHeaderCell>
+						<ListHeaderCell class="justify-end">Rate</ListHeaderCell>
+						<ListHeaderCell class="justify-end">Value ({{ currency }})</ListHeaderCell>
+						<ListHeaderCell class="justify-center">Position</ListHeaderCell>
+					</ListHeader>
+					<ListRows :items="data.exposure_summary" row-key="currency">
+						<template #default="{ item: exp, value }">
+							<ListRow :value="value" class="min-h-10 py-1.5">
+								<ListCell class="font-medium text-ink-gray-9">{{ exp.currency }}</ListCell>
+								<ListCell class="justify-end text-sm tabular-nums text-ink-gray-9">
+									{{ formatCurrency(exp.receivable, exp.currency, { compact: true }) }}
+								</ListCell>
+								<ListCell class="justify-end text-sm tabular-nums text-ink-gray-9">
+									{{ formatCurrency(exp.payable, exp.currency, { compact: true }) }}
+								</ListCell>
+								<ListCell class="justify-end text-sm font-medium tabular-nums text-ink-gray-9">
+									{{ formatCurrency(exp.net_exposure, exp.currency, { compact: true }) }}
+								</ListCell>
+								<ListCell class="justify-end text-sm tabular-nums text-ink-gray-7">{{ exp.current_rate }}</ListCell>
+								<ListCell class="justify-end text-sm font-bold tabular-nums text-ink-gray-9">
+									{{ formatCurrency(exp.net_exposure_base, currency, { compact: true }) }}
+								</ListCell>
+								<ListCell class="justify-center">
+									<span class="text-ink-gray-7">{{ exp.position }}</span>
+								</ListCell>
+							</ListRow>
+						</template>
+					</ListRows>
+				</List>
+			</ScrollX>
+			<p v-if="!data.at_risk_invoices?.length" class="mt-3 text-sm text-ink-gray-7">No foreign currency invoice is at risk.</p>
 		</div>
 
 		<!-- At-Risk Invoices -->
-		<div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-			<SectionHeader variant="caption" :title="`At-Risk Foreign Currency Invoices (${data.at_risk_invoices?.length || 0})`" :level="3" />
-			<div class="mt-4 overflow-x-auto">
-				<table class="min-w-full" v-if="data.at_risk_invoices?.length">
-					<thead>
-						<tr class="bg-surface-gray-1">
-							<th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Type</th>
-							<th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Invoice</th>
-							<th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Party</th>
-							<th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Currency</th>
-							<th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Outstanding</th>
-							<th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Rate</th>
-							<th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Due Date</th>
-							<th scope="col" class="px-4 py-3 text-center text-xs font-medium text-ink-gray-6 uppercase">Status</th>
-						</tr>
-					</thead>
-					<tbody class="divide-y divide-outline-gray-1">
-						<tr v-for="invoice in data.at_risk_invoices" :key="invoice.name">
-							<td class="px-4 py-3 text-sm">
-								<Badge v-bind="severityBadge(invoice.doctype === 'Sales Invoice' ? 'none' : 'medium')"
-									   :label="invoice.doctype === 'Sales Invoice' ? 'AR' : 'AP'" size="sm" />
-							</td>
-							<td class="px-4 py-3 font-medium text-ink-gray-9 cursor-pointer hover:underline"
+		<div v-if="data.at_risk_invoices?.length" class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
+			<SectionHeader variant="caption" :title="`At-risk foreign currency invoices (${data.at_risk_invoices?.length || 0})`" :level="2">
+				<template #actions>
+					<button
+						v-if="(data.at_risk_invoices?.length || 0) > INVOICE_CAP"
+						type="button"
+						class="text-sm font-medium text-accent-strong underline underline-offset-2"
+						@click="showAllInvoices = !showAllInvoices"
+					>{{ showAllInvoices ? 'Show top 5' : `Show all ${data.at_risk_invoices?.length}` }}</button>
+				</template>
+			</SectionHeader>
+			<ScrollX class="mt-4" label="At-risk foreign currency invoices">
+				<List v-if="data.at_risk_invoices?.length"
+					:columns="['4rem', '10rem', 'minmax(0,1fr)', '5rem', 'minmax(0,1fr)', '5rem', '6.5rem', '9rem']"
+					class="list-row-px-3 w-full min-w-[60rem]" aria-label="At-risk foreign currency invoices">
+					<ListHeader>
+						<ListHeaderCell>Type</ListHeaderCell>
+						<ListHeaderCell>Invoice</ListHeaderCell>
+						<ListHeaderCell>Party</ListHeaderCell>
+						<ListHeaderCell>Currency</ListHeaderCell>
+						<ListHeaderCell class="justify-end">Outstanding</ListHeaderCell>
+						<ListHeaderCell class="justify-end">Rate</ListHeaderCell>
+						<ListHeaderCell>Due date</ListHeaderCell>
+						<ListHeaderCell class="justify-center">Status</ListHeaderCell>
+					</ListHeader>
+					<ListRows :items="visibleInvoices" row-key="name">
+						<template #default="{ item: invoice, value }">
+							<ListRow :value="value" class="min-h-10 py-1.5"
 								@click="openDocument(invoice.doctype, invoice.name)">
-								{{ invoice.name }}
-							</td>
-							<td class="px-4 py-3 text-sm text-ink-gray-9">{{ invoice.party }}</td>
-							<td class="px-4 py-3 text-sm font-medium text-ink-gray-6">{{ invoice.currency }}</td>
-							<td class="px-4 py-3 text-right text-sm font-medium text-ink-gray-9">
-								{{ formatForeignCurrency(invoice.outstanding_amount, invoice.currency) }}
-							</td>
-							<td class="px-4 py-3 text-right text-sm text-ink-gray-6">{{ invoice.conversion_rate }}</td>
-							<td class="px-4 py-3 text-sm text-ink-gray-6">{{ formatDate(invoice.due_date) }}</td>
-							<td class="px-4 py-3 text-center">
-								<Badge v-bind="severityBadge(invoice.days_to_due < 0 ? 'high' : 'medium')"
-									   :label="invoice.days_to_due < 0 ? `${Math.abs(invoice.days_to_due)}d overdue` : `${invoice.days_to_due}d to due`"
-									   size="sm" />
-							</td>
-						</tr>
-					</tbody>
-				</table>
-				<div v-else class="text-center py-8 text-ink-gray-6">
-					No at-risk foreign currency invoices
-				</div>
-			</div>
+								<ListCell class="text-sm">
+									<span class="text-ink-gray-7">{{ invoice.doctype === 'Sales Invoice' ? 'AR' : 'AP' }}</span>
+								</ListCell>
+								<ListCell class="font-medium text-ink-gray-9"><span class="truncate">{{ invoice.name }}</span></ListCell>
+								<ListCell class="text-sm text-ink-gray-9"><span class="truncate">{{ invoice.party_name || invoice.party }}</span></ListCell>
+								<ListCell class="text-sm font-medium text-ink-gray-7">{{ invoice.currency }}</ListCell>
+								<ListCell class="justify-end text-sm font-medium tabular-nums text-ink-gray-9">
+									{{ formatCurrency(invoice.outstanding_amount, invoice.currency, { compact: true }) }}
+								</ListCell>
+								<ListCell class="justify-end text-sm tabular-nums text-ink-gray-7">{{ invoice.conversion_rate }}</ListCell>
+								<ListCell class="text-sm text-ink-gray-7">{{ formatDate(invoice.due_date) }}</ListCell>
+								<ListCell class="justify-center">
+									<Badge v-bind="severityBadge(invoice.days_to_due < 0 ? 'high' : 'medium')"
+										   :label="invoice.days_to_due < 0 ? `${fmtDays(Math.abs(invoice.days_to_due))} overdue` : `due in ${fmtDays(invoice.days_to_due)}`"
+										   size="sm" />
+								</ListCell>
+							</ListRow>
+						</template>
+					</ListRows>
+				</List>
+			</ScrollX>
 		</div>
 
 		<!-- Realised forex gain / loss, from settled foreign currency entries -->
 		<div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-			<SectionHeader variant="caption" title="Realised Forex Gain / Loss · Last 12 Months" :level="3" />
-			<div class="mt-4 overflow-x-auto">
-				<table class="min-w-full" v-if="data.realized_forex_trend?.length">
-					<thead>
-						<tr class="bg-surface-gray-1">
-							<th scope="col" class="px-4 py-3 text-left text-xs font-medium text-ink-gray-6 uppercase">Period</th>
-							<th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Gain</th>
-							<th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Loss</th>
-							<th scope="col" class="px-4 py-3 text-right text-xs font-medium text-ink-gray-6 uppercase">Net</th>
-						</tr>
-					</thead>
-					<tbody class="divide-y divide-outline-gray-1">
-						<tr v-for="row in data.realized_forex_trend" :key="row.period">
-							<td class="px-4 py-3 text-sm text-ink-gray-9">{{ formatPeriod(row.period) }}</td>
-							<td class="px-4 py-3 text-right text-sm text-ink-gray-9">{{ formatCurrency(row.forex_gain, currency) }}</td>
-							<td class="px-4 py-3 text-right text-sm text-ink-gray-9">{{ formatCurrency(row.forex_loss, currency) }}</td>
-							<td class="px-4 py-3 text-right text-sm font-bold"
-								:class="deltaInk(row.forex_gain - row.forex_loss, { higherIsBetter: true })">
-								{{ formatCurrency(row.forex_gain - row.forex_loss, currency) }}
-							</td>
-						</tr>
-					</tbody>
-				</table>
-				<div v-else class="text-center py-8 text-ink-gray-6">
+			<SectionHeader variant="caption" title="Realised forex gain and loss by month" :hint="`${currency}; last 12 months`" :level="2" />
+			<ScrollX class="mt-4" label="Realised forex gain and loss">
+				<List v-if="data.realized_forex_trend?.length" :columns="['8rem', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)']"
+					class="list-row-px-3 w-full" aria-label="Realised forex gain and loss, last 12 months">
+					<ListHeader>
+						<ListHeaderCell>Period</ListHeaderCell>
+						<ListHeaderCell class="justify-end">Gain</ListHeaderCell>
+						<ListHeaderCell class="justify-end">Loss</ListHeaderCell>
+						<ListHeaderCell class="justify-end">Net</ListHeaderCell>
+					</ListHeader>
+					<ListRows :items="data.realized_forex_trend" row-key="period">
+						<template #default="{ item: row, value }">
+							<ListRow :value="value" class="min-h-10 py-1.5">
+								<ListCell class="text-sm text-ink-gray-9">{{ formatPeriod(row.period) }}</ListCell>
+								<ListCell class="justify-end text-sm tabular-nums text-ink-gray-9">{{ formatCurrency(row.forex_gain, currency) }}</ListCell>
+								<ListCell class="justify-end text-sm tabular-nums text-ink-gray-9">{{ formatCurrency(row.forex_loss, currency) }}</ListCell>
+								<ListCell class="justify-end text-sm font-bold tabular-nums text-ink-gray-9">
+									{{ formatCurrency(row.forex_gain - row.forex_loss, currency) }}
+								</ListCell>
+							</ListRow>
+						</template>
+					</ListRows>
+				</List>
+				<div v-else class="text-center py-8 text-ink-gray-7">
 					No realised forex entries in this period
 				</div>
-			</div>
+			</ScrollX>
 		</div>
+
+		<TabSource :sources="['Sales Invoice', 'Purchase Invoice', 'ERPNext General Ledger (exchange gain and loss accounts)']" footnote="Long is a net receivable, short a net payable. Exposure is open foreign currency invoices." />
 	</div>
 </template>
 
 <script setup lang="ts">
+import { computed, ref } from 'vue'
 import { Badge } from 'frappe-ui'
+import { List, ListCell, ListHeader, ListHeaderCell, ListRow, ListRows } from 'frappe-ui/list'
 import SectionHeader from '../SectionHeader.vue'
+import ScrollX from './ScrollX.vue'
+import TabSource from './TabSource.vue'
+import StatStrip, { type StatItem } from '../StatStrip.vue'
 import type { useDrillDown } from '../../composables/useDrillDown'
-import { deltaInk, severityBadge } from '../../utils/status'
-import { formatForeignCurrency, formatDate, formatPeriod } from './format'
-import { formatMoney as formatCurrency } from '../../utils/format'
+import { severityBadge } from '../../utils/status'
+import { formatDate, formatPeriod } from './format'
+import { formatMoney as formatCurrency, fmtDays } from '../../utils/format'
 import type { ForexData } from './types'
 
-defineProps<{
+const props = defineProps<{
 	data: ForexData
 	currency: string
 	finEndpoint: string
 	drillDown: ReturnType<typeof useDrillDown>
 }>()
+
+const stripItems = computed<StatItem[]>(() => {
+	const net = props.data.net_exposure_base
+	const unrealised = props.data.net_unrealized
+	return [
+		{
+			label: 'Net forex exposure',
+			amount: Math.abs(net || 0),
+			sublabel: !net ? 'No open position' : net > 0 ? 'Long (net receivable)' : 'Short (net payable)',
+			tone: net && net < 0 ? 'neg' : undefined,
+		},
+		{ label: 'Foreign receivables', amount: props.data.total_receivable_base || 0, sublabel: `In base currency (${props.currency})` },
+		{ label: 'Foreign payables', amount: props.data.total_payable_base || 0, sublabel: `In base currency (${props.currency})` },
+		{
+			label: 'Unrealised gain or loss',
+			amount: unrealised || 0,
+			sublabel: 'From rate changes',
+			tone: unrealised && unrealised < 0 ? 'neg' : undefined,
+		},
+	]
+})
+
+const INVOICE_CAP = 5
+const showAllInvoices = ref(false)
+const visibleInvoices = computed(() => {
+	const rows = props.data.at_risk_invoices ?? []
+	return showAllInvoices.value ? rows : rows.slice(0, INVOICE_CAP)
+})
 
 const openDocument = (doctype: string, name: string) => {
 	window.open(`/app/${doctype.toLowerCase().replace(/ /g, '-')}/${name}`, '_blank')

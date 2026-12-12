@@ -122,7 +122,7 @@ class PaymentPrediction:
             }
 
         predictions = [self._score_invoice(row, history) for row in outstanding]
-        predictions.sort(key=lambda p: p["risk_score"], reverse=True)
+        predictions.sort(key=lambda p: (-p["risk_score"], p["invoice_id"]))
 
         summary = {
             "total_outstanding": float(sum(p["outstanding_amount"] for p in predictions)),
@@ -189,7 +189,7 @@ class PaymentPrediction:
                 "due_date",
                 "days_overdue",
             )
-            .order_by("due_date")
+            .order_by(["due_date", "invoice_id"])
             .execute()
         )
         return [dict(r) for r in df.to_dict(orient="records")]

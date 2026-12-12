@@ -1,31 +1,17 @@
 <!--
-  Loading placeholder shaped like the content it replaces.
-
-  frappe-ui 0.1.142 ships no Skeleton component (Spinner and LoadingIndicator
-  only), so this is the local stand-in. Caller sets the dimensions:
+  Loading placeholder shaped like the content it replaces. Caller sets the
+  dimensions:
 
     <SkeletonBlock class="h-7 w-28" />
 
-  Respects prefers-reduced-motion: the pulse is dropped, the placeholder stays.
+  `skeleton-block` is kept as a stable hook for specs and callers. frappe-ui's
+  Skeleton pulses unconditionally, so the pulse is dropped under
+  prefers-reduced-motion here; the placeholder itself stays.
 -->
 <template>
-  <div class="skeleton-block rounded bg-surface-gray-2" aria-hidden="true" />
+  <Skeleton class="skeleton-block rounded-4 motion-reduce:animate-none" />
 </template>
 
-<style scoped>
-.skeleton-block {
-	animation: skeleton-pulse 1.6s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-}
-
-@keyframes skeleton-pulse {
-	50% {
-		opacity: 0.45;
-	}
-}
-
-@media (prefers-reduced-motion: reduce) {
-	.skeleton-block {
-		animation: none;
-	}
-}
-</style>
+<script setup lang="ts">
+import { Skeleton } from 'frappe-ui'
+</script>

@@ -90,7 +90,7 @@ def get_risk_detail(metric: str, filters: str) -> dict:
         rows = frappe.get_list(
             "Sales Invoice",
             filters=db_filters,
-            fields=["name", "customer", "posting_date", "due_date", "outstanding_amount"],
+            fields=["name", "customer", "customer_name", "posting_date", "due_date", "outstanding_amount"],
             start=start, page_length=page_size, order_by="due_date asc",
             ignore_permissions=False,
         )
@@ -120,7 +120,7 @@ def get_risk_detail(metric: str, filters: str) -> dict:
         rows = frappe.get_list(
             "Purchase Invoice",
             filters=db_filters,
-            fields=["name", "supplier", "posting_date", "due_date", "outstanding_amount"],
+            fields=["name", "supplier", "supplier_name", "posting_date", "due_date", "outstanding_amount"],
             start=start, page_length=page_size, order_by="due_date asc",
             ignore_permissions=False,
         )

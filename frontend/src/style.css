@@ -5,14 +5,6 @@
    or type value is declared in this repo any more. */
 @import "frappe-ui/style.css";
 
-/* The List family's structural grid rules (`[data-slot="list-row"]`'s
-   `display:grid` + `--list-columns` tracks) ship as their own CSS entry.
-   `frappe-ui/list`'s barrel does `import './style.css'` itself, but that
-   import does not survive this build (the package is in `optimizeDeps.exclude`
-   and its barrel is a side-effect-free re-export), so the rules were absent
-   and every table row stacked its cells. Import the published entry directly. */
-@import "frappe-ui/list-style.css";
-
 /* The intelligence dashboards' `--app-*` tokens and the few global rules their
    frappe-ui overrides need (tab contrast, chart min-width, reduced motion). */
 @import "./intelligence/styles.css";
@@ -24,5 +16,13 @@
 	body,
 	#app {
 		height: 100%;
+	}
+
+	/* The app root paints `bg-surface-base`, but the document behind it did not, so
+	   overscroll and a focus-scroll past the root showed a white strip (in the dark
+	   theme too). Same token as the root, so both themes match. */
+	html,
+	body {
+		background-color: var(--surface-base);
 	}
 }

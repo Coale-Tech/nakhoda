@@ -276,7 +276,7 @@ def get_sales_detail(metric: str, filters: str) -> dict:
         rows = frappe.get_list(
             "Sales Invoice",
             filters=db_filters,
-            fields=["name", "customer", "posting_date", "base_net_total", "territory"],
+            fields=["name", "customer", "customer_name", "posting_date", "base_net_total", "territory"],
             start=start, page_length=page_size, order_by="posting_date desc",
             ignore_permissions=False,
         )
@@ -300,7 +300,7 @@ def get_sales_detail(metric: str, filters: str) -> dict:
         rows = frappe.get_list(
             "Sales Order",
             filters=db_filters,
-            fields=["name", "customer", "transaction_date", "delivery_date", "base_grand_total", "status"],
+            fields=["name", "customer", "customer_name", "transaction_date", "delivery_date", "base_grand_total", "status"],
             start=start, page_length=page_size, order_by="transaction_date desc",
             ignore_permissions=False,
         )
@@ -328,7 +328,7 @@ def get_sales_detail(metric: str, filters: str) -> dict:
         rows = frappe.get_list(
             "Sales Invoice",
             filters=db_filters,
-            fields=["name", "customer", "territory", "posting_date", "base_net_total"],
+            fields=["name", "customer", "customer_name", "territory", "posting_date", "base_net_total"],
             start=start, page_length=page_size, order_by="posting_date desc",
             ignore_permissions=False,
         )
@@ -400,7 +400,7 @@ def get_sales_detail(metric: str, filters: str) -> dict:
         rows = frappe.get_list(
             "Sales Invoice",
             filters=db_filters,
-            fields=["name", "customer", "posting_date", "base_net_total", "territory"],
+            fields=["name", "customer", "customer_name", "posting_date", "base_net_total", "territory"],
             start=start, page_length=page_size, order_by="posting_date desc",
             ignore_permissions=False,
         )
@@ -424,7 +424,7 @@ def get_sales_detail(metric: str, filters: str) -> dict:
         rows = frappe.get_list(
             "Sales Invoice",
             filters=db_filters,
-            fields=["name", "customer", "posting_date", "base_grand_total", "outstanding_amount", "territory"],
+            fields=["name", "customer", "customer_name", "posting_date", "base_grand_total", "outstanding_amount", "territory"],
             start=start, page_length=page_size, order_by="posting_date desc",
             ignore_permissions=False,
         )
@@ -451,7 +451,7 @@ def get_sales_detail(metric: str, filters: str) -> dict:
         rows = frappe.get_list(
             "Sales Order",
             filters=db_filters,
-            fields=["name", "customer", "transaction_date", "delivery_date", "base_grand_total", "per_delivered", "status"],
+            fields=["name", "customer", "customer_name", "transaction_date", "delivery_date", "base_grand_total", "per_delivered", "status"],
             start=start, page_length=page_size, order_by="transaction_date desc",
             ignore_permissions=False,
         )
@@ -491,7 +491,7 @@ def get_sales_detail(metric: str, filters: str) -> dict:
         rows = frappe.get_list(
             "Sales Invoice",
             filters=db_filters,
-            fields=["name", "customer", "posting_date", "base_net_total", "territory"],
+            fields=["name", "customer", "customer_name", "posting_date", "base_net_total", "territory"],
             start=start, page_length=page_size, order_by="posting_date desc",
             ignore_permissions=False,
         )

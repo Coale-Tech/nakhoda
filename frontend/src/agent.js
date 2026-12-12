@@ -1,5 +1,6 @@
 import { computed, ref } from "vue";
 import { useCall } from "frappe-ui";
+import { fmtInt, formatCount } from "./intelligence/utils/format";
 
 /**
  * Ask against `nakhoda.api.agent.ask` and `get_answer` (`nakhoda/ai/ask.py`): the question runs
@@ -63,6 +64,15 @@ function describeOp(op) {
  */
 const PREVIEW_ROWS = 100;
 
+// Years, ids and codes are numbers that are not quantities: "2,026" is wrong.
+const IDENTIFIER_COLUMN = /year|fiscal|\bid\b|_id$|code|number|phone|zip|pin/i;
+
+/** Numbers group their thousands (IBCS SI 1.2); text, and ids/years/codes, are shown as sent. */
+function cellText(value, identifier) {
+	if (identifier || typeof value !== "number") return String(value);
+	return Number.isInteger(value) ? fmtInt(value) : formatCount(value, { decimals: 2 });
+}
+
 /**
  * `displayNames` is `nakhoda.agent.charts.semantics`' second return value -
  * Frappe's own field labels, keyed by column. A `summarize` result names its
@@ -76,9 +86,11 @@ function buildTable(columns, rows, displayNames = {}) {
 	const shown = rows.slice(0, PREVIEW_ROWS);
 	// Numeric alignment is decided from the rendered slice: it is what a reader
 	// can see line up, and scanning 100 rows costs nothing on the main thread.
-	const isNumericColumn = columns.map(
-		(c) => shown.length > 0 && shown.every((r) => typeof r[c] === "number"),
-	);
+	// A null is a gap in the column, not a reason to stop calling it numeric.
+	const isNumericColumn = columns.map((c) => {
+		const present = shown.filter((r) => r[c] !== null && r[c] !== undefined);
+		return present.length > 0 && present.every((r) => typeof r[c] === "number");
+	});
 	return {
 		columns: columns.map((c, i) => ({
 			label: displayNames[c] || c,
@@ -86,7 +98,7 @@ function buildTable(columns, rows, displayNames = {}) {
 		})),
 		rows: shown.map((r) => ({
 			cells: columns.map((c) => ({
-				text: r[c] === null || r[c] === undefined ? "\u2014" : String(r[c]),
+				text: r[c] === null || r[c] === undefined ? "\u2014" : cellText(r[c], IDENTIFIER_COLUMN.test(c)),
 			})),
 		})),
 		total: rows.length,
@@ -133,7 +145,7 @@ function buildTurn(id, question, ask, seconds) {
 		text: ask.text || undefined,
 		metric: hasResult
 			? {
-					value: String(rowCount),
+					value: fmtInt(rowCount),
 					caption: `${plural(columns.length, "column")} \u00b7 ${elapsed}${
 						ask.truncated ? " \u00b7 truncated" : ""
 					}`,

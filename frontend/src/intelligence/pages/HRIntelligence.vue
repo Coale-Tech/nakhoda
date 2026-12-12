@@ -1,28 +1,30 @@
 <script setup lang="ts">
 defineOptions({ name: 'HRIntelligence' })
-import { Badge, Button, Tabs } from 'frappe-ui'
+import { Tabs } from 'frappe-ui'
 import { computed, ref } from 'vue'
-import {
-  Users, UserMinus, DollarSign, Building2,
-  Target, Zap, PieChart, AlertTriangle,
-} from 'lucide-vue-next'
+import { useRoute } from 'vue-router'
+import { Users } from 'lucide-vue-next'
 import { useIntelligenceDashboard } from '../composables/useIntelligenceDashboard'
-import {
-  severityBadge, deltaInk, deltaGlyph, ragSeverity, scoreSeverity,
-  type Severity,
-} from '../utils/status'
-import { formatCount, formatMoney, formatPercent, NO_VALUE } from '../utils/format'
+import { prioritySeverity, ragSeverity, type Severity } from '../utils/status'
+import { fmtInt, fmtMoney, fmtPct, fmtSigned, formatCount, formatDate, NO_VALUE } from '../utils/format'
 import { FISCAL_PERIOD_RANGES } from '../utils/dateRangePresets'
+import { dashboardTitle } from '../helpers/dashboards'
 import IntelligenceDateFilter from '../components/IntelligenceDateFilter.vue'
 import { useDrillDown } from '../composables/useDrillDown'
 import IntelligenceDrillDown from '../components/IntelligenceDrillDown.vue'
 import KpiCard from '../components/KpiCard.vue'
 import IntelligenceDashboardShell from '../components/IntelligenceDashboardShell.vue'
 import SectionHeader from '../components/SectionHeader.vue'
-import TabBrief, { type Brief } from '../components/TabBrief.vue'
-import TabActions from '../components/TabActions.vue'
+import AttentionList, { type AttentionItem } from '../components/AttentionList.vue'
+import InsightBanner from '../components/InsightBanner.vue'
+import StatusDot from '../components/StatusDot.vue'
+import type { Brief } from '../components/TabBrief.vue'
+import RefreshButton from '../components/RefreshButton.vue'
 import StatStrip, { type StatItem } from '../components/StatStrip.vue'
 import SkeletonBlock from '../components/SkeletonBlock.vue'
+import IntelligenceChart from '../components/IntelligenceChart.vue'
+import OverviewEmptyState from '../components/OverviewEmptyState.vue'
+import OverviewTemplate from '../components/OverviewTemplate.vue'
 
 // ─── Payload interfaces (confirmed against insights/ml/hr_intelligence.py) ───
 
@@ -40,9 +42,26 @@ interface HeadcountMetrics {
   smallest_department?: string
   department_count?: number
   headcount_health?: string
+  /** Closing count: opening plus `net_growth`, the two numbers the headcount chart plots. */
+  closing_headcount?: number
+  headcount_basis?: string
+  /** Employees on the books the day before each point: the day before the period, every month end in it, and its last day. */
+  headcount_trend?: { date: string; label: string; headcount: number }[]
+  /** The same points one year earlier (PY); `aligned_to` is the current point each one pairs with. */
+  headcount_trend_prior?: { date: string; aligned_to: string; headcount: number }[]
+  /** New hires and exits in the period of equal length just before this one. */
+  prior_new_hires?: number
+  prior_exits?: number
+  /** True below 30 active employees, where one person moves a rate by several points. */
+  small_sample?: boolean
+  /** Opening + hires - exits + other = closing; `other` is the gap when the three flows do not add up. */
+  headcount_flow_basis?: string
+  headcount_flow_gap?: number
 }
 
 interface AttritionMetrics {
+  label?: string
+  period_label?: string
   attrition_rate_pct?: number
   total_exits?: number
   voluntary_exits?: number
@@ -51,8 +70,6 @@ interface AttritionMetrics {
   involuntary_rate_pct?: number
   attrition_risk_level?: string
   benchmark_comparison?: string
-  /** [INFERENCE] Not returned by Python _analyze_attrition; guarded by || undefined in kpis. */
-  attrition_change?: number
 }
 
 interface PayrollMetrics {
@@ -66,6 +83,8 @@ interface PayrollMetrics {
    *  otherwise-unexplained zero (no Salary Slip table, or none in period)
    *  instead of leaving the reader to guess whether ₹0 is real or broken. */
   payroll_data_note?: string
+  period_start?: string
+  period_end?: string
 }
 
 interface AttendanceMetrics {
@@ -80,6 +99,8 @@ interface AttendanceMetrics {
   on_leave_days?: number
   work_from_home_days?: number
   effective_present_days?: number
+  attendance_rate_basis?: string
+  present_rate_pct?: number
   attendance_health?: string
   productivity_indicator?: string
 }
@@ -140,6 +161,9 @@ interface AttritionRisk {
   risk_score?: number
   risk_factors?: string[]
   predicted_attrition_rate?: number
+  /** The period's actual rate (AC), beside the forecast. */
+  current_attrition_rate?: number
+  predicted_attrition_basis?: string
   recommended_actions?: string[]
 }
 
@@ -148,6 +172,10 @@ interface HiringForecast {
   growth_based_hiring?: number
   total_hiring_need?: number
   hiring_urgency?: string
+  period_days?: number
+  /** Exits in the selected period (AC), the base the forecast is scaled from. */
+  exits_in_period?: number
+  projection_basis?: string
 }
 
 /** Recommendation item from _generate_hr_recommendations.
@@ -163,17 +191,6 @@ interface HRRecommendation {
 }
 
 
-/** Item in the synthesised "Needs Attention" rail on the Overview tab.
- *  Derived client-side from payload fields; every field used comes from
- *  a server-computed value, not a client heuristic. */
-interface AttentionItem {
-  severity: Severity
-  badge: string
-  category: string
-  title: string
-  description: string
-  actions: string[]
-}
 /** Row in workforce_composition.employment_type_distribution.
  *  API returns employment_type or type (both optional; exactly one is present). */
 interface EmploymentTypeRow {
@@ -193,12 +210,13 @@ interface WorkforceComposition {
   employment_type_distribution?: EmploymentTypeRow[]
   gender_ratios?: Record<string, number>
   diversity_score?: number
-  composition_balance?: string
 }
 
 /** Top-level payload for nakhoda.api.intelligence.hr.get_hr_overview */
 interface HRPayload {
   period?: string
+  period_start?: string
+  period_end?: string
   generated_at?: string
   /** Company reporting currency. Sent so payroll figures are never labelled by a literal. */
   base_currency?: string
@@ -207,6 +225,8 @@ interface HRPayload {
   headcount_metrics?: HeadcountMetrics
   attrition_metrics?: AttritionMetrics
   payroll_metrics?: PayrollMetrics
+  /** Payroll of the same window one year earlier (PY). */
+  payroll_metrics_prior?: PayrollMetrics
   attendance_metrics?: AttendanceMetrics
   leave_metrics?: LeaveMetrics
   workforce_composition?: WorkforceComposition
@@ -220,42 +240,147 @@ interface HRPayload {
 }
 
 const HR_ENDPOINT = 'nakhoda.api.intelligence.hr.get_hr_detail'
+const route = useRoute()
 const drillDown = useDrillDown()
 
 const period = ref('TTM')
 
 const tabIndex = ref(0)
 const tabs = [
-  { id: 'overview', label: 'Workforce Overview' },
-  { id: 'attrition', label: 'Attrition & Retention' },
-  { id: 'payroll', label: 'Payroll & Compensation' },
-  { id: 'department', label: 'Department Health' },
-  { id: 'planning', label: 'Workforce Planning' },
+  { id: 'overview', label: 'Workforce overview', value: 0 },
+  { id: 'attrition', label: 'Attrition & retention', value: 1 },
+  { id: 'payroll', label: 'Payroll & compensation', value: 2 },
+  { id: 'department', label: 'Department health', value: 3 },
+  { id: 'planning', label: 'Workforce planning', value: 4 },
 ]
 const activeTab = computed(() => tabs[tabIndex.value]?.id ?? 'overview')
 const tabBriefs = computed(() => data.value?.tab_briefs ?? {})
+/** Banner without the detail rows the list under it already carries. */
+const bannerOf = (b?: Brief | null): Brief | undefined => (b ? (b.actions?.length ? { ...b, details: undefined } : b) : undefined)
+const actionItems = (b?: Brief | null): AttentionItem[] =>
+  (b?.actions ?? []).map(a => ({
+    severity: b?.severity,
+    text: a.title,
+    consequence: a.impact ? `${a.impact}: ${a.text}` : a.text,
+  }))
+const briefItems = computed(() => ({
+  attrition: actionItems(tabBriefs.value.attrition),
+  department: actionItems(tabBriefs.value.department),
+  payroll: actionItems(tabBriefs.value.payroll),
+  planning: actionItems(tabBriefs.value.planning),
+}))
+const noun = (n: number, one: string) => `${fmtInt(n)} ${n === 1 ? one : `${one}s`}`
+/** Attrition is flagged above this rate: the limit the server uses for its risk score and verdict. */
+const ATTRITION_HIGH_PCT = 15
+/** Attendance is flagged below this rate. */
+const ATTENDANCE_FLOOR_PCT = 92
+/** Average pay spread between departments is flagged above this ratio (the server's pay equity limit). */
+const PAY_RATIO_LIMIT = 3
+const HR_SOURCES = ['Employee', 'Salary Slip', 'Attendance', 'Leave Application']
+/** Below the headcount floor a rate is greyed, carries its base as `n =`, and has no variance. */
+const small = computed(() => !!data.value?.headcount_metrics?.small_sample)
+const sampleN = computed(() => `n = ${fmtInt(data.value?.headcount_metrics?.total_employees)}`)
+const periodRange = computed(() => (data.value?.period_start && data.value?.period_end ? `${data.value.period_start}..${data.value.period_end}` : ''))
 const attritionStrip = computed<StatItem[]>(() => {
   const am = data.value?.attrition_metrics
   const rate = am?.attrition_rate_pct
+  const forecast = data.value?.attrition_risk?.predicted_attrition_rate
+  const muted = small.value
   return [
-    { label: 'Attrition Rate', percent: rate ?? null },
-    { label: 'Total Exits', value: am?.total_exits ?? null },
-    { label: 'Voluntary Exits', value: am?.voluntary_exits ?? null },
-    { label: 'Involuntary Exits', value: am?.involuntary_exits ?? null },
-    { label: 'Retention Rate', percent: rate == null ? null : 100 - rate },
-    { label: 'Predicted Attrition', percent: data.value?.attrition_risk?.predicted_attrition_rate ?? null, sublabel: 'next period' },
+    { label: am?.label ?? 'Attrition rate', percent: rate ?? null, sublabel: muted ? sampleN.value : `Flagged above ${ATTRITION_HIGH_PCT}%`, muted },
+    { label: 'Exits', value: am?.total_exits ?? null },
+    { label: 'Voluntary exits', value: am?.voluntary_exits ?? null },
+    { label: 'Involuntary exits', value: am?.involuntary_exits ?? null },
+    {
+      label: 'Attrition rate, FC',
+      percent: forecast ?? null,
+      sublabel: muted ? `Next period, ${sampleN.value}` : `Next period; AC ${fmtPct(rate)}`,
+      delta: forecast == null || rate == null ? null : forecast - rate,
+      deltaBasis: 'FC',
+      deltaUnit: 'pp',
+      neutral: true,
+      muted,
+    },
   ]
 })
-// No Salary Slips: show the dash, not a zero that reads as a real payroll of nothing.
+
+interface BridgeStep {
+  key: string
+  label: string
+  value: number
+  total: boolean
+  prior?: number | null
+  bottom: number
+  height: number
+}
+/** Opening + hires - exits (+ other) = closing, drawn as a waterfall from the server's own flow counts. */
+const bridge = computed<BridgeStep[]>(() => {
+  const hc = data.value?.headcount_metrics
+  if (!hc) return []
+  const gap = hc.headcount_flow_gap ?? 0
+  const steps: { key: string; label: string; value: number; total: boolean; prior?: number | null }[] = [
+    { key: 'open', label: 'Opening', value: openingHeadcount.value, total: true },
+    { key: 'hires', label: 'Hires', value: hc.new_hires ?? 0, total: false, prior: hc.prior_new_hires },
+    { key: 'exits', label: 'Exits', value: -(hc.exits ?? 0), total: false, prior: hc.prior_exits },
+    ...(gap ? [{ key: 'other', label: 'Other changes', value: gap, total: false }] : []),
+    { key: 'close', label: 'Closing', value: closingHeadcount.value, total: true },
+  ]
+  let level = 0
+  const spans = steps.map((s) => {
+    const from = s.total ? 0 : level
+    level = s.total ? s.value : level + s.value
+    return { ...s, lo: Math.min(from, level), hi: Math.max(from, level) }
+  })
+  const top = Math.max(1, ...spans.map((s) => s.hi))
+  return spans.map((s) => {
+    const height = ((s.hi - s.lo) / top) * 100
+    return { ...s, bottom: (s.lo / top) * 100, height: height > 0 ? Math.max(height, 1.5) : 0 }
+  })
+})
+/** One 100% bar over the attendance records: every record is in exactly one segment. */
+const attendanceShares = computed(() => {
+  const a = data.value?.attendance_metrics
+  const total = a?.total_attendance_records ?? 0
+  if (!total) return []
+  const present = a?.present_days ?? 0
+  const absent = a?.absent_days ?? 0
+  return [
+    { key: 'present', label: 'Present', count: present, fill: 'bg-accent text-canvas' },
+    { key: 'other', label: 'Half day, leave or remote', count: Math.max(0, total - present - absent), fill: 'bg-surface-gray-4 text-ink-gray-9' },
+    { key: 'absent', label: 'Absent', count: absent, fill: 'bg-surface-gray-2 text-ink-gray-9' },
+  ].map((s) => ({ ...s, pct: (s.count / total) * 100 }))
+})
+/** Late arrivals are counted against check-ins, not records, so they sit outside the bar with their own base. */
+const lateNote = computed(() => {
+  const a = data.value?.attendance_metrics
+  return a?.total_in_checkins ? `Late arrivals: ${fmtPct(a.late_arrival_rate_pct)} of ${fmtInt(a.total_in_checkins)} check-ins, a different base from the records above.` : ''
+})
+// No Salary Slips: the tab shows one sentence instead of four dashes.
 const payrollMissing = computed(() => data.value?.payroll_metrics?.payroll_efficiency === 'no_data')
 const payrollStrip = computed<StatItem[]>(() => {
   const pm = data.value?.payroll_metrics
-  const gap = payrollMissing.value
+  const py = data.value?.payroll_metrics_prior
+  const hasPy = !!py && py.payroll_efficiency !== 'no_data'
+  // PY variance on a money figure; a cost has no stated desirability, so it is drawn neutral.
+  const vsPy = (cur: number | undefined, prior: number | undefined) => ({
+    delta: hasPy ? changePct(cur ?? 0, prior) : null,
+    deltaBasis: 'PY' as const,
+    neutral: true,
+    sublabel: hasPy ? `PY ${formatCurrency(prior)}` : undefined,
+  })
   return [
-    { label: 'Total Payroll', amount: gap ? null : pm?.total_payroll_cost ?? null },
-    { label: 'Avg Salary', amount: gap ? null : pm?.average_salary ?? null },
-    { label: 'Cost Per Employee', amount: gap ? null : pm?.cost_per_employee ?? null },
-    { label: 'Deduction Rate', percent: gap ? null : pm?.deduction_rate_pct ?? null },
+    { label: 'Total payroll', amount: pm?.total_payroll_cost ?? null, ...vsPy(pm?.total_payroll_cost, py?.total_payroll_cost) },
+    { label: 'Average salary', amount: pm?.average_salary ?? null, ...vsPy(pm?.average_salary, py?.average_salary) },
+    { label: 'Cost per employee', amount: pm?.cost_per_employee ?? null, ...vsPy(pm?.cost_per_employee, py?.cost_per_employee) },
+    {
+      label: 'Deduction rate',
+      percent: pm?.deduction_rate_pct ?? null,
+      delta: hasPy && pm?.deduction_rate_pct != null && py?.deduction_rate_pct != null ? pm.deduction_rate_pct - py.deduction_rate_pct : null,
+      deltaBasis: 'PY' as const,
+      deltaUnit: 'pp' as const,
+      higherIsBetter: false,
+      sublabel: hasPy ? `PY ${fmtPct(py?.deduction_rate_pct)}` : undefined,
+    },
   ]
 })
 const departmentStrip = computed<StatItem[]>(() => {
@@ -265,22 +390,27 @@ const departmentStrip = computed<StatItem[]>(() => {
   const total = data.value?.headcount_metrics?.total_employees ?? null
   const big = data.value?.department_health?.largest_department
   return [
-    { label: 'Named Departments', value: named.length },
-    { label: 'Unassigned', value: dm['(Unassigned)']?.headcount ?? 0, sublabel: total == null ? undefined : `of ${total} employees` },
-    { label: 'Largest Department', value: big ? big.split(' - ')[0] : null, sublabel: big && dm[big] ? `${dm[big].headcount} employees` : undefined },
-    { label: 'Single-Person Departments', value: named.filter(d => dm[d].headcount === 1).length, sublabel: `of ${named.length} named` },
+    { label: 'Named departments', value: named.length },
+    { label: 'Unassigned', value: dm['(Unassigned)']?.headcount ?? 0, sublabel: total == null ? undefined : `of ${fmtInt(total)} employees` },
+    { label: 'Largest department', value: big ? deptLabel(big) : null, sublabel: big && dm[big] ? noun(dm[big].headcount ?? 0, 'employee') : undefined },
+    { label: 'Single-person departments', value: named.filter(d => dm[d].headcount === 1).length, sublabel: `of ${named.length} named` },
   ]
 })
 const planningStrip = computed<StatItem[]>(() => {
   const hf = data.value?.hiring_forecast
   const urgency = hf?.hiring_urgency
+  const muted = small.value
+  const next = muted ? `Next quarter, ${sampleN.value}` : 'Next quarter'
   return [
-    { label: 'Total Hiring Need', value: hf?.total_hiring_need ?? null },
-    { label: 'Projected Exits', value: hf?.projected_exits_next_quarter ?? null, sublabel: 'next quarter' },
-    { label: 'Growth-Based Hires', value: hf?.growth_based_hiring ?? null },
-    { label: 'Current Attrition', percent: data.value?.attrition_metrics?.attrition_rate_pct ?? null },
-    { label: 'Predicted Attrition', percent: data.value?.attrition_risk?.predicted_attrition_rate ?? null, sublabel: 'next period' },
-    { label: 'Hiring Urgency', value: urgency ? urgency.charAt(0).toUpperCase() + urgency.slice(1) : null },
+    { label: 'Hiring need, FC', value: hf?.total_hiring_need ?? null, sublabel: next, muted },
+    {
+      label: 'Exits, FC',
+      value: hf?.projected_exits_next_quarter ?? null,
+      sublabel: hf?.exits_in_period == null ? next : `${next}; AC ${fmtInt(hf.exits_in_period)} in the period`,
+      muted,
+    },
+    { label: 'Growth-based hires, FC', value: hf?.growth_based_hiring ?? null, sublabel: next, muted },
+    { label: 'Hiring urgency', value: urgency ? urgency.charAt(0).toUpperCase() + urgency.slice(1) : null, sublabel: 'High when the need exceeds 10% of headcount' },
   ]
 })
 
@@ -305,109 +435,171 @@ const {
     cache: 'hr-intelligence',
   })
 
-// Computed KPIs — 4 cards matching the skeleton `:kpi-count="4"`.
-const kpis = computed(() => {
-  if (!data.value) return []
-  const hc = data.value.headcount_metrics ?? ({} as HeadcountMetrics)
-  const att = data.value.attrition_metrics ?? ({} as AttritionMetrics)
-  const atm = data.value.attendance_metrics ?? ({} as AttendanceMetrics)
-  const eng = data.value.engagement_indicators ?? ({} as EngagementIndicators)
-  const total = hc.total_employees ?? 0
+// ── Overview: KPI strip, hero chart, empty state and the rate panel ──
 
+const VS_PRIOR = 'vs prior period'
+/** Signed % change against a prior count; null when there is nothing to compare with. */
+const changePct = (current: number, prior: number | null | undefined) =>
+  prior ? Math.round((current / prior - 1) * 1000) / 10 : null
+
+/** Prior period of equal length; for a trailing twelve months that is the prior year. */
+const priorBasis = computed(() => (period.value === 'TTM' ? ('PY' as const) : undefined))
+
+/** Three KPIs, each against a real comparison. A count of hires or exits in a small sample is shown without a variance. */
+const overviewKpis = computed<StatItem[]>(() => {
+  const hc = data.value?.headcount_metrics
+  if (!hc) return []
+  const muted = small.value
+  const flow = (prior: number | null | undefined) =>
+    [prior == null ? null : `${fmtInt(prior)} in prior period`, muted ? sampleN.value : null].filter(Boolean).join(', ') || undefined
   return [
     {
-      label: 'Total Headcount',
-      value: formatCount(hc.total_employees),
-      // Show absolute counts (not just rates) so each figure is interpretable
-      // with a tiny population where one person moves the rate ~9 pp.
-      sublabel: [
-        hc.new_hires != null ? `↑${hc.new_hires} hires` : null,
-        hc.exits != null ? `↓${hc.exits} exits` : null,
-        hc.net_growth != null ? `${(hc.net_growth ?? 0) >= 0 ? '+' : ''}${hc.net_growth} net` : null,
-      ].filter(Boolean).join(' · ') || undefined,
-      delta: hc.growth_rate_pct || undefined,
-      deltaHigherIsBetter: true,
-      drillable: true,
-      metric: 'total_employees',
+      label: 'Headcount',
+      value: fmtInt(closingHeadcount.value),
+      sublabel: `${fmtInt(openingHeadcount.value)} at period start`,
+      delta: changePct(closingHeadcount.value, openingHeadcount.value),
+      deltaLabel: 'vs period start',
+      neutral: true,
     },
     {
-      label: 'Attrition Rate',
-      value: formatPercent(att.attrition_rate_pct),
-      // "X of Y" denominator: with only ~11 employees, a percent-only display
-      // is misleading — one exit is 9 pp. Show the absolute count and total.
-      sublabel: att.total_exits != null
-        ? `${att.total_exits} of ${total} exits · ${att.involuntary_exits ? `${formatPercent(att.involuntary_rate_pct)} involuntary` : 'reasons not recorded'}`
-        : undefined,
-      delta: att.attrition_change || undefined,
-      deltaHigherIsBetter: false,
-      severity: scoreSeverity(att.attrition_rate_pct, { good: 10, warn: 15, higherIsBetter: false }) as Severity,
-      drillable: true,
-      metric: 'recent_exits',
+      label: 'Hires',
+      value: fmtInt(hc.new_hires),
+      sublabel: flow(hc.prior_new_hires),
+      delta: changePct(hc.new_hires ?? 0, hc.prior_new_hires),
+      deltaBasis: priorBasis.value,
+      deltaLabel: VS_PRIOR,
+      neutral: true,
+      muted,
     },
     {
-      // Avg. Salary moved out of the KPI strip (no payroll data this period).
-      // Attendance Rate is more actionable at a glance and drives the
-      // engagement score; salary now appears in the hero sub-metrics row.
-      label: 'Attendance Rate',
-      value: atm.total_attendance_records === 0 ? NO_VALUE : formatPercent(atm.attendance_rate_pct),
-      sublabel: atm.total_attendance_records === 0
-        ? 'No attendance records in this period'
-        : atm.total_attendance_records != null
-          ? `${atm.present_days ?? 0} present of ${atm.total_attendance_records} records`
-          : undefined,
-      severity: atm.total_attendance_records === 0
-        ? 'none'
-        : scoreSeverity(atm.attendance_rate_pct, { good: 92, warn: 85, higherIsBetter: true }) as Severity,
-      drillable: false,
-      metric: undefined,
-    },
-    {
-      label: 'Engagement Score',
-      value: `${formatCount(eng.engagement_score)}/100`,
-      sublabel: eng.key_indicators?.retention_contribution != null
-        ? `Retention contribution ${eng.key_indicators.retention_contribution}/40`
-        : (eng.engagement_level || undefined),
-      severity: scoreSeverity(eng.engagement_score, { good: 75, warn: 50, higherIsBetter: true }) as Severity,
-      drillable: false,
-      metric: undefined,
+      label: 'Exits',
+      value: fmtInt(hc.exits),
+      sublabel: flow(hc.prior_exits),
+      delta: changePct(hc.exits ?? 0, hc.prior_exits),
+      deltaBasis: priorBasis.value,
+      deltaLabel: VS_PRIOR,
+      higherIsBetter: false,
+      muted,
     },
   ]
 })
 
+const isEmpty = computed(() => !!data.value && !openingHeadcount.value && !closingHeadcount.value)
+
+const headcountTrend = computed(() => data.value?.headcount_metrics?.headcount_trend ?? [])
+/** Month ends print as `2026-04`, any other date as `2026-04-10`; the server's `Apr 26` label is not ISO. */
+function trendLabel(p: { date?: string; label: string }): string {
+  if (!p.date) return p.label
+  const next = new Date(`${p.date}T00:00:00`)
+  next.setDate(next.getDate() + 1)
+  return next.getDate() === 1 ? p.date.slice(0, 7) : p.date
+}
+/** Prior-year points are index-aligned with the current ones; drawn only when the company had staff then. */
+const headcountPrior = computed(() => {
+  const prior = data.value?.headcount_metrics?.headcount_trend_prior ?? []
+  return prior.length === headcountTrend.value.length && prior.some(p => p.headcount > 0) ? prior : []
+})
+/** Annotation 1: the point with the largest change in headcount, computed from the plotted points. */
+const headcountAnnotations = computed(() => {
+  const pts = headcountTrend.value
+  let best = -1
+  let bestDelta = 0
+  for (let i = 1; i < pts.length; i++) {
+    const d = pts[i].headcount - pts[i - 1].headcount
+    if (Math.abs(d) > Math.abs(bestDelta)) {
+      best = i
+      bestDelta = d
+    }
+  }
+  if (best < 0) return []
+  const label = trendLabel(pts[best])
+  return [{ x: label, text: `Largest change between points: ${fmtSigned(bestDelta)} employees, to ${label}`, series: 'Headcount AC' }]
+})
+const headcountChartConfig = computed(() => ({
+  data: headcountTrend.value.map((p, i) => ({
+    label: trendLabel(p),
+    'Headcount AC': p.headcount,
+    ...(headcountPrior.value.length ? { 'Headcount PY': headcountPrior.value[i].headcount } : {}),
+  })),
+  title: '',
+  xAxis: { key: 'label', type: 'category' as const },
+  yAxis: { title: '', yMin: 0 },
+  annotations: headcountAnnotations.value,
+  series: [
+    {
+      name: 'Headcount AC',
+      type: 'line' as const,
+      scenario: 'AC' as const,
+      showDataPoints: true,
+      annotate: ['low', 'latest'] as ('low' | 'latest')[],
+    },
+    ...(headcountPrior.value.length ? [{ name: 'Headcount PY', type: 'line' as const, scenario: 'PY' as const }] : []),
+  ],
+}))
+
+/** Attrition and attendance as plain rows, not tiles: the sample is small and the attendance feed may be incomplete. */
+const rateRows = computed(() => {
+  const att = data.value?.attrition_metrics
+  const atm = data.value?.attendance_metrics
+  const records = atm?.total_attendance_records ?? 0
+  const rows: { label: string; value: string; note?: string; muted?: boolean }[] = [
+    {
+      label: att?.label ?? 'Attrition rate',
+      value: fmtPct(att?.attrition_rate_pct),
+      muted: small.value,
+      note: att?.total_exits == null
+        ? undefined
+        : `${small.value ? `${sampleN.value}, ` : ''}${noun(att.total_exits, 'exit')}, ${att.involuntary_exits ? `${fmtPct(att.involuntary_rate_pct)} involuntary` : 'reasons not recorded'}`,
+    },
+    records
+      ? {
+        label: 'Attendance rate',
+        value: fmtPct(atm?.attendance_rate_pct),
+        note: `${fmtInt(atm?.effective_present_days ?? atm?.present_days ?? 0)} of ${fmtInt(records)} records attended`,
+      }
+      : { label: 'Attendance rate', value: NO_VALUE, note: 'No attendance records in this period' },
+  ]
+  if (records) {
+    rows.push({ label: 'Marked absent', value: fmtInt(atm?.absent_days ?? 0), note: `of ${fmtInt(records)} records` })
+    if (atm?.total_in_checkins) {
+      rows.push({ label: 'Late arrivals', value: fmtPct(atm.late_arrival_rate_pct), note: `of ${fmtInt(atm.total_in_checkins)} check-ins` })
+    }
+  }
+  return rows
+})
+
 const departments = computed(() => {
-  if (!data.value?.department_health) return []
-  const dh = data.value.department_health
   // department_metrics is a dict of dept → {headcount, payroll_cost, cost_per_employee}
-  const metrics = dh.department_metrics
+  const metrics = data.value?.department_health?.department_metrics
   if (!metrics) return []
   return Object.entries(metrics).map(([name, val]) => ({
     department: name,
-    headcount: val.headcount || val.count || 0,
-    payroll_cost: val.payroll_cost || 0,
-    cost_per_employee: val.cost_per_employee || val.avg_cost || 0,
+    headcount: val.headcount ?? val.count ?? null,
+    payroll_cost: val.payroll_cost ?? null,
+    cost_per_employee: val.cost_per_employee ?? val.avg_cost ?? null,
   }))
 })
+const departmentHeadcount = computed(() => departments.value.reduce((n, d) => n + (d.headcount ?? 0), 0))
 
-const composition = computed(() => {
-  if (!data.value?.workforce_composition) return null
-  const wc = data.value.workforce_composition
-  return {
-    gender: wc.gender_ratios ?? null,
-    employment_type: wc.employment_type_distribution
-      ? Object.fromEntries(
-          wc.employment_type_distribution.map((e): [string, number] => [e.employment_type || e.type || '', e.count]),
-        )
-      : null,
-    departments: wc.department_distribution
-      ? Object.fromEntries(
-          wc.department_distribution.map((e): [string, number] => [e.department, e.count]),
-        )
-      : null,
-  }
+/** The company suffix every department carries ("Accounts - JKM") says nothing: dropped when all names share it. */
+const deptSuffix = computed(() => {
+  const names = [
+    ...(data.value?.workforce_composition?.department_distribution ?? []).map(r => r.department),
+    ...departments.value.map(d => d.department),
+  ].filter(Boolean) as string[]
+  // Only suffixed names vote: "(Unassigned)" has none and must not stop the rest being tidied.
+  const suffixes = new Set(names.flatMap(n => /\s-\s[^-]+$/.exec(n)?.[0] ?? []))
+  return suffixes.size === 1 ? [...suffixes][0] : ''
 })
+const deptLabel = (name: string) => (deptSuffix.value && name.endsWith(deptSuffix.value) ? name.slice(0, -deptSuffix.value.length) : name)
 
 const attritionRisk = computed(() => data.value?.attrition_risk ?? null)
-const recommendations = computed(() => data.value?.recommendations ?? ([] as HRRecommendation[]))
+const recommendations = computed<HRRecommendation[]>(() =>
+  (data.value?.recommendations ?? []).map(r => (typeof r === 'string' ? { title: r } : r)),
+)
+
+/** `needs_review` → `Needs review`. */
+const humanize = (s: string | null | undefined) => (s ? s.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase()) : NO_VALUE)
 
 /** Map attrition/HR risk text level to Severity. */
 function riskLevelSeverity(level: string | undefined): Severity {
@@ -422,145 +614,104 @@ function payEquitySeverity(status: string | undefined): Severity {
   return status === 'good' ? 'low' : 'medium'
 }
 
-const attendanceMetrics = computed(() => data.value?.attendance_metrics ?? ({} as AttendanceMetrics))
-
 /** Opening headcount as counted by the server (falls back to closing minus net change). */
 const openingHeadcount = computed(() => {
   const hc = data.value?.headcount_metrics ?? ({} as HeadcountMetrics)
   return hc.opening_headcount ?? (hc.total_employees ?? 0) - ((hc.new_hires ?? 0) - (hc.exits ?? 0))
 })
-
-/** Hires that reach the closing count. A hire who is now Inactive has no leaving date, so is in neither bar. */
-const hiresCounted = computed(() => {
+const closingHeadcount = computed(() => {
   const hc = data.value?.headcount_metrics ?? ({} as HeadcountMetrics)
-  return (hc.total_employees ?? 0) - openingHeadcount.value + (hc.exits ?? 0)
+  return hc.closing_headcount ?? hc.total_employees ?? 0
 })
-const hiresInactive = computed(() => (data.value?.headcount_metrics?.new_hires ?? 0) - hiresCounted.value)
 
-const flowPeriodLabel = computed(() => FISCAL_PERIOD_RANGES.find(o => o.value === period.value)?.label ?? 'Selected Period')
+const flowPeriodLabel = computed(() => FISCAL_PERIOD_RANGES.find(o => o.value === period.value)?.label ?? 'Selected period')
 
-/** Tallest bar in the waterfall (Opening or Closing). */
-const peakHc = computed(() =>
-  Math.max(openingHeadcount.value, data.value?.headcount_metrics?.total_employees ?? 0),
+const deptDistribution = computed(() => data.value?.workforce_composition?.department_distribution ?? [])
+const deptTotal = computed(() => deptDistribution.value.reduce((n, r) => n + r.count, 0))
+const empTypeRows = computed(() => data.value?.workforce_composition?.employment_type_distribution ?? [])
+const empTypeTotal = computed(() => empTypeRows.value.reduce((n, r) => n + r.count, 0))
+/** Share of a total, in percent: the composition bars all run on a 100% basis. */
+const share = (count: number, total: number) => (total > 0 ? (count / total) * 100 : 0)
+
+const engagementParts = computed(() => {
+  const k = data.value?.engagement_indicators?.key_indicators
+  if (!k) return []
+  return [
+    { label: 'Attendance', pts: Number(k.attendance_contribution) || 0, fill: 'bg-surface-gray-7 text-ink-white' },
+    { label: 'Retention', pts: Number(k.retention_contribution) || 0, fill: 'bg-surface-gray-5 text-ink-gray-9' },
+    { label: 'Leave pattern', pts: Number(k.leave_pattern_contribution) || 0, fill: 'bg-surface-gray-3 text-ink-gray-9' },
+  ]
+})
+
+/** Average pay per employee by department, largest first, for the ranked bars. */
+const deptPay = computed(() =>
+  departments.value
+    .filter(d => (d.cost_per_employee ?? 0) > 0)
+    .map(d => ({ department: d.department, value: d.cost_per_employee as number }))
+    .sort((a, b) => b.value - a.value),
 )
+const deptPayMax = computed(() => Math.max(1, ...deptPay.value.map(d => d.value)))
+/** The server sends a variance in currency squared; its square root is a spread in currency. */
+const payStdDev = computed(() => {
+  const v = data.value?.compensation_analysis?.salary_variance
+  return v == null ? null : Math.sqrt(v)
+})
+const shellMeasure = computed(() => `Headcount in employees, attrition in %, payroll in ${baseCurrency.value ?? 'company currency'}`)
+const shellPeriod = computed(() => (periodRange.value ? `${periodRange.value} AC and prior period` : flowPeriodLabel.value))
+const sourceNote = computed(() => `Source: ${HR_SOURCES.join('; ')}. Retrieved ${formatDate(data.value?.generated_at)}.`)
 
-/** Minimum headcount reached during the period (bottom of the exit bar). */
-const floorHc = computed(() =>
-  Math.max(0, openingHeadcount.value - (data.value?.headcount_metrics?.exits ?? 0)),
-)
-
-const maxDeptCount = computed(() =>
-  (data.value?.workforce_composition?.department_distribution ?? []).reduce(
-    (m, r) => Math.max(m, r.count), 1,
-  ),
-)
-
-const maxEmpTypeCount = computed(() =>
-  (data.value?.workforce_composition?.employment_type_distribution ?? []).reduce(
-    (m, r) => Math.max(m, r.count), 1,
-  ),
-)
-
-/** Bar height as a percentage of the chart container (0–100, integer). */
-function hcPct(count: number | null | undefined): number {
-  if (!peakHc.value || count == null || !Number.isFinite(count)) return 0
-  return Math.max(0, Math.min(100, Math.round((count / peakHc.value) * 100)))
-}
-
-/** Badge text colour for the attention rail.
- *  `text-ink-amber-3` fails AA in light mode so high severity uses --app-warn via style. */
-function attentionBadgeStyle(severity: Severity): Record<string, string> {
-  if (severity === 'critical') return { color: 'var(--app-neg)' }
-  if (severity === 'high') return { color: 'var(--app-warn)' }
-  return {}
-}
-
-/** Synthesised "Needs Attention" items derived entirely from server payload fields.
- *  Each title uses a value the backend already computed; no client-side verdicts. */
+/** Exceptions for the Overview: what the verdict and the KPI strip do not already say, one action each.
+ *  Attrition and attendance only escalate here on a sample large enough to trust; below that they sit in the panel. */
 const attentionItems = computed<AttentionItem[]>(() => {
   if (!data.value) return []
-  const hcm = data.value.headcount_metrics ?? ({} as HeadcountMetrics)
   const att = data.value.attrition_metrics ?? ({} as AttritionMetrics)
   const atm = data.value.attendance_metrics ?? ({} as AttendanceMetrics)
   const pay = data.value.payroll_metrics ?? ({} as PayrollMetrics)
   const hiring = data.value.hiring_forecast ?? ({} as HiringForecast)
-  const wc = data.value.workforce_composition ?? ({} as WorkforceComposition)
-  const eng = data.value.engagement_indicators ?? ({} as EngagementIndicators)
-  const risk = data.value.attrition_risk ?? ({} as AttritionRisk)
-  const total = hcm.total_employees ?? 0
+  const reliable = !data.value.headcount_metrics?.small_sample
+  const goTo = (tab: number) => () => { tabIndex.value = tab }
 
   const items: AttentionItem[] = []
 
-  if ((att.attrition_rate_pct ?? 0) > 15) {
-    const exits = att.total_exits ?? 0
+  if (reliable && (att.attrition_rate_pct ?? 0) > ATTRITION_HIGH_PCT) {
     const invol = att.involuntary_exits ?? 0
     items.push({
       severity: 'critical',
-      badge: 'CRITICAL',
-      category: 'RETENTION',
-      title: `Address ${formatPercent(att.attrition_rate_pct)} Attrition Rate`,
-      description: `${exits} exit${exits !== 1 ? 's' : ''}${invol ? ` (${invol} involuntary)` : ''}, above industry average. Risk score ${risk.risk_score ?? 0}/100; predicted ${formatPercent(risk.predicted_attrition_rate)} next period.`,
-      actions: ['Conduct exit interviews immediately', 'Implement retention bonuses', 'Employee satisfaction survey', 'Review management practices'],
+      text: `Attrition rate is ${fmtPct(att.attrition_rate_pct)}`,
+      consequence: `${noun(att.total_exits ?? 0, 'exit')}${invol ? `, ${invol} involuntary` : ''}, above the ${ATTRITION_HIGH_PCT}% limit.`,
+      link: { label: 'View exits', onClick: () => drillDown.open(HR_ENDPOINT, 'Recent exits', { metric: 'recent_exits', period: period.value }) },
     })
   }
 
-  if ((atm.attendance_rate_pct ?? 0) < 92 && (atm.attendance_rate_pct ?? 0) > 0) {
-    const absent = atm.absent_days ?? 0
-    const totalRecs = atm.total_attendance_records ?? 0
+  if (reliable && (atm.attendance_rate_pct ?? 0) < ATTENDANCE_FLOOR_PCT && (atm.attendance_rate_pct ?? 0) > 0) {
     items.push({
       severity: 'high',
-      badge: 'SERIOUS',
-      category: 'ENGAGEMENT',
-      title: `Improve ${formatPercent(atm.attendance_rate_pct)} Attendance Rate`,
-      description: `${absent} absent of ${totalRecs} records. Attendance drives only ${eng.key_indicators?.attendance_contribution ?? 0}/40 of engagement score.`,
-      actions: ['Review attendance policy', 'Address work-life balance', 'Consider flexible working'],
+      text: `Attendance rate is ${fmtPct(atm.attendance_rate_pct)}`,
+      consequence: `${fmtInt(atm.absent_days ?? 0)} of ${fmtInt(atm.total_attendance_records ?? 0)} records are marked absent.`,
+      link: { label: 'View attendance', onClick: goTo(1) },
     })
   }
 
   if (pay.payroll_efficiency === 'no_data') {
     items.push({
       severity: 'medium',
-      badge: 'DATA GAP',
-      category: 'PAYROLL',
-      title: 'No Salary Slip Records',
-      description: `Compensation analysis is unavailable this period. ${pay.payroll_data_note ?? 'Avg. salary and total payroll show as "–"'}.`,
-      actions: ['Verify Salary Slip setup in HRMS', 'Confirm payroll period alignment'],
+      text: 'No salary slip records',
+      consequence: 'Compensation analysis is unavailable this period.',
+      link: { label: 'View payroll', onClick: goTo(2) },
     })
   }
 
   const hirNeed = hiring.total_hiring_need ?? 0
   if (hirNeed > 0) {
-    const unassigned = wc.department_distribution?.find(d => d.department === '(Unassigned)')?.count ?? 0
     items.push({
       severity: 'low',
-      badge: 'WATCH',
-      category: 'WORKFORCE PLANNING',
-      title: `${hirNeed} Hire${hirNeed !== 1 ? 's' : ''} Projected Q+1`,
-      description: `${hiring.hiring_urgency === 'high' ? 'High urgency.' : 'Normal urgency.'} ${unassigned ? `${unassigned} employee${unassigned !== 1 ? 's' : ''} currently unassigned to a department.` : ''}`.trim(),
-      actions: unassigned
-        ? ['Assign unassigned employees to departments', 'Plan for projected exit']
-        : ['Plan for projected exit'],
+      text: `${noun(hirNeed, 'hire')} needed next quarter (FC)`,
+      consequence: hiring.hiring_urgency === 'high' ? 'High urgency.' : 'Normal urgency.',
+      link: { label: 'View plan', onClick: goTo(4) },
     })
   }
 
-  // Composition health — always shown as a positive closing item.
-  const genderRatios = wc.gender_ratios ?? {}
-  const diversityScore = wc.diversity_score ?? 0
-  const genderSummary = Object.entries(genderRatios)
-    .map(([g, p]) => `${g.charAt(0).toUpperCase() + g.slice(1)} ${p}%`)
-    .join(', ')
-  const leaveApps = data.value.leave_metrics?.total_leave_applications ?? 0
-  const avgLeave = data.value.leave_metrics?.average_days_per_application ?? 0
-  items.push({
-    severity: 'none',
-    badge: 'OK',
-    category: 'COMPOSITION',
-    title: 'Balance & Diversity Healthy',
-    description: `${genderSummary}. Diversity score ${diversityScore} ${wc.composition_balance ?? ''}. Leave pattern healthy (${leaveApps} app${leaveApps !== 1 ? 's' : ''}, ${avgLeave.toFixed(1)}d avg).`,
-    actions: [],
-  })
-
-  return items.slice(0, 5)
+  return items
 })
 
 /**
@@ -574,27 +725,20 @@ const attentionItems = computed<AttentionItem[]>(() => {
 const baseCurrency = computed(() => data.value?.base_currency ?? null)
 
 function formatCurrency(value: number | null | undefined) {
-  return formatMoney(value, baseCurrency.value, { compact: true })
+  return fmtMoney(value, baseCurrency.value, { compact: true })
 }
 
 </script>
 
 <template>
-  <div class="ink-fix flex flex-col h-full bg-surface-gray-1">
-    <header class="bg-surface-white border-b px-6 py-4">
-      <div class="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 class="text-2xl font-bold text-ink-gray-9">HR Intelligence</h1>
-          <p class="text-sm text-ink-gray-6 mt-1">Workforce analytics, talent management, organisational health</p>
-        </div>
-        <div class="flex flex-wrap items-center gap-3">
-          <IntelligenceDateFilter v-model="period" :options="FISCAL_PERIOD_RANGES" />
-          <Button variant="subtle" :loading="refreshing" @click="reload">Refresh</Button>
-        </div>
-      </div>
-    </header>
-
+  <div class="flex min-h-0 flex-1 flex-col">
     <IntelligenceDashboardShell
+      :title="dashboardTitle(route.name)"
+      subtitle="Headcount, attrition, payroll and organisational health"
+      :unit="data?.company ? `${data.company}, all departments` : 'All departments'"
+      :measure="shellMeasure"
+      :period="shellPeriod"
+      :updated-at="data?.generated_at"
       :loading="loading"
       :refreshing="refreshing"
       :error="error"
@@ -605,531 +749,357 @@ function formatCurrency(value: number | null | undefined) {
       :has-data="hasData"
       subject="HR data"
       permission-hint="Ask an administrator for Employee read access."
-      :kpi-count="4"
+      :kpi-count="3"
       @retry="retry"
     >
-      <!-- Four, not the default six: matching the real strip below so the
+      <template #actions>
+        <IntelligenceDateFilter v-model="period" :options="FISCAL_PERIOD_RANGES" />
+        <RefreshButton :loading="refreshing" @click="reload" />
+      </template>
+
+      <!-- Three, not the default six: matching the real strip below so the
            skeleton does not reflow the page when data lands. -->
       <template #skeleton>
-        <div class="p-6 grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <KpiCard v-for="n in 4" :key="n" label="" value="" loading />
+        <div class="grid grid-cols-1 gap-4 p-4 sm:grid-cols-3 md:p-6">
+          <KpiCard v-for="n in 3" :key="n" label="" value="" loading />
         </div>
-        <div class="p-6 space-y-3">
+        <div class="space-y-3 p-4 md:p-6">
           <SkeletonBlock class="h-8 w-48" />
           <SkeletonBlock class="h-64 w-full rounded-lg" />
         </div>
       </template>
 
-      <div v-if="activeTab === 'overview'" class="p-6 grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <KpiCard
-          v-for="kpi in kpis"
-          :key="kpi.label"
-          :label="kpi.label"
-          :value="kpi.value"
-          :delta="kpi.delta"
-          :delta-higher-is-better="kpi.deltaHigherIsBetter"
-          :sublabel="kpi.sublabel"
-          :severity="kpi.severity"
-          :loading="!hasData"
-          :clickable="!!kpi.drillable"
-          @click="kpi.drillable && drillDown.open(HR_ENDPOINT, kpi.label, { metric: kpi.metric ?? '', period: period })"
-        />
-      </div>
-
-      <div class="mx-6">
-        <Tabs v-model="tabIndex" :tabs="tabs" />
-      </div>
-
-      <div class="p-6">
-
-        <div v-show="activeTab === 'overview'" class="space-y-6">
-
-          <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-
-            <div class="lg:col-span-2 bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-              <SectionHeader :title="`Headcount Flow: ${flowPeriodLabel}`" :level="3" />
-              <p v-if="hasData" class="mt-1 text-sm text-ink-gray-6">
-                Headcount went from {{ openingHeadcount }} to {{ data?.headcount_metrics?.total_employees ?? 0 }}: {{ data?.headcount_metrics?.exits ?? 0 }} exits and {{ data?.headcount_metrics?.new_hires ?? 0 }} new hires.
-                <template v-if="hiresInactive > 0">{{ hiresInactive }} of the hires {{ hiresInactive === 1 ? 'is' : 'are' }} Inactive and not counted.</template>
-              </p>
-              <template v-if="hasData">
-                <div class="mt-6 flex gap-3" aria-hidden="true">
-                  <div class="flex-1 text-center text-sm font-bold text-ink-gray-7">{{ openingHeadcount }}</div>
-                  <div class="flex-1 text-center text-sm font-bold text-ink-red-4">−{{ data?.headcount_metrics?.exits ?? 0 }}</div>
-                  <div class="flex-1 text-center text-sm font-bold" :style="{color: 'var(--app-pos)'}">+{{ hiresCounted }}</div>
-                  <div class="flex-1 text-center text-sm font-bold text-ink-gray-7">{{ data?.headcount_metrics?.total_employees ?? 0 }}</div>
-                </div>
-
-                <div
-                  class="relative mt-1 h-40"
-                  role="img"
-                  :aria-label="`Headcount waterfall: opening ${openingHeadcount}, exits -${data?.headcount_metrics?.exits ?? 0}, new hires +${hiresCounted}, closing ${data?.headcount_metrics?.total_employees ?? 0}`"
-                >
-                  <!-- Floor annotation: dashed line at the minimum headcount level -->
-                  <div
-                    v-if="floorHc > 0 && peakHc > 0"
-                    class="absolute inset-x-0 z-10 pointer-events-none"
-                    :style="{bottom: hcPct(floorHc) + '%'}"
-                  >
-                    <div class="border-t-2 border-dashed border-outline-gray-3"></div>
-                    <span class="text-xs font-semibold text-ink-red-4 pl-1">floor: {{ floorHc }}</span>
-                  </div>
-
-                  <div class="absolute inset-0 flex gap-3">
-                    <div class="flex-1 relative">
-                      <div
-                        class="absolute inset-x-0 bottom-0 rounded-t"
-                        :style="{height: hcPct(openingHeadcount) + '%', backgroundColor: 'var(--app-muted-fill)'}"
-                      ></div>
-                    </div>
-                    <div class="flex-1 relative">
-                      <div
-                        class="absolute inset-x-0 rounded-t"
-                        :style="{
-                          bottom: hcPct(floorHc) + '%',
-                          height: hcPct(data?.headcount_metrics?.exits ?? 0) + '%',
-                          backgroundColor: 'var(--app-neg-fill)'
-                        }"
-                      ></div>
-                    </div>
-                    <div class="flex-1 relative">
-                      <div
-                        class="absolute inset-x-0 rounded-t"
-                        :style="{
-                          bottom: hcPct(floorHc) + '%',
-                          height: hcPct(hiresCounted) + '%',
-                          backgroundColor: 'var(--app-pos-fill)'
-                        }"
-                      ></div>
-                    </div>
-                    <div class="flex-1 relative">
-                      <div
-                        class="absolute inset-x-0 bottom-0 rounded-t"
-                        :style="{height: hcPct(data?.headcount_metrics?.total_employees ?? 0) + '%', backgroundColor: 'var(--app-muted-fill)'}"
-                      ></div>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="flex gap-3 mt-1">
-                  <div class="flex-1 text-center text-xs text-ink-gray-6">Opening</div>
-                  <div class="flex-1 text-center text-xs text-ink-gray-6">Exits</div>
-                  <div class="flex-1 text-center text-xs text-ink-gray-6">New Hires</div>
-                  <div class="flex-1 text-center text-xs text-ink-gray-6">Closing</div>
-                </div>
-              </template>
-              <div v-else class="mt-6">
-                <SkeletonBlock class="h-48 w-full" />
-              </div>
-
-              <div v-if="hasData" class="mt-6 pt-4 border-t border-outline-gray-2 grid grid-cols-3 gap-4">
-                <div>
-                  <p
-                    class="text-xl font-bold"
-                    :class="attendanceMetrics.total_attendance_records !== 0 && (attendanceMetrics.attendance_rate_pct ?? 100) < 85 ? 'text-ink-red-4' : 'text-ink-gray-9'"
-                  >{{ attendanceMetrics.total_attendance_records === 0 ? NO_VALUE : formatPercent(attendanceMetrics.attendance_rate_pct) }}</p>
-                  <p class="text-xs text-ink-gray-6 mt-0.5">Attendance rate</p>
-                  <p class="text-xs text-ink-gray-6">
-                    {{ attendanceMetrics.present_days ?? '–' }} present · {{ attendanceMetrics.absent_days ?? '–' }} absent
-                  </p>
-                </div>
-                <div>
-                  <p class="text-xl font-bold text-ink-gray-8">
-                    {{ data?.engagement_indicators?.engagement_score ?? '–' }}/100
-                  </p>
-                  <p class="text-xs text-ink-gray-6 mt-0.5">Engagement score</p>
-                  <p class="text-xs text-ink-gray-6">
-                    Retention contribution {{ data?.engagement_indicators?.key_indicators?.retention_contribution ?? '–' }}/40
-                  </p>
-                </div>
-                <div>
-                  <!-- Payroll absent: communicate the absence clearly rather than show a dash with no context. -->
-                  <p class="text-xl font-bold text-ink-gray-5">—</p>
-                  <p class="text-xs text-ink-gray-6 mt-0.5">
-                    Avg. salary{{ baseCurrency ? ` (${baseCurrency})` : '' }}
-                  </p>
-                  <p class="text-xs text-ink-gray-6">{{ data?.payroll_metrics?.payroll_data_note ?? 'No payroll data' }}</p>
-                </div>
-              </div>
-            </div>
-
-            <!-- Attention Rail: synthesised from payload, ranked by consequence -->
-            <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-4">
-              <p class="text-xs font-semibold text-ink-gray-6 uppercase tracking-wide mb-3">
-                Needs Attention
-                <span class="font-normal normal-case text-ink-gray-6">(ranked by consequence)</span>
-              </p>
-              <div v-if="hasData" class="space-y-4">
-                <div
-                  v-for="(item, i) in attentionItems"
-                  :key="i"
-                >
-                  <div class="flex items-center gap-1 mb-0.5">
-                    <span
-                      class="text-xs font-semibold text-ink-gray-6"
-                      :style="attentionBadgeStyle(item.severity)"
-                    >{{ item.badge }}</span>
-                    <span class="text-xs text-ink-gray-5" aria-hidden="true">·</span>
-                    <span class="text-xs text-ink-gray-6 uppercase tracking-wide">{{ item.category }}</span>
-                  </div>
-                  <p class="text-sm font-medium text-ink-gray-8">{{ item.title }}</p>
-                  <p class="text-xs text-ink-gray-6 mt-0.5">{{ item.description }}</p>
-                  <ul v-if="item.actions.length" class="mt-1 space-y-0.5">
-                    <li
-                      v-for="(action, j) in item.actions.slice(0, 3)"
-                      :key="j"
-                      class="text-xs text-ink-gray-6 flex items-start gap-1"
-                    >
-                      <span class="text-ink-gray-5 flex-shrink-0" aria-hidden="true">→</span>
-                      {{ action }}
-                    </li>
-                  </ul>
-                </div>
-              </div>
-              <div v-else class="space-y-3">
-                <SkeletonBlock v-for="n in 3" :key="n" class="h-16 w-full" />
-              </div>
-            </div>
-          </div>
-
-          <!-- Workforce composition (below fold): ranked horizontal bars instead of
-               the previous plain text list. Rule 2: position/length over table-of-numbers. -->
-          <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-            <div class="flex items-center justify-between mb-4">
-              <SectionHeader title="Workforce composition" :level="3" />
-              <button
-                class="text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-3 rounded"
-                :style="{color: 'var(--app-accent)'}"
-                @click="drillDown.open(HR_ENDPOINT, 'All Employees', { metric: 'total_employees', period: period })"
-              >View rows ↗</button>
-            </div>
-            <div v-if="hasData && data?.workforce_composition" class="grid grid-cols-1 md:grid-cols-3 gap-8">
-              <!-- By Department (ranked descending by count) -->
-              <div>
-                <p class="text-xs font-semibold text-ink-gray-6 uppercase tracking-wide mb-3">By Department</p>
-                <div class="space-y-2">
-                  <div
-                    v-for="row in (data?.workforce_composition?.department_distribution ?? [])"
-                    :key="row.department"
-                    class="flex items-center gap-2"
-                  >
-                    <span class="text-sm text-ink-gray-7 w-24 truncate flex-shrink-0">{{ row.department }}</span>
-                    <div class="flex-1 h-1.5 bg-surface-gray-2 rounded-full overflow-hidden" aria-hidden="true">
-                      <div
-                        class="h-full rounded-full"
-                        :style="{width: maxDeptCount > 0 ? (row.count / maxDeptCount * 100) + '%' : '0%', backgroundColor: 'var(--app-accent)'}"
-                      ></div>
-                    </div>
-                    <span class="text-sm font-medium text-ink-gray-8 w-5 text-right flex-shrink-0">{{ row.count }}</span>
-                  </div>
-                </div>
-              </div>
-              <div>
-                <p class="text-xs font-semibold text-ink-gray-6 uppercase tracking-wide mb-3">By Employment Type</p>
-                <div class="space-y-2">
-                  <button
-                    v-for="row in (data?.workforce_composition?.employment_type_distribution ?? [])"
-                    :key="row.employment_type || row.type"
-                    class="flex items-center gap-2 w-full text-left hover:bg-surface-gray-1 rounded -mx-1 px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-3 motion-reduce:transition-none transition-colors"
-                    @click="drillDown.open(HR_ENDPOINT, (row.employment_type || row.type || '') + ' Employees', { metric: 'employment_type', employment_type: row.employment_type || row.type, period: period })"
-                  >
-                    <span class="text-sm text-ink-gray-7 w-24 truncate flex-shrink-0">{{ row.employment_type || row.type }}</span>
-                    <div class="flex-1 h-1.5 bg-surface-gray-2 rounded-full overflow-hidden" aria-hidden="true">
-                      <div
-                        class="h-full rounded-full"
-                        :style="{width: maxEmpTypeCount > 0 ? (row.count / maxEmpTypeCount * 100) + '%' : '0%', backgroundColor: 'var(--app-accent)'}"
-                      ></div>
-                    </div>
-                    <span class="text-sm font-medium text-ink-gray-8 w-5 text-right flex-shrink-0">{{ row.count }}</span>
-                  </button>
-                </div>
-              </div>
-              <div>
-                <p class="text-xs font-semibold text-ink-gray-6 uppercase tracking-wide mb-3">By Gender</p>
-                <div class="space-y-2">
-                  <div
-                    v-for="(pct, gender) in (data?.workforce_composition?.gender_ratios ?? {})"
-                    :key="gender as string"
-                    class="flex items-center gap-2"
-                  >
-                    <span class="text-sm text-ink-gray-7 w-24 truncate flex-shrink-0 capitalize">{{ gender }}</span>
-                    <div class="flex-1 h-1.5 bg-surface-gray-2 rounded-full overflow-hidden" aria-hidden="true">
-                      <div
-                        class="h-full rounded-full"
-                        :style="{width: pct + '%', backgroundColor: 'var(--app-accent)'}"
-                      ></div>
-                    </div>
-                    <span class="text-sm font-medium text-ink-gray-8 w-10 text-right flex-shrink-0">{{ pct }}%</span>
-                  </div>
-                </div>
-                <div
-                  v-if="(data?.workforce_composition?.diversity_score ?? 0) > 0"
-                  class="mt-3 bg-surface-green-2 rounded p-2"
-                >
-                  <p class="text-ink-gray-9">
-                    <span class="text-xl font-bold">{{ data?.workforce_composition?.diversity_score }}</span>
-                    <span class="text-xs text-ink-gray-7 ml-1">{{ data?.workforce_composition?.composition_balance }}</span>
-                  </p>
-                  <p class="text-xs text-ink-gray-7">Diversity score</p>
-                </div>
-              </div>
-            </div>
-            <div v-else-if="hasData" class="text-center py-8 text-ink-gray-6">
-              <p>No composition data available</p>
-            </div>
-            <div v-else class="space-y-3">
-              <SkeletonBlock v-for="n in 3" :key="n" class="h-20 w-full" />
-            </div>
-          </div>
+      <div class="flex min-w-0 flex-col gap-6 p-4 md:p-6">
+        <div class="min-w-0 max-w-full overflow-x-auto [&_[role=tablist]]:w-max [&_[role=tablist]]:min-w-full">
+          <Tabs v-model="tabIndex" :tabs="tabs" />
         </div>
 
-        <div v-show="activeTab === 'attrition'" class="space-y-6">
-          <TabBrief :brief="tabBriefs.attrition" :as-of="data?.generated_at" />
-          <StatStrip :items="attritionStrip" />
+        <OverviewTemplate
+          v-if="activeTab === 'overview'"
+          :brief="tabBriefs.overview ?? null"
+          :kpis="overviewKpis"
+          chart-title="Headcount"
+          :chart-hint="`Employees at each month end, ${periodRange || flowPeriodLabel}. Counted from joining and relieving dates.`"
+          :exceptions="attentionItems"
+          :empty="isEmpty"
+          :sources="HR_SOURCES"
+          footnote="AC is the selected period. The chart's PY line is the same dates one year earlier; the tiles compare with the prior period of equal length. FC is a forecast scaled from the period's own rate. Attrition is flagged above 15%."
+          :retrieved="data?.generated_at"
+        >
+          <template v-if="headcountTrend.length >= 2" #chart>
+            <IntelligenceChart class="h-52 sm:h-64 lg:h-72" :config="headcountChartConfig" hide-legend />
+          </template>
 
-          <!-- What happened (TTM): headcount movement behind the attrition rate -->
-          <div v-if="hasData && data?.headcount_metrics" class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-            <SectionHeader variant="caption" title="What Happened (TTM)" :level="3" />
-            <dl class="grid grid-cols-2 md:grid-cols-4 gap-4 mt-4">
-              <div class="bg-surface-gray-1 rounded-lg p-4">
-                <dt class="text-sm text-ink-gray-6">Opening headcount</dt>
-                <dd class="text-lg font-semibold tnum text-ink-gray-8">{{ openingHeadcount }}</dd>
-              </div>
-              <div class="bg-surface-gray-1 rounded-lg p-4">
-                <dt class="text-sm text-ink-gray-6">Total exits</dt>
-                <dd class="text-lg font-semibold tnum text-ink-gray-8">{{ data.attrition_metrics?.total_exits ?? NO_VALUE }}</dd>
-              </div>
-              <div class="bg-surface-gray-1 rounded-lg p-4">
-                <dt class="text-sm text-ink-gray-6">New hires</dt>
-                <dd class="text-lg font-semibold tnum text-ink-gray-8">{{ data.headcount_metrics.new_hires ?? NO_VALUE }}</dd>
-              </div>
-              <div class="bg-surface-gray-1 rounded-lg p-4">
-                <dt class="text-sm text-ink-gray-6">Net headcount change</dt>
-                <dd class="text-lg font-semibold tnum text-ink-gray-8">{{ data.headcount_metrics.net_growth ?? NO_VALUE }}</dd>
-              </div>
-            </dl>
-          </div>
+          <template #empty>
+            <OverviewEmptyState
+              title="No employees yet"
+              text="Headcount, attrition and workforce composition appear here once employees are added."
+              :icon="Users"
+              :steps="['Headcount over time', 'Attrition and attendance', 'Workforce composition']"
+              :action="{ label: 'Add an employee', href: '/app/employee/new' }"
+            />
+          </template>
 
-          <div v-if="hasData && attritionRisk" class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-            <SectionHeader variant="caption" title="Attrition Risk Assessment" :level="3" />
-            <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4">
-              <div class="rounded-lg p-4 text-center bg-surface-gray-1">
-                <p class="text-sm font-medium text-ink-gray-6">Overall Risk Level</p>
-                <Badge
-                  class="mt-2"
-                  v-bind="severityBadge(riskLevelSeverity(attritionRisk.risk_level))"
-                  :label="severityBadge(riskLevelSeverity(attritionRisk.risk_level)).label"
-                  size="sm"
-                />
-                <p class="text-xs text-ink-gray-6 mt-2">Score: {{ attritionRisk.risk_score || 0 }}/100</p>
+          <template #panels>
+            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+              <SectionHeader title="Attrition rate and attendance rate" :hint="`${sampleN}. Attrition is flagged above ${ATTRITION_HIGH_PCT}%.`" :level="2" />
+              <dl class="mt-4 divide-y divide-outline-gray-1 text-sm">
+                <div v-for="row in rateRows" :key="row.label" class="flex items-baseline justify-between gap-4 py-2.5">
+                  <dt class="text-ink-gray-7">{{ row.label }}</dt>
+                  <dd class="tnum min-w-0 text-right">
+                    <span class="font-semibold" :class="row.muted ? 'text-ink-gray-6' : 'text-ink-gray-9'">{{ row.value }}</span>
+                    <span v-if="row.note" class="ml-2 text-ink-gray-7">{{ row.note }}</span>
+                  </dd>
+                </div>
+              </dl>
+              <p v-if="data?.attendance_metrics?.total_attendance_records" class="mt-3 text-sm text-ink-gray-7">
+                Absent days can include days marked automatically rather than reported, so the attendance rate may read low.
+              </p>
+            </section>
+
+            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+              <div class="flex items-start justify-between gap-4">
+                <SectionHeader title="Workforce composition" hint="Share of active employees, each bar on a 100% basis" :level="2" />
+                <button
+                  class="shrink-0 rounded text-sm text-accent-strong underline underline-offset-2"
+                  @click="drillDown.open(HR_ENDPOINT, 'All Employees', { metric: 'total_employees', period: period })"
+                >View rows</button>
               </div>
-              <KpiCard
-                variant="tile"
-                label="Predicted Attrition"
-                :percent="attritionRisk.predicted_attrition_rate"
-                sublabel="next period"
-              />
-              <div class="bg-surface-gray-1 rounded-lg p-4">
-                <p class="text-sm font-medium text-ink-gray-7 mb-2">Risk Factors</p>
-                <div v-if="attritionRisk.risk_factors?.length" class="space-y-1">
-                  <div v-for="(factor, i) in attritionRisk.risk_factors" :key="i" class="flex items-start gap-2">
-                    <AlertTriangle class="w-3 h-3 text-ink-gray-5 mt-0.5 flex-shrink-0" aria-hidden="true" />
-                    <span class="text-xs text-ink-gray-6">{{ factor }}</span>
+              <div v-if="data?.workforce_composition" class="mt-4 flex flex-col gap-6">
+                <div class="min-w-0">
+                  <SectionHeader class="mb-3" variant="caption" title="By department" :hint="`Share of ${noun(deptTotal, 'employee')}`" :level="3" />
+                  <div class="space-y-1">
+                    <button
+                      v-for="row in deptDistribution"
+                      :key="row.department"
+                      class="-mx-1 flex min-h-6 w-full items-center gap-2 rounded px-1 py-0.5 text-left hover:bg-surface-gray-1"
+                      @click="drillDown.open(HR_ENDPOINT, deptLabel(row.department) + ' Employees', { metric: 'dept_employees', department: row.department })"
+                    >
+                      <span class="w-28 shrink-0 break-words text-sm text-ink-gray-7">{{ deptLabel(row.department) }}</span>
+                      <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-gray-2" aria-hidden="true">
+                        <div class="h-full rounded-full bg-accent" :style="{ width: share(row.count, deptTotal) + '%' }"></div>
+                      </div>
+                      <span class="tnum w-24 shrink-0 text-right text-sm font-medium text-ink-gray-8">{{ fmtPct(share(row.count, deptTotal), 0) }} <span class="font-normal text-ink-gray-7">({{ fmtInt(row.count) }})</span></span>
+                    </button>
                   </div>
                 </div>
-                <p v-else class="text-xs text-ink-gray-6">No significant risk factors</p>
+                <div class="min-w-0">
+                  <SectionHeader class="mb-3" variant="caption" title="By employment type" :hint="`Share of ${noun(empTypeTotal, 'employee')}`" :level="3" />
+                  <div class="space-y-1">
+                    <button
+                      v-for="row in empTypeRows"
+                      :key="row.employment_type || row.type"
+                      class="-mx-1 flex min-h-6 w-full items-center gap-2 rounded px-1 py-0.5 text-left hover:bg-surface-gray-1"
+                      @click="drillDown.open(HR_ENDPOINT, (row.employment_type || row.type || '') + ' Employees', { metric: 'employment_type', employment_type: row.employment_type || row.type, period: period })"
+                    >
+                      <span class="w-28 shrink-0 break-words text-sm text-ink-gray-7">{{ row.employment_type || row.type }}</span>
+                      <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-gray-2" aria-hidden="true">
+                        <div class="h-full rounded-full bg-accent" :style="{ width: share(row.count, empTypeTotal) + '%' }"></div>
+                      </div>
+                      <span class="tnum w-24 shrink-0 text-right text-sm font-medium text-ink-gray-8">{{ fmtPct(share(row.count, empTypeTotal), 0) }} <span class="font-normal text-ink-gray-7">({{ fmtInt(row.count) }})</span></span>
+                    </button>
+                  </div>
+                </div>
+                <div class="min-w-0">
+                  <SectionHeader class="mb-3" variant="caption" title="By gender" hint="Share of employees with a recorded gender" :level="3" />
+                  <div class="space-y-1">
+                    <div
+                      v-for="(pct, gender) in (data.workforce_composition.gender_ratios ?? {})"
+                      :key="gender as string"
+                      class="flex items-center gap-2 py-0.5"
+                    >
+                      <span class="w-28 shrink-0 truncate text-sm capitalize text-ink-gray-7">{{ gender }}</span>
+                      <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-gray-2" aria-hidden="true">
+                        <div class="h-full rounded-full bg-accent" :style="{ width: pct + '%' }"></div>
+                      </div>
+                      <span class="tnum w-24 shrink-0 text-right text-sm font-medium text-ink-gray-8">{{ fmtPct(pct, 0) }}</span>
+                    </div>
+                  </div>
+                  <p v-if="(data.workforce_composition.diversity_score ?? 0) > 0" class="mt-4 text-sm text-ink-gray-7">
+                    Gender diversity index <span class="tnum font-semibold text-ink-gray-9">{{ data.workforce_composition.diversity_score }}</span> of 100; 100 is an even split between genders.
+                  </p>
+                </div>
+              </div>
+              <p v-else class="mt-4 text-sm text-ink-gray-7">No composition data available.</p>
+            </section>
+          </template>
+        </OverviewTemplate>
+
+        <template v-if="activeTab === 'attrition'">
+          <InsightBanner :brief="bannerOf(tabBriefs.attrition)" />
+          <StatStrip :items="attritionStrip" />
+          <AttentionList v-if="briefItems.attrition.length" :items="briefItems.attrition" :level="2" />
+
+          <section v-if="bridge.length" class="flex min-w-0 flex-col gap-2">
+            <SectionHeader variant="caption" title="Headcount bridge from opening to closing" :hint="`Employees, ${periodRange || flowPeriodLabel}`" :level="2" />
+            <div class="rounded-xl border border-outline-gray-1 bg-card p-4">
+              <ol class="flex items-stretch gap-2">
+                <li v-for="s in bridge" :key="s.key" class="flex min-w-0 flex-1 flex-col items-center gap-1">
+                  <span class="tnum text-sm font-medium text-ink-gray-9">{{ s.total ? fmtInt(s.value) : fmtSigned(s.value, { unit: '', digits: 0 }) }}</span>
+                  <div class="relative h-32 w-full" aria-hidden="true">
+                    <div class="absolute inset-x-1 rounded-sm" :class="s.total ? 'bg-surface-gray-7' : 'bg-surface-gray-4'" :style="{ bottom: s.bottom + '%', height: s.height + '%' }"></div>
+                  </div>
+                  <span class="text-center text-sm text-ink-gray-7">{{ s.label }}</span>
+                  <span v-if="s.prior != null" class="tnum text-center text-xs text-ink-gray-7">Prior period {{ fmtInt(s.prior) }}</span>
+                </li>
+              </ol>
+              <p v-if="data?.headcount_metrics?.headcount_flow_basis" class="mt-3 text-sm text-ink-gray-7">{{ data.headcount_metrics.headcount_flow_basis }}</p>
+            </div>
+          </section>
+
+          <section v-if="attritionRisk" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+            <SectionHeader variant="caption" title="Attrition risk score and forecast" hint="Score out of 100, a heuristic from attrition and attendance, not a fitted model" :level="2" />
+            <div class="mt-4 grid grid-cols-1 gap-6 md:grid-cols-3">
+              <div>
+                <p class="text-sm text-ink-gray-7">Overall risk level</p>
+                <StatusDot class="mt-1 text-base" :severity="riskLevelSeverity(attritionRisk.risk_level)" />
+                <p class="tnum mt-1 text-sm text-ink-gray-7">
+                  Score {{ attritionRisk.risk_score == null ? NO_VALUE : `${fmtInt(attritionRisk.risk_score)}/100` }}
+                </p>
+              </div>
+              <div class="md:col-span-2">
+                <p class="text-sm text-ink-gray-7">Risk factors</p>
+                <ul v-if="attritionRisk.risk_factors?.length" class="mt-1 list-disc space-y-1 pl-5 text-sm text-ink-gray-8">
+                  <li v-for="factor in attritionRisk.risk_factors" :key="factor">{{ factor }}</li>
+                </ul>
+                <p v-else class="mt-1 text-sm text-ink-gray-8">No significant risk factors.</p>
               </div>
             </div>
-          </div>
-
-          <!-- Attendance Breakdown (supports the engagement score on the KPI strip). -->
-          <div v-if="hasData && data?.attendance_metrics?.total_attendance_records" class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-            <SectionHeader variant="caption" title="Attendance Breakdown" :level="3" />
-            <div class="grid grid-cols-2 md:grid-cols-5 gap-4 mt-4">
-              <KpiCard
-                variant="tile"
-                label="Attendance Rate"
-                :percent="data.attendance_metrics.attendance_rate_pct"
-                sublabel="effective (incl. half-day/on-leave)"
-              />
-              <KpiCard
-                variant="tile"
-                label="Present (strict)"
-                :value="data.attendance_metrics.present_days"
-                :sublabel="`of ${data.attendance_metrics.total_attendance_records || 0} records`"
-              />
-              <KpiCard
-                variant="tile"
-                label="Half Day + On Leave"
-                :value="(data.attendance_metrics.half_day_days || 0) + (data.attendance_metrics.on_leave_days || 0)"
-                sublabel="partially attended"
-              />
-              <KpiCard
-                variant="tile"
-                label="Absent"
-                :value="data.attendance_metrics.absent_days"
-              />
-              <KpiCard
-                variant="tile"
-                label="Late Arrivals"
-                :percent="data.attendance_metrics.late_arrival_rate_pct"
-                :sublabel="`of ${data.attendance_metrics.total_in_checkins || 0} check-ins`"
-              />
+            <div class="mt-4 border-t border-outline-gray-1 pt-4 text-sm text-ink-gray-7">
+              <p class="tnum">
+                Attrition rate:
+                <span class="font-medium text-ink-gray-9">AC {{ fmtPct(attritionRisk.current_attrition_rate) }}</span>,
+                <span class="font-medium text-ink-gray-9">FC {{ fmtPct(attritionRisk.predicted_attrition_rate) }}</span>
+              </p>
+              <p v-if="attritionRisk.predicted_attrition_basis" class="mt-1">{{ attritionRisk.predicted_attrition_basis }}</p>
             </div>
-          </div>
+          </section>
 
-          <!-- Engagement score decomposition: the three payload contributions, in points of 100. -->
-          <div v-if="hasData && data?.engagement_indicators?.key_indicators" class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
+          <section v-if="attendanceShares.length" class="flex min-w-0 flex-col gap-2">
             <SectionHeader
               variant="caption"
-              :title="`Engagement score decomposition: ${data.engagement_indicators.engagement_score ?? 0} / 100`"
-              :level="3"
+              title="Attendance records by outcome"
+              :hint="`Share of ${fmtInt(data?.attendance_metrics?.total_attendance_records)} records, ${periodRange || flowPeriodLabel}. ${data?.attendance_metrics?.attendance_rate_basis ?? 'Attendance rate counts half days and leave as attended'}`"
+              :level="2"
             />
+            <div class="rounded-xl border border-outline-gray-1 bg-card p-4">
+              <div
+                class="flex h-5 w-full overflow-hidden rounded bg-surface-gray-1"
+                role="img"
+                :aria-label="attendanceShares.map(s => `${s.label} ${fmtPct(s.pct)}`).join(', ')"
+              >
+                <div
+                  v-for="s in attendanceShares"
+                  :key="s.key"
+                  class="flex h-full items-center overflow-hidden px-2 text-xs font-medium"
+                  :class="s.fill"
+                  :style="{ width: s.pct + '%' }"
+                  :title="`${s.label}: ${fmtInt(s.count)} (${fmtPct(s.pct)})`"
+                >
+                  <span v-if="s.pct >= 20" class="truncate">{{ s.label }} {{ fmtPct(s.pct, 0) }}</span>
+                </div>
+              </div>
+              <p class="tnum mt-3 text-sm text-ink-gray-7">{{ attendanceShares.map(s => `${s.label} ${fmtInt(s.count)} (${fmtPct(s.pct)})`).join('; ') }}.</p>
+              <p v-if="lateNote" class="mt-1 text-sm text-ink-gray-7">{{ lateNote }}</p>
+            </div>
+          </section>
+
+          <!-- Engagement score decomposition: the three payload contributions, labelled on the bar, in points of 100. -->
+          <section v-if="engagementParts.length" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+            <SectionHeader variant="caption" title="Engagement score by component" hint="Points out of 100" :level="2" />
             <div
               class="mt-4 flex h-6 w-full overflow-hidden rounded bg-surface-gray-1"
               role="img"
-              :aria-label="`Engagement score ${data.engagement_indicators.engagement_score ?? 0} of 100`"
+              :aria-label="`Engagement score ${fmtInt(data?.engagement_indicators?.engagement_score)} of 100`"
             >
-              <div class="h-full bg-surface-gray-7" :style="{ width: `${Number(data.engagement_indicators.key_indicators.attendance_contribution) || 0}%` }" />
-              <div class="h-full bg-surface-gray-5" :style="{ width: `${Number(data.engagement_indicators.key_indicators.retention_contribution) || 0}%` }" />
-              <div class="h-full bg-surface-gray-3" :style="{ width: `${Number(data.engagement_indicators.key_indicators.leave_pattern_contribution) || 0}%` }" />
+              <div
+                v-for="p in engagementParts"
+                :key="p.label"
+                class="flex h-full items-center overflow-hidden px-2 text-xs font-medium"
+                :class="p.fill"
+                :style="{ width: p.pts + '%' }"
+                :title="`${p.label}: ${fmtInt(p.pts)} points`"
+              >
+                <span class="truncate">{{ p.label }} {{ fmtInt(p.pts) }}</span>
+              </div>
             </div>
-            <dl class="mt-3 flex flex-wrap gap-x-6 gap-y-1 text-sm text-ink-gray-7">
-              <div class="flex items-center gap-2">
-                <span class="inline-block h-2.5 w-2.5 rounded-sm bg-surface-gray-7" aria-hidden="true" />
-                <dt>Attendance</dt>
-                <dd class="tnum font-semibold text-ink-gray-8">{{ data.engagement_indicators.key_indicators.attendance_contribution ?? 0 }} pts</dd>
+            <p class="tnum mt-2 text-sm text-ink-gray-7">Score {{ fmtInt(data?.engagement_indicators?.engagement_score) }} of 100; the unfilled part is points not earned.</p>
+          </section>
+        </template>
+
+        <template v-if="activeTab === 'department'">
+          <InsightBanner :brief="bannerOf(tabBriefs.department)" />
+          <StatStrip :items="departmentStrip" />
+          <AttentionList v-if="briefItems.department.length" :items="briefItems.department" :level="2" />
+          <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+            <SectionHeader variant="caption" title="Departments" :hint="`Employees and payroll cost, ${periodRange || flowPeriodLabel}`" :level="2" />
+            <ul v-if="departments.length > 0" class="mt-2 divide-y divide-outline-gray-1">
+              <li v-for="dept in departments" :key="dept.department">
+                <button
+                  class="-mx-2 flex w-[calc(100%+1rem)] items-center justify-between gap-4 rounded px-2 py-3 text-left transition-colors hover:bg-surface-gray-1 motion-reduce:transition-none"
+                  @click="drillDown.open(HR_ENDPOINT, deptLabel(dept.department) + ' Employees', { metric: 'dept_employees', department: dept.department })"
+                >
+                  <div class="min-w-0">
+                    <p class="truncate text-sm font-medium text-ink-gray-9">{{ deptLabel(dept.department) }}</p>
+                    <p class="tnum text-sm text-ink-gray-7">
+                      {{ dept.headcount == null ? NO_VALUE : noun(dept.headcount, 'employee') }}<template v-if="dept.headcount != null && departmentHeadcount">, {{ fmtPct(dept.headcount / departmentHeadcount * 100) }} of headcount</template>
+                    </p>
+                  </div>
+                  <div v-if="!payrollMissing" class="tnum shrink-0 text-right">
+                    <p class="text-sm font-medium text-ink-gray-9">{{ formatCurrency(dept.payroll_cost) }}</p>
+                    <p class="text-sm text-ink-gray-7">{{ formatCurrency(dept.cost_per_employee) }} per employee</p>
+                  </div>
+                </button>
+              </li>
+            </ul>
+            <p v-else class="mt-4 text-sm text-ink-gray-7">No department data available.</p>
+          </section>
+        </template>
+
+        <template v-if="activeTab === 'payroll'">
+          <InsightBanner :brief="bannerOf(tabBriefs.payroll)" />
+          <StatStrip v-if="!payrollMissing" :items="payrollStrip" :currency="baseCurrency" />
+          <AttentionList v-if="briefItems.payroll.length" :items="briefItems.payroll" :level="2" />
+
+          <section v-if="payrollMissing" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+            <SectionHeader variant="caption" title="Compensation analysis" :level="2" />
+            <p class="mt-4 text-sm text-ink-gray-7">{{ data?.payroll_metrics?.payroll_data_note ?? 'No salary slip records in this period.' }}</p>
+          </section>
+          <section v-else-if="data?.compensation_analysis" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+            <SectionHeader
+              variant="caption"
+              title="Average pay per employee by department"
+              :hint="`${baseCurrency ?? ''} per employee, ${periodRange || flowPeriodLabel}. The tick marks the median of departments.`"
+              :level="2"
+            />
+            <ul v-if="deptPay.length" class="mt-3 space-y-2">
+              <li v-for="d in deptPay" :key="d.department" class="flex items-center gap-3 text-sm">
+                <span class="w-32 shrink-0 break-words text-ink-gray-7">{{ deptLabel(d.department) }}</span>
+                <div class="relative h-3 flex-1 bg-surface-gray-1" aria-hidden="true">
+                  <div class="h-full bg-accent" :style="{ width: (d.value / deptPayMax * 100) + '%' }"></div>
+                  <div class="absolute inset-y-0 w-px bg-surface-gray-9" :style="{ left: ((data.compensation_analysis.median_salary ?? 0) / deptPayMax * 100) + '%' }"></div>
+                </div>
+                <span class="tnum w-24 shrink-0 text-right font-medium text-ink-gray-9">{{ formatCurrency(d.value) }}</span>
+              </li>
+            </ul>
+            <dl class="mt-4 grid grid-cols-1 gap-x-10 md:grid-cols-2">
+              <div class="flex items-baseline justify-between gap-4 border-b border-outline-gray-1 py-3">
+                <dt class="text-sm text-ink-gray-7">Median of department averages</dt>
+                <dd class="tnum text-sm font-medium text-ink-gray-9">{{ formatCurrency(data.compensation_analysis.median_salary) }}</dd>
               </div>
-              <div class="flex items-center gap-2">
-                <span class="inline-block h-2.5 w-2.5 rounded-sm bg-surface-gray-5" aria-hidden="true" />
-                <dt>Retention</dt>
-                <dd class="tnum font-semibold text-ink-gray-8">{{ data.engagement_indicators.key_indicators.retention_contribution ?? 0 }} pts</dd>
+              <div class="flex items-baseline justify-between gap-4 border-b border-outline-gray-1 py-3">
+                <dt class="text-sm text-ink-gray-7">Standard deviation of department averages</dt>
+                <dd class="tnum text-sm font-medium text-ink-gray-9">{{ formatCurrency(payStdDev) }}</dd>
               </div>
-              <div class="flex items-center gap-2">
-                <span class="inline-block h-2.5 w-2.5 rounded-sm bg-surface-gray-3" aria-hidden="true" />
-                <dt>Leave pattern</dt>
-                <dd class="tnum font-semibold text-ink-gray-8">{{ data.engagement_indicators.key_indicators.leave_pattern_contribution ?? 0 }} pts</dd>
+              <div class="flex items-baseline justify-between gap-4 border-b border-outline-gray-1 py-3">
+                <dt class="text-sm text-ink-gray-7">Highest paying department</dt>
+                <dd class="text-right text-sm font-medium text-ink-gray-9">{{ data.compensation_analysis.highest_paying_dept ? deptLabel(data.compensation_analysis.highest_paying_dept) : NO_VALUE }}</dd>
+              </div>
+              <div class="flex items-baseline justify-between gap-4 border-b border-outline-gray-1 py-3">
+                <dt class="text-sm text-ink-gray-7">Lowest paying department</dt>
+                <dd class="text-right text-sm font-medium text-ink-gray-9">{{ data.compensation_analysis.lowest_paying_dept ? deptLabel(data.compensation_analysis.lowest_paying_dept) : NO_VALUE }}</dd>
+              </div>
+              <div class="flex items-baseline justify-between gap-4 border-b border-outline-gray-1 py-3 md:col-span-2">
+                <dt class="text-sm text-ink-gray-7">Spread of average pay between departments</dt>
+                <dd class="text-sm">
+                  <StatusDot
+                    v-if="data.compensation_analysis.pay_ratio != null && data.compensation_analysis.pay_equity_status"
+                    :severity="payEquitySeverity(data.compensation_analysis.pay_equity_status)"
+                    :label="`Highest is ${formatCount(data.compensation_analysis.pay_ratio, { decimals: 1 })}x the lowest; limit ${PAY_RATIO_LIMIT}x`"
+                  />
+                  <span v-else class="text-ink-gray-9">{{ NO_VALUE }}</span>
+                </dd>
               </div>
             </dl>
-          </div>
-          <TabActions class="mt-6" :actions="tabBriefs.attrition?.actions" />
-        </div>
+          </section>
+        </template>
 
-        <div v-show="activeTab === 'department'" class="space-y-6">
-          <TabBrief :brief="tabBriefs.department" :as-of="data?.generated_at" />
-          <StatStrip :items="departmentStrip" />
-          <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-            <SectionHeader variant="caption" title="Department Overview" :level="3" />
-            <div v-if="hasData && departments.length > 0" class="space-y-3 mt-4">
-              <button
-                v-for="dept in departments"
-                :key="dept.department"
-                class="flex items-center justify-between w-full p-4 bg-surface-gray-1 rounded-lg text-left hover:bg-surface-gray-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-3 motion-reduce:transition-none transition-colors"
-                @click="drillDown.open(HR_ENDPOINT, dept.department + ' Employees', { metric: 'dept_employees', department: dept.department })"
-              >
-                <div class="flex-1">
-                  <div class="flex items-center gap-3">
-                    <Building2 class="w-5 h-5 text-ink-gray-5" aria-hidden="true" />
-                    <div>
-                      <p class="text-sm font-medium text-ink-gray-8">{{ dept.department }}</p>
-                      <p class="text-xs text-ink-gray-6">{{ dept.headcount }} {{ dept.headcount === 1 ? 'employee' : 'employees' }} · {{ formatPercent(dept.headcount / departments.reduce((n, d) => n + d.headcount, 0) * 100) }} of headcount</p>
-                    </div>
-                  </div>
-                </div>
-                <div class="flex items-center gap-4">
-                  <div class="text-right">
-                    <p class="text-xs text-ink-gray-6">Payroll Cost</p>
-                    <p class="text-sm font-medium text-ink-gray-8">{{ data?.payroll_metrics?.payroll_efficiency === 'no_data' ? NO_VALUE : formatCurrency(dept.payroll_cost || 0) }}</p>
-                  </div>
-                  <div class="text-right">
-                    <p class="text-xs text-ink-gray-6">Cost/Employee</p>
-                    <p class="text-sm font-medium text-ink-gray-8">{{ data?.payroll_metrics?.payroll_efficiency === 'no_data' ? NO_VALUE : formatCurrency(dept.cost_per_employee || 0) }}</p>
-                  </div>
-                </div>
-              </button>
-            </div>
-            <div v-else-if="hasData" class="text-center py-8 text-ink-gray-6 mt-4">
-              <Building2 class="w-8 h-8 mx-auto mb-2 text-ink-gray-5" aria-hidden="true" />
-              <p>No department data available</p>
-            </div>
-            <div v-else class="space-y-3 mt-4">
-              <SkeletonBlock v-for="n in 4" :key="n" class="h-16 w-full" />
-            </div>
-          </div>
-          <TabActions class="mt-6" :actions="tabBriefs.department?.actions" />
-        </div>
-
-        <div v-show="activeTab === 'payroll'" class="space-y-6">
-          <TabBrief :brief="tabBriefs.payroll" :as-of="data?.generated_at" />
-          <StatStrip :items="payrollStrip" :currency="baseCurrency" />
-
-          <div v-if="hasData && data?.compensation_analysis && !payrollMissing" class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-            <SectionHeader variant="caption" title="Compensation Analysis" :level="3" />
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
-              <div class="bg-surface-gray-1 rounded-lg p-4">
-                <h4 class="text-sm font-medium text-ink-gray-7 mb-3">Key Metrics</h4>
-                <div class="space-y-2">
-                  <div class="flex justify-between items-center">
-                    <span class="text-sm text-ink-gray-6">Median Salary</span>
-                    <span class="text-sm font-medium text-ink-gray-8">{{ formatCurrency(data.compensation_analysis.median_salary || 0) }}</span>
-                  </div>
-                  <div class="flex justify-between items-center">
-                    <span class="text-sm text-ink-gray-6">Pay Ratio (High/Low)</span>
-                    <span class="text-sm font-medium text-ink-gray-8">{{ (data.compensation_analysis.pay_ratio || 0).toFixed(1) }}x</span>
-                  </div>
-                  <div class="flex justify-between items-center">
-                    <span class="text-sm text-ink-gray-6">Highest Paying Dept</span>
-                    <span class="text-sm font-medium text-ink-gray-8">{{ data.compensation_analysis.highest_paying_dept || 'N/A' }}</span>
-                  </div>
-                  <div class="flex justify-between items-center">
-                    <span class="text-sm text-ink-gray-6">Lowest Paying Dept</span>
-                    <span class="text-sm font-medium text-ink-gray-8">{{ data.compensation_analysis.lowest_paying_dept || 'N/A' }}</span>
-                  </div>
-                  <div class="flex justify-between items-center">
-                    <span class="text-sm text-ink-gray-6">Pay Equity</span>
-                    <Badge
-                      v-bind="severityBadge(payEquitySeverity(data.compensation_analysis.pay_equity_status))"
-                      :label="(data.compensation_analysis.pay_equity_status || 'N/A').replace('_', ' ')"
-                      size="sm"
-                    />
-                  </div>
-                </div>
-              </div>
-              <div class="bg-surface-gray-1 rounded-lg p-4">
-                <h4 class="text-sm font-medium text-ink-gray-7 mb-3">Salary Variance</h4>
-                <p class="text-3xl font-bold text-ink-gray-9">{{ formatCurrency(data.compensation_analysis.salary_variance || 0) }}</p>
-                <p class="text-xs text-ink-gray-6 mt-1">Standard deviation across departments</p>
-              </div>
-            </div>
-          </div>
-          <TabActions class="mt-6" :actions="tabBriefs.payroll?.actions" />
-        </div>
-
-        <div v-show="activeTab === 'planning'" class="space-y-6">
-          <TabBrief :brief="tabBriefs.planning" :as-of="data?.generated_at" />
+        <template v-if="activeTab === 'planning'">
+          <InsightBanner :brief="bannerOf(tabBriefs.planning)" />
           <StatStrip :items="planningStrip" />
+          <p v-if="data?.hiring_forecast?.projection_basis" class="text-sm text-ink-gray-7">{{ data.hiring_forecast.projection_basis }}</p>
+          <AttentionList v-if="briefItems.planning.length" :items="briefItems.planning" :level="2" />
 
-          <div v-if="hasData && recommendations.length > 0" class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
-            <SectionHeader variant="caption" title="Recommendations" :level="3" />
-            <div class="space-y-3 mt-4">
-              <div v-for="(rec, i) in recommendations" :key="i"
-                class="flex items-start gap-3 p-3 bg-surface-gray-1 rounded-lg">
-                <Zap class="w-5 h-5 text-ink-gray-5 flex-shrink-0 mt-0.5" aria-hidden="true" />
-                <div>
-                  <p v-if="typeof rec !== 'string' && (rec.priority || rec.category)" class="text-xs uppercase text-ink-gray-6">{{ [rec.priority, rec.category].filter(Boolean).join(' · ') }}</p>
-                  <p class="text-sm font-medium text-ink-gray-8">{{ typeof rec === 'string' ? rec : rec.title }}</p>
-                  <p v-if="rec.description" class="text-xs text-ink-gray-6 mt-1">{{ rec.description }}</p>
-                  <p v-if="rec.impact" class="text-xs text-ink-gray-6 mt-1">Impact: {{ rec.impact }}</p>
-                  <ul v-if="typeof rec !== 'string' && rec.actions?.length" class="list-disc pl-5 mt-2 space-y-0.5 text-xs text-ink-gray-7">
-                    <li v-for="a in rec.actions" :key="a">{{ a }}</li>
-                  </ul>
+          <section v-if="recommendations.length > 0" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+            <SectionHeader variant="caption" title="Recommendations" :level="2" />
+            <ul class="mt-2 divide-y divide-outline-gray-1">
+              <li v-for="(rec, i) in recommendations" :key="i" class="py-3">
+                <div v-if="rec.priority || rec.category" class="flex flex-wrap items-center gap-x-3 text-sm text-ink-gray-7">
+                  <StatusDot v-if="rec.priority" :severity="prioritySeverity(rec.priority)" :label="humanize(rec.priority)" />
+                  <span v-if="rec.category">{{ humanize(rec.category) }}</span>
                 </div>
-              </div>
-            </div>
-          </div>
-          <TabActions class="mt-6" :actions="tabBriefs.planning?.actions" />
-        </div>
+                <p class="text-sm font-medium text-ink-gray-9">{{ rec.title }}</p>
+                <p v-if="rec.description" class="mt-1 text-sm text-ink-gray-7">{{ rec.description }}</p>
+                <p v-if="rec.impact" class="mt-1 text-sm text-ink-gray-7">Impact: {{ rec.impact }}</p>
+                <ul v-if="rec.actions?.length" class="mt-2 list-disc space-y-0.5 pl-5 text-sm text-ink-gray-7">
+                  <li v-for="a in rec.actions" :key="a">{{ a }}</li>
+                </ul>
+              </li>
+            </ul>
+          </section>
+        </template>
 
+        <p v-if="activeTab !== 'overview' && data" class="text-xs text-ink-gray-7">{{ sourceNote }}</p>
       </div>
     </IntelligenceDashboardShell>
 

@@ -34,10 +34,13 @@ Two rules hold throughout:
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 import frappe
+
+from nakhoda.intelligence.shared_metrics import fmt_count, normalize_severity
 from frappe.query_builder.functions import DateFormat, Lower, Sum
 from pypika.terms import Field
 
@@ -52,6 +55,7 @@ from nakhoda.intelligence.india_tax_intelligence.data import (
     _docstatus_filter,
     _scalar_or,
     _to_date,
+    get_irn_backlog,
 )
 
 # Workflow doctypes, owned by the `jkm_finance` app.
@@ -119,6 +123,37 @@ def _days_until(value: Any, today: Optional[date] = None) -> Optional[int]:
     return (d - (today or _today())).days
 
 
+# Detector area code -> the words a reader sees. One map, used by the queue rows and the
+# tab brief; an unmapped code falls back to its readable tail, never the raw `tax.x_y`.
+AREA_LABELS = {
+    "tax.missing_irn": "Missing e-invoice IRN",
+    "tax.gstin_at_risk": "GSTIN at risk",
+    "tax.gstr2b_supplier_unfiled": "Supplier-unfiled ITC (GSTR-2B)",
+    "tax.recon_unactioned": "Unactioned GSTR-2B reconciliation",
+    "tax.pan_missing": "Supplier PAN missing",
+    "tax.ewaybill_pending": "Pending e-waybills",
+}
+
+
+def area_label(area: str) -> str:
+    if area in AREA_LABELS:
+        return AREA_LABELS[area]
+    return (area or "").removeprefix("tax.").replace("_", " ").replace(".", " ").strip().capitalize()
+
+
+_AGENT_SOURCE_RE = re.compile(r"Sourced from the \S+ intelligence agent\.\s*")
+_LAKH_MONEY_RE = re.compile(r"(?P<sym>[^\s\d,.]) (?P<num>\d{1,3}(?:,\d{2,3})+(?:\.\d+)?)")
+
+
+def _plain_board_text(text: Any) -> str:
+    """Detector text as a reader should see it: no "Sourced from the ... agent" line,
+    "record(s)" spelled out, amounts in thousands (1,000,000) not lakh (10,00,000) grouping."""
+    text = _AGENT_SOURCE_RE.sub("", text or "").replace("record(s)", "records")
+    return _LAKH_MONEY_RE.sub(
+        lambda m: f"{m['sym']} {round(float(m['num'].replace(',', ''))):,}", text
+    ).strip()
+
+
 def get_action_queue(intelligence) -> Dict[str, Any]:
     """Open tax exceptions from the ``JKM Action`` board, worst money first.
 
@@ -167,22 +202,42 @@ def get_action_queue(intelligence) -> Dict[str, Any]:
     rows = query.run(as_dict=True)
 
     today = _today()
+    # The detector stores its count when it last ran, so the board can lag the live
+    # e-invoice tab by a few invoices. The missing-IRN row is restated from the same
+    # live backlog the tab reads, so the two cannot differ.
+    backlog = get_irn_backlog(intelligence) if any(r.get("area") == "tax.missing_irn" for r in rows) else None
     out: List[Dict[str, Any]] = []
     for r in rows:
         due_in = _days_until(r.get("due_date"), today)
         first_seen = _as_date(r.get("first_seen"))
+        title, rationale = _plain_board_text(r.get("title")), _plain_board_text(r.get("rationale"))
+        exposure = float(r.get("impact_kes") or 0)
+        if r.get("area") == "tax.missing_irn" and backlog is not None:
+            from nakhoda.intelligence.tab_briefs import money
+
+            n, exposure = backlog["pending"], backlog["pending_value"]
+            title = (
+                f"{fmt_count(n)} sales invoices to registered counterparties have no IRN "
+                f"({money(exposure, intelligence.base_currency)} not e-invoiced), oldest {backlog['oldest_posting_date']}"
+            )
+            rationale = (
+                f"Seen on {fmt_count(n)} invoices, {money(exposure, intelligence.base_currency)} in total. "
+                f"Severity: {normalize_severity(r.get('priority'))}."
+            )
         out.append(
             {
                 "name": r.get("name"),
-                "title": r.get("title") or "",
+                "title": title,
                 "action_key": r.get("action_key") or "",
                 "area": r.get("area") or "",
+                "area_label": area_label(r.get("area") or ""),
                 "priority": r.get("priority") or "",
+                "severity": normalize_severity(r.get("priority")),
                 "status": r.get("status") or "",
                 "plan_state": r.get("plan_state") or "",
                 "owner_role": r.get("owner_role") or "",
                 "owner_type": r.get("owner_type") or "",
-                "exposure": float(r.get("impact_kes") or 0),
+                "exposure": exposure,
                 "due_date": _to_date(r.get("due_date")),
                 "due_in_days": due_in,
                 "overdue": due_in is not None and due_in < 0,
@@ -191,7 +246,7 @@ def get_action_queue(intelligence) -> Dict[str, Any]:
                 # is how long the exception has gone unclosed.
                 "age_days": (today - first_seen).days if first_seen else None,
                 "assigned_to": _first_assignee(r.get("_assign")),
-                "rationale": r.get("rationale") or "",
+                "rationale": rationale,
                 "steps": r.get("steps") or "",
             }
         )
@@ -205,6 +260,7 @@ def get_action_queue(intelligence) -> Dict[str, Any]:
 
     return {
         "available": True,
+        "base_currency": intelligence.base_currency,
         "rows": out,
         "summary": {
             "open": len(out),
@@ -492,7 +548,7 @@ def get_pan_exceptions(intelligence, start: date, end: date) -> Dict[str, Any]:
             invoices=joined["name"].nunique(),
             category=joined["tax_withholding_category"].max(),
         )
-        .order_by(joined["base_grand_total"].sum().desc())
+        .order_by(joined["base_grand_total"].sum().desc(), "supplier")
     )
     df = agg.execute()
 
@@ -963,10 +1019,13 @@ def get_compliance_matrix(
         return [r for r in q_rows if r.get("area") in codes]
 
     def owners(area: str) -> Optional[str]:
-        roles = sorted({
-            r.get("owner_role") for r in _scoped(area) if r.get("owner_role")
-        })
-        return ", ".join(roles) if roles else None
+        scoped = _scoped(area)
+        roles = sorted({r.get("owner_role") for r in scoped if r.get("owner_role")})
+        if roles:
+            return ", ".join(roles)
+        # An empty queue is a fact ("nobody to escalate to yet"), not an unmeasured area;
+        # areas with no queue codes (customs, legal) stay None, which renders as not measured.
+        return ("None assigned" if scoped else "No open actions") if codes_for.get(area) else None
 
     def open_count(area: str) -> int:
         return len(_scoped(area))
@@ -990,13 +1049,14 @@ def get_compliance_matrix(
                 f"GSTR-1 {gstr1.get('filed_due') or 0}/{gstr1.get('due') or 0}",
             ),
             "evidence": _cell(
-                round(float((einvoice or {}).get("coverage_pct") or 0), 2),
-                "e-Invoice IRN coverage of invoices that require one",
+                round(float((einvoice or {}).get("irn_coverage_pct") or 0), 2),
+                "e-Invoice IRN coverage of invoices that require one, all time",
                 "percent",
             ),
             "escalation": _cell(owners("GST"), "Owners on the open GST queue"),
             "open_actions": open_count("GST"),
-            "exposure": round(float(itc.get("at_risk_supplier_unfiled") or 0), 2) if itc_ok else None,
+            # The ITC row carries the supplier-unfiled credit; repeating it here counted the same rupees twice.
+            "exposure": None,
         },
         {
             "area": "ITC",
@@ -1118,3 +1178,46 @@ def get_compliance_matrix(
         },
     ]
     return rows
+
+
+_MATRIX_MEASURES = (
+    ("reconciliation", "Reconciliation"),
+    ("filing", "Filing"),
+    ("evidence", "Evidence"),
+    ("escalation", "Escalates to"),
+)
+_UNIT_LABELS = (
+    ("percent", "Rates, in percent"),
+    ("count", "Counts of items"),
+    ("currency", "Amounts"),
+    ("text", "Filing positions and owners"),
+)
+
+
+def group_compliance_matrix(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The matrix cells regrouped by unit, one group per unit, so a table never mixes units.
+
+    ``get_compliance_matrix`` keeps one row per area, and a column there holds a percent
+    for one area, a row count for the next and a rupee amount for a third. Each group here
+    is ``{unit, label, rows: [{area, measure, measure_label, value, note}]}``; a cell
+    without a measurement keeps ``value: None`` in the group of the unit it would have had.
+    Additive: the per-area rows are untouched.
+    """
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for row in rows:
+        for key, label in _MATRIX_MEASURES:
+            cell = row.get(key) or {}
+            groups.setdefault(cell.get("unit") or "text", []).append(
+                {
+                    "area": row.get("area"),
+                    "measure": key,
+                    "measure_label": label,
+                    "value": cell.get("value"),
+                    "note": cell.get("note") or "",
+                }
+            )
+    return [
+        {"unit": unit, "label": label, "rows": groups[unit]}
+        for unit, label in _UNIT_LABELS
+        if unit in groups
+    ]

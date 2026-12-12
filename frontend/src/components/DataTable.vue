@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from "vue";
 import { List, ListCell, ListHeader, ListHeaderCell, ListRow, ListRows } from "frappe-ui/list";
+import { fmtInt, formatCount } from "../intelligence/utils/format";
 
 /**
  * The result table. Built on frappe-ui's list family in table mode (a
@@ -34,6 +35,21 @@ const hiddenCount = computed(() => (props.total ?? props.rows.length) - props.ro
 // Equal, shrinkable tracks: column count is whatever the query returned, so
 // there is no per-column width to declare honestly.
 const tracks = computed(() => props.columns.map(() => "minmax(0,1fr)"));
+
+const PLAIN_NUMBER = /^-?\d+(\.\d+)?$/;
+// Years and identifiers are digits but not quantities: "2,026" is wrong.
+const NOT_A_QUANTITY = /\b(year|id)\b/i;
+
+// The cell text arrives as the raw `String(value)` (`agent.js`); a numeric
+// column is grouped (`1,234,567`) with at most two decimals, like every
+// dashboard figure, instead of a bare digit run.
+function cellText(cell, column) {
+	if (column.align !== "num" || !PLAIN_NUMBER.test(cell.text) || NOT_A_QUANTITY.test(column.label)) {
+		return cell.text;
+	}
+	const decimals = Math.min((cell.text.split(".")[1] ?? "").length, 2);
+	return formatCount(Number(cell.text), { decimals });
+}
 </script>
 
 <template>
@@ -59,7 +75,7 @@ const tracks = computed(() => props.columns.map(() => "minmax(0,1fr)"));
 								cell.muted ? 'text-ink-gray-6' : 'text-ink-gray-8',
 							]"
 						>
-							<span class="truncate text-xs">{{ cell.text }}</span>
+							<span class="truncate text-xs">{{ cellText(cell, columns[ci]) }}</span>
 						</ListCell>
 					</ListRow>
 				</template>
@@ -69,7 +85,7 @@ const tracks = computed(() => props.columns.map(() => "minmax(0,1fr)"));
 			v-if="hiddenCount > 0"
 			class="border-t border-outline-gray-2 bg-surface-gray-1 px-3 py-1.5 text-xs text-ink-gray-6"
 		>
-			Showing the first {{ rows.length }} of {{ total }} rows.
+			Showing the first {{ fmtInt(rows.length) }} of {{ fmtInt(total) }} rows.
 		</p>
 	</div>
 </template>
