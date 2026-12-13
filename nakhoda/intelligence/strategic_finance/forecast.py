@@ -29,6 +29,7 @@ from .data import (
     estimate_other_receipts,
     estimate_operating_expenses,
     get_scheduled_taxes,
+    prefetch_scheduled_taxes,
     get_original_forecast_for_week,
     get_week_label,
 )
@@ -241,6 +242,8 @@ def generate_thirteen_week_forecast(intelligence, min_cash_threshold: float = 0)
     ar_by_week = get_ar_collections_by_week(intelligence, current_week_start, period_end)
 
     ap_by_week = get_ap_payments_by_week(intelligence, current_week_start, period_end)
+
+    prefetch_scheduled_taxes(intelligence, current_week_start, period_end)
 
     weeks = []
     running_balance = current_cash

@@ -773,9 +773,6 @@ def get_scheduled_taxes(intelligence, week_start, week_end) -> float:
 
     from nakhoda.intelligence.india_tax_intelligence.data import (
         check_india_compliance_installed,
-        get_gst_output_tax,
-        get_gst_input_tax,
-        get_tds_summary,
         GST_DUE_DATES,
     )
 
@@ -786,28 +783,100 @@ def get_scheduled_taxes(intelligence, week_start, week_end) -> float:
     tds_due_day = 7
 
     tax_amount = 0.0
+    memo = _scheduled_tax_memo(intelligence)
 
     for day in range((week_end - week_start).days + 1):
         check_date = week_start + timedelta(days=day)
-        prev_month_end = check_date.replace(day=1) - timedelta(days=1)
-        prev_month_start = prev_month_end.replace(day=1)
+        if check_date.day not in (gst_due_day, tds_due_day):
+            continue
+        prev_month_start, prev_month_end = _prev_month_bounds(check_date)
+        month = prev_month_start.strftime("%Y-%m")
+        if month not in memo["gst"]:
+            _load_scheduled_tax_months(intelligence, [(prev_month_start, prev_month_end)])
 
         if check_date.day == gst_due_day:
-            output_rows = get_gst_output_tax(intelligence, str(prev_month_start), str(prev_month_end))
-            input_rows = get_gst_input_tax(intelligence, str(prev_month_start), str(prev_month_end))
-            output_total = sum(
-                float(r.get(c, 0) or 0) for r in output_rows for c in ('cgst', 'sgst', 'igst', 'cess')
-            )
-            input_total = sum(
-                float(r.get(c, 0) or 0) for r in input_rows for c in ('cgst', 'sgst', 'igst', 'cess')
-            )
-            tax_amount += max(0.0, output_total - input_total)
-
+            tax_amount += memo["gst"][month]
         if check_date.day == tds_due_day:
-            tds = get_tds_summary(intelligence, str(prev_month_start), str(prev_month_end))
-            tax_amount += float(tds.get('total_payable', 0) or 0)
+            tax_amount += memo["tds"][month]
 
     return round(tax_amount, 2)
+
+
+def _prev_month_bounds(day):
+    end = day.replace(day=1) - timedelta(days=1)
+    return end.replace(day=1), end
+
+
+def _scheduled_tax_memo(intelligence) -> dict:
+    """Per-compute memo of the prior month's net GST and TDS payable, keyed by 'YYYY-MM'."""
+    if not hasattr(intelligence, "_scheduled_tax_memo"):
+        intelligence._scheduled_tax_memo = {"gst": {}, "tds": {}}
+    return intelligence._scheduled_tax_memo
+
+
+def prefetch_scheduled_taxes(intelligence, first_day, last_day) -> None:
+    """Load every month `get_scheduled_taxes` will need for `first_day..last_day` in one
+    GST-output, one GST-input and one TDS query, instead of three-plus per due date."""
+    from nakhoda.intelligence.india_tax_intelligence.data import GST_DUE_DATES, check_india_compliance_installed
+
+    if not check_india_compliance_installed():
+        return
+    due_days = (GST_DUE_DATES.get("gstr3b_monthly_day", 20), 7)
+    memo = _scheduled_tax_memo(intelligence)
+    months = {}
+    for offset in range((last_day - first_day).days + 1):
+        d = first_day + timedelta(days=offset)
+        if d.day in due_days:
+            start, end = _prev_month_bounds(d)
+            if start.strftime("%Y-%m") not in memo["gst"]:
+                months[start] = end
+    if months:
+        _load_scheduled_tax_months(intelligence, sorted(months.items()))
+
+
+def _load_scheduled_tax_months(intelligence, bounds: list) -> None:
+    """Fill the memo for each (month_start, month_end) with one ranged query per source.
+
+    Each source groups by month, so a wide window returns the same per-month rows a
+    one-month window would."""
+    from nakhoda.intelligence.india_tax_intelligence.data import (
+        _company_filter,
+        _date_filter,
+        _docstatus_filter,
+        _tds_account_sections,
+        get_gst_input_tax,
+        get_gst_output_tax,
+        t,
+    )
+
+    lo = str(min(s for s, _ in bounds))
+    hi = str(max(e for _, e in bounds))
+    gst_by_month = {}
+    for rows, slot in ((get_gst_output_tax(intelligence, lo, hi), 0), (get_gst_input_tax(intelligence, lo, hi), 1)):
+        for r in rows:
+            gst_by_month.setdefault(r["month"], [0.0, 0.0])[slot] = sum(
+                float(r.get(c, 0) or 0) for c in ("cgst", "sgst", "igst", "cess")
+            )
+
+    pi = _date_filter(_docstatus_filter(_company_filter(t("Purchase Invoice"), intelligence.company)), lo, hi)
+    ptc = t("Purchase Taxes and Charges")
+    joined = pi.join(ptc, pi["name"] == ptc["parent"], how="inner")
+    head = ptc["account_head"].lower()
+    section_map = _tds_account_sections(intelligence.company)
+    filtered = joined.filter(head.like("%tds%") | head.like("%tax deducted%") | ptc["account_head"].isin(list(section_map)))
+    agg = filtered.group_by(
+        [pi["posting_date"].strftime("%Y-%m").name("month"), filtered["account_head"].name("section")]
+    ).aggregate(amount=filtered["base_tax_amount"].sum())
+    tds_by_month = {}
+    for _, r in agg.execute().iterrows():
+        tds_by_month[r["month"]] = tds_by_month.get(r["month"], 0.0) + abs(float(r["amount"] or 0))
+
+    memo = _scheduled_tax_memo(intelligence)
+    for start, _ in bounds:
+        month = start.strftime("%Y-%m")
+        output_total, input_total = gst_by_month.get(month, (0.0, 0.0))
+        memo["gst"][month] = max(0.0, output_total - input_total)
+        memo["tds"][month] = float(round(tds_by_month.get(month, 0.0), 2))
 
 
 def get_original_forecast_for_week(intelligence, week_key: str) -> Optional[Dict]:

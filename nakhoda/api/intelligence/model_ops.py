@@ -14,6 +14,7 @@ that states each model's actual method and precondition is the fix for the class
 of problem, not decoration.
 """
 
+import json
 from typing import Any, Dict, List
 
 import frappe
@@ -93,6 +94,104 @@ def _resolve_trainer(dotted_path: str):
 
     module_path, _sep, attr = dotted_path.rpartition(".")
     return getattr(importlib.import_module(module_path), attr)
+
+
+# Tables each trainer reads, taken from the compiled SQL of every trainer (the guard
+# `test_model_health_cache.test_declared_tables_cover_what_trainers_read` re-traces them,
+# so a trainer that starts reading a new table fails the test instead of serving stale rows).
+_TRAINER_TABLES: Dict[str, tuple] = {
+    "sales_forecast": ("Sales Invoice",),
+    "demand_forecast": ("Bin", "Sales Invoice", "Sales Invoice Item"),
+    "lead_conversion": ("Lead", "Opportunity"),
+    "gl_anomaly": ("GL Entry",),
+    "payment_model": ("Sales Invoice",),
+    "product_recommendations": ("Item", "Sales Invoice", "Sales Invoice Item"),
+    "customer_segmentation": ("Sales Invoice",),
+}
+
+# Backstop for what the version cannot see (a Company or Global Defaults edit).
+_ROW_TTL = 3600
+
+
+def _table_version(doctype: str) -> list:
+    """Row count and newest `modified` of the rows this user may read in `doctype`.
+
+    Read through `t()`, so it is the same permitted slice the trainer reads: a change the user
+    cannot see cannot change their payload, and one they can see always moves this. A cancel or
+    an edit moves `modified`, an insert moves both, a delete moves the count.
+    """
+    from nakhoda.intelligence.ibis_source import t
+
+    table = t(doctype)
+    row = table.aggregate(n=table.count(), m=table.modified.max()).execute().iloc[0]
+    return [int(row["n"] or 0), str(row["m"])]
+
+
+def _row_version(key: str) -> str | None:
+    """What decides a model's row: the data it reads, today's date, the language, the default
+    company. `None` when the data cannot be read for this user, which means compute live."""
+    from nakhoda.intelligence.ibis_source import default_company
+
+    memo = getattr(frappe.local, "nakhoda_model_versions", None)
+    if memo is None:
+        memo = frappe.local.nakhoda_model_versions = {}
+    try:
+        parts = []
+        for doctype in _TRAINER_TABLES[key]:
+            if doctype not in memo:
+                memo[doctype] = _table_version(doctype)
+            parts.append([doctype, memo[doctype]])
+    except Exception:
+        return None
+    return json.dumps(
+        [parts, frappe.utils.nowdate(), frappe.local.lang, default_company()],
+        default=str,
+    )
+
+
+def _libraries() -> Dict[str, Any]:
+    """`ensure_dependencies()`, remembered for the interpreter that answered it.
+
+    The answer is "what this interpreter can import", the same for every user, and finding it
+    imports sklearn, scipy and statsmodels: 4-9 s in a worker that has not loaded them yet, on
+    the first open of the page. Not user data, so one shared entry per interpreter, for an hour
+    (a `pip install` followed by a worker restart shows within that hour, or at once on Refresh).
+    """
+    import sys
+
+    from nakhoda.intelligence.base import ensure_dependencies
+    from nakhoda.intelligence.utils import _refresh_requested
+
+    key = f"nakhoda_ml_libraries::{sys.executable}::{frappe.session.user}"
+    hit = None if _refresh_requested() else frappe.cache.get_value(key)
+    if isinstance(hit, dict):
+        return hit
+    found = ensure_dependencies()
+    frappe.cache.set_value(key, found, expires_in_sec=_ROW_TTL)
+    return found
+
+
+def _describe_cached(spec: Dict[str, str]) -> Dict[str, Any]:
+    """`_describe`, reused while nothing it reads has changed.
+
+    A trainer is deterministic over its data, so re-running it on an unchanged ledger only
+    reproduces the same row. The row is stored per user and permission set (`_scoped`), next to
+    the version of the tables it was computed from; any change to those, a new day, or the
+    Refresh flag recomputes it, and `trained_at` then says when it actually was.
+    """
+    from nakhoda.intelligence.utils import _refresh_requested, _scoped
+
+    cache_key = _scoped(f"nakhoda_model_health_row::{spec['key']}")
+    version = _row_version(spec["key"])
+    if version is not None and not _refresh_requested():
+        hit = frappe.cache.get_value(cache_key)
+        if isinstance(hit, dict) and hit.get("version") == version:
+            return hit["row"]
+
+    row = _describe(spec)
+    if version is not None and row["state"] in ("trained", "blocked_on_data"):
+        frappe.cache.set_value(cache_key, {"version": version, "row": row}, expires_in_sec=_ROW_TTL)
+    return row
 
 
 def _describe(spec: Dict[str, str]) -> Dict[str, Any]:
@@ -260,10 +359,9 @@ def model_health() -> Dict[str, Any]:
     """
     try:
         frappe.has_permission("Nakhoda Intelligence Settings", "read", throw=True)
-        from nakhoda.intelligence.base import ensure_dependencies
-
-        rows = [_describe(spec) for spec in MODELS]
-        libraries = ensure_dependencies()
+        frappe.local.nakhoda_model_versions = None
+        rows = [_describe_cached(spec) for spec in MODELS]
+        libraries = _libraries()
         return success(
             {
                 "models": rows,
@@ -296,6 +394,10 @@ def retrain(model: str) -> Dict[str, Any]:
 
         from nakhoda.intelligence.utils import run
 
+        # The row on the health page must not outlive an explicit retrain.
+        from nakhoda.intelligence.utils import _scoped
+
+        frappe.cache.delete_value(_scoped(f"nakhoda_model_health_row::{model}"))
         return sanitize_for_json(run(_resolve_trainer(spec["trainer"]), spec["label"]))
     except frappe.PermissionError:
         raise

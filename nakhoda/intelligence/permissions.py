@@ -129,6 +129,11 @@ def _empty(t: ir.Table) -> ir.Table:
     return t.filter(ibis.literal(False))  # type: ignore[reportArgumentType]
 
 
+def readable_columns(doctype: str) -> set[str] | None:
+    """Columns the caller may read on `doctype`, or None when they may not read it."""
+    return _resolve(doctype)[0]
+
+
 def _resolve(doctype: str) -> tuple[set[str] | None, str | None]:
     """Permitted columns and the row-permission SQL, memoised per request.
 
@@ -193,12 +198,21 @@ def _permitted_readers(doctype: str) -> list[str | None] | None:
     so it answers once per parent doctype the caller can read, and the results
     union. No readable parent means no readable rows.
     """
+    cache = getattr(frappe.local, "insights_ml_permissions", None)
+    if cache is None:
+        cache = frappe.local.insights_ml_permissions = {}
+    key = ("readers", frappe.session.user, doctype)
+    if key in cache:
+        return cache[key]
+
     # `istable` is a real Meta field; pyright resolves Meta's columns dynamically.
     if not frappe.get_meta(doctype).istable:  # type: ignore[reportAttributeAccessIssue]
-        return [None] if frappe.has_permission(doctype, "read") else None
-
-    parents: list[str | None] = [p for p in _parents(doctype) if frappe.has_permission(p, "read")]
-    return parents or None
+        readers = [None] if frappe.has_permission(doctype, "read") else None
+    else:
+        parents: list[str | None] = [p for p in _parents(doctype) if frappe.has_permission(p, "read")]
+        readers = parents or None
+    cache[key] = readers
+    return readers
 
 
 def _parents(child_doctype: str) -> list[str]:
@@ -358,6 +372,17 @@ def authorize_dashboard(dashboard_type: str) -> None:
         raise frappe.PermissionError("Not permitted to view HR aggregate analytics")
 
 
+def readable_companies() -> list[str]:
+    """The companies `frappe.get_list` lets the caller read, memoised per request."""
+    cache = getattr(frappe.local, "insights_ml_permissions", None)
+    if cache is None:
+        cache = frappe.local.insights_ml_permissions = {}
+    key = ("companies", frappe.session.user)
+    if key not in cache:
+        cache[key] = frappe.get_list("Company", pluck="name")
+    return list(cache[key])
+
+
 def permitted_company(filters: dict | None) -> str | None:
     """The company to report on, chosen from the ones the caller may see.
 
@@ -369,7 +394,7 @@ def permitted_company(filters: dict | None) -> str | None:
     None means "every company this user may see" -- correct for a
     multi-company reader, and safe because the rows are filtered anyway.
     """
-    allowed: list[str] = frappe.get_list("Company", pluck="name")
+    allowed = readable_companies()
 
     requested = (filters or {}).get("company")
     if requested:
@@ -395,7 +420,7 @@ def permitted_companies(filters: dict | None) -> list[str]:
     chosen = permitted_company(filters)
     if chosen:
         return [chosen]
-    allowed: list[str] = frappe.get_list("Company", pluck="name")
+    allowed = readable_companies()
     if not allowed:
         raise frappe.PermissionError("Not permitted to report on any company.")
     return allowed

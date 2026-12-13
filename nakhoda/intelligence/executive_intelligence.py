@@ -222,7 +222,7 @@ def _load_financial(period: str) -> Dict[str, Any]:
     try:
         from nakhoda.intelligence.financial_intelligence import FinancialIntelligence
 
-        return FinancialIntelligence(date_filter=_resolve_date_filter(period)).train() or {}
+        return FinancialIntelligence(date_filter=_resolve_date_filter(period)).executive_view() or {}
     except Exception as e:
         frappe.log_error(f"Executive: financial load failed: {e}", "Executive Intelligence")
         return {"error": str(e)}
@@ -230,9 +230,9 @@ def _load_financial(period: str) -> Dict[str, Any]:
 
 def _load_risk(period: str) -> Dict[str, Any]:
     try:
-        from nakhoda.intelligence.risk_intelligence import run_risk_intelligence
+        from nakhoda.intelligence.risk_intelligence import run_risk_headline
 
-        return run_risk_intelligence() or {}
+        return run_risk_headline() or {}
     except Exception as e:
         frappe.log_error(f"Executive: risk load failed: {e}", "Executive Intelligence")
         return {"error": str(e)}
@@ -1270,7 +1270,18 @@ def get_executive_summary(period: str = "YTD") -> Dict[str, Any]:
     """
     from nakhoda.intelligence.utils import fork_map
 
-    sales, customer, inventory, procurement, financial, risk, hr, manufacturing, open_pipeline = fork_map(
+    # Every child would resolve the same fiscal year, default company and readable-company list
+    # for itself (about 0.8 s each, nine times, while competing for the CPU). Resolving them
+    # here puts them in the per-request memos the forked children inherit. Best effort only:
+    # a failure resurfaces, with its usual handling, inside the loader that needs the value.
+    try:
+        _resolve_date_filter(period)
+    except Exception:
+        pass
+
+    # The sparklines read only `period`, so they run beside the nine domains instead of
+    # serially after the slowest of them.
+    sales, customer, inventory, procurement, financial, risk, hr, manufacturing, open_pipeline, trends = fork_map(
         [
             lambda: _load_sales(period),
             lambda: _load_customer(period),
@@ -1281,6 +1292,7 @@ def get_executive_summary(period: str = "YTD") -> Dict[str, Any]:
             lambda: _load_hr(period),
             lambda: _load_manufacturing(period),
             _load_open_pipeline,
+            lambda: _trend_sparklines(period),
         ]
     )
 
@@ -1296,7 +1308,6 @@ def get_executive_summary(period: str = "YTD") -> Dict[str, Any]:
     _tag_direction(kpis)
     health = _business_health_score(kpis)
     alerts = _executive_alerts(kpis)
-    trends = _trend_sparklines(period)
     narrative = _narrative(kpis, health, period)
 
     return {

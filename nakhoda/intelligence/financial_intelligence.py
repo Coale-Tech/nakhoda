@@ -112,6 +112,21 @@ class FinancialIntelligence:
         result["date_filter"] = self.date_filter
         return result
 
+    def executive_view(self) -> dict[str, Any]:
+        """What the Executive rollup reads of `train()`: the selected window's revenue and profit
+        (`overview.period`) and the runway figures (`cash_flow`), computed by the same code.
+        The rest of `train()` -- breakdowns, prior periods, gross margin, cash movement,
+        receivables, payables, forex -- is most of its cost and nothing in the rollup reads it."""
+        return {
+            "status": "success",
+            "generated_at": _now_iso(),
+            "company": self.company,
+            "base_currency": self.base_currency,
+            "overview": self._calculate_financial_overview(light=True),
+            "cash_flow": self._calculate_cash_flow(light=True),
+            "date_filter": self.date_filter,
+        }
+
     def predict(self) -> dict[str, Any]:
         """Same as train: every call is computed fresh, no stale cache."""
         return self.train()
@@ -191,12 +206,14 @@ class FinancialIntelligence:
             ).aggregate(v=(sign * (joined["debit"] - joined["credit"])).sum())["v"]
         )
 
-    def _calculate_financial_overview(self) -> dict[str, Any]:
+    def _calculate_financial_overview(self, light: bool = False) -> dict[str, Any]:
         fy_start = (self.fiscal_year or _fiscal_year_for(self.company or ""))["start_date"]
         mtd_start = datetime.now().replace(day=1).strftime("%Y-%m-%d")
         today = _today()
 
         joined = self._gl_with_account()
+        if light:
+            return {"period": self._period_pnl(joined, str(fy_start), light=True)}
 
         # Single aggregate for all 6 P&L scalars. Replaces 6 separate GL scans
         # with one conditional-SUM pass over the joined GL+Account table.
@@ -368,10 +385,11 @@ class FinancialIntelligence:
             sections.update({r.name: label for r in rows if top.lft <= r.lft and r.rgt <= top.rgt})
         return sections
 
-    def _period_pnl(self, joined, fy_start: str) -> dict[str, Any]:
+    def _period_pnl(self, joined, fy_start: str, light: bool = False) -> dict[str, Any]:
         """P&L over exactly the `date_filter` window (the YTD figures above are fiscal-year
         to date whatever the filter): profit, EBITDA, gross profit and margin, direct vs
-        indirect expenses, and the top income / expense categories."""
+        indirect expenses, and the top income / expense categories. `light` stops at revenue,
+        expenses and profit."""
         from nakhoda.intelligence.sales_intelligence import gross_margin_totals
 
         start, end = date_filter_bounds(self.date_filter)
@@ -410,6 +428,8 @@ class FinancialIntelligence:
         revenue = sum(income.values())
         expenses = sum(expense.values())
         profit = revenue - expenses
+        if light:
+            return {"start": start, "end": end, "revenue": revenue, "expenses": expenses, "profit": profit}
         ebitda = profit + interest + depreciation
         gm = gross_margin_totals(start, end, self.company)
 
@@ -474,7 +494,33 @@ class FinancialIntelligence:
             "profit": revenue - expenses,
         }
 
-    def _calculate_cash_flow(self) -> dict[str, Any]:
+    def _runway(self, joined, total_cash: float, fd_balance: float, six_months_ago: str, this_month: str):
+        """(monthly net burn, liquid cash, runway in months) from the ledger's cash movement over
+        the last six complete months."""
+        # Burn is the ledger's net movement of the cash accounts over the same
+        # months, so it ties to the balances. Payment Entries miss every
+        # journal-posted payment, and their in-minus-out read +408K/month here
+        # while the cash accounts moved +87K.
+        gl_net = self._rows(
+            self._cash_accounts(joined)
+            .filter((joined["posting_date"] >= six_months_ago) & (joined["posting_date"] < this_month + "-01"))
+            .aggregate(net=(joined["debit"] - joined["credit"]).sum())
+        )
+        net_burn = -float((gl_net[0]["net"] if gl_net else 0) or 0) / 6
+        # Runway uses liquid_cash (spendable without breaking FDs). No net burn
+        # -> None (cash positive, matches the Cash Flow tab). Burning with a
+        # negative liquid balance means overdrawn: 0 months.
+        liquid_cash = total_cash - fd_balance
+        if net_burn <= 0:
+            runway_months: float | None = None
+        elif liquid_cash <= 0:
+            runway_months = 0.0
+        else:
+            runway_months = round(liquid_cash / net_burn, 1)
+        return net_burn, liquid_cash, runway_months
+
+    def _calculate_cash_flow(self, light: bool = False) -> dict[str, Any]:
+        """`light` stops after the runway figures (liquid cash, runway months and their basis)."""
         import ibis
 
         joined = self._gl_with_account()
@@ -530,6 +576,16 @@ class FinancialIntelligence:
         today = _today()
         # last-6-months window is computed once and shared by both directions below
         six_months_ago = _months_ago(6)
+        if light:
+            _, liquid_cash, runway_months = self._runway(joined, total_cash, fd_balance, six_months_ago, today[:7])
+            return {
+                "as_of": today,
+                "total_cash": total_cash,
+                "liquid_cash": round(liquid_cash, 2),
+                "runway_months": runway_months,
+                "runway_severity": cash_runway_severity(liquid_cash, runway_months),
+                "runway_basis": LIQUID_CASH_BASIS,
+            }
 
         # Monthly inflows + outflows: one query grouped by (period, payment_type).
         # Replaces 2 separate PE scans with one conditional group-by.
@@ -560,20 +616,7 @@ class FinancialIntelligence:
 
         avg_outflow = _avg6(cash_outflows)
         avg_inflow = _avg6(cash_inflows)
-        # Burn is the ledger's net movement of the cash accounts over the same
-        # months, so it ties to the balances. Payment Entries miss every
-        # journal-posted payment, and their in-minus-out read +408K/month here
-        # while the cash accounts moved +87K.
-        gl_net = self._rows(
-            self._cash_accounts(joined)
-            .filter((joined["posting_date"] >= six_months_ago) & (joined["posting_date"] < this_month + "-01"))
-            .aggregate(net=(joined["debit"] - joined["credit"]).sum())
-        )
-        net_burn = -float((gl_net[0]["net"] if gl_net else 0) or 0) / 6
-        # Runway uses liquid_cash (spendable without breaking FDs). No net burn
-        # -> None (cash positive, matches the Cash Flow tab). Burning with a
-        # negative liquid balance means overdrawn: 0 months.
-        liquid_cash = total_cash - fd_balance
+        net_burn, liquid_cash, runway_months = self._runway(joined, total_cash, fd_balance, six_months_ago, this_month)
         prior_day = _add_days(datetime.now(), -PRIOR_DAYS).isoformat()
         prior_liquid_cash = sum(
             float(r.get("balance") or 0)
@@ -585,12 +628,6 @@ class FinancialIntelligence:
             )
             if not (r.get("account_name") or "").lower().startswith(FD_PREFIX)
         )
-        if net_burn <= 0:
-            runway_months: float | None = None
-        elif liquid_cash <= 0:
-            runway_months = 0.0
-        else:
-            runway_months = round(liquid_cash / net_burn, 1)
 
         # Inflow/outflow by source (party_type) for the last 90 days — one query.
         # (`_months_ago(3)` is the 1st of the month: on 29 Oct that is 1 Jul, 120 days,

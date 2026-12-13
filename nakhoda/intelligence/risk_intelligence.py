@@ -148,6 +148,52 @@ def _months_ago(months: int):
     return getdate(date_filter_bounds(f"{months}m")[0])
 
 
+def _weighted_components(credit_score, cashflow_score, operational_score, compliance_score):
+    """The four component scores with the weight each carries, and the overall score.
+
+    A component that could not be measured (None) is left out and the others carry its weight, so the
+    overall score is the weighted average of what was measured, not a total pulled down by a zero."""
+    components = (
+        ("credit_risk", credit_score, "credit"),
+        ("cashflow_risk", cashflow_score, "cashflow"),
+        ("operational_risk", operational_score, "operational"),
+        ("compliance_risk", compliance_score, "compliance"),
+    )
+    measured_weight = sum(WEIGHTS[w] for _, score, w in components if score is not None)
+    share = 1.0 if all(score is not None for _, score, _ in components) else measured_weight
+    aggregate_score = sum(score * WEIGHTS[w] for _, score, w in components if score is not None) / share
+    return components, share, aggregate_score
+
+
+def run_risk_headline() -> dict:
+    """The four component scores and the overall score, nothing else: the part of
+    `run_risk_intelligence()` the Executive rollup reads (`overview.aggregate_risk_score` and
+    each `overview.risk_components[...].score`), without the customer scoring, the per-tab
+    analyses and the predictive section that make up most of its cost. Same scores, same
+    weighting (`_weighted_components`), same error envelope."""
+    try:
+        company = default_company()
+        scores = (
+            _aggregate_credit_risk(company),
+            _aggregate_cashflow_risk(company),
+            _aggregate_operational_risk(),
+            _aggregate_compliance_risk(company),
+        )
+        components, _, aggregate_score = _weighted_components(*scores)
+        return {
+            "status": "success",
+            "overview": {
+                "aggregate_risk_score": round(float(aggregate_score), 1),
+                "risk_components": {key: {"score": score} for key, score, _ in components},
+            },
+        }
+    except frappe.PermissionError:
+        raise
+    except Exception as e:
+        frappe.log_error(f"Risk Intelligence failed: {e}", "ML Risk")
+        return {"status": "error", "message": str(e)}
+
+
 def run_risk_intelligence(refresh: bool = False) -> dict:
     """Main entry point for the Risk Intelligence dashboard.
 
@@ -219,17 +265,9 @@ def _overview(
     total_suppliers = _scalar_count("Supplier")
     total_items = _active_sku_count()
 
-    # A component that could not be measured (None) is left out and the others carry its weight, so the
-    # overall score is the weighted average of what was measured, not a total pulled down by a zero.
-    components = (
-        ("credit_risk", credit_score, "credit"),
-        ("cashflow_risk", cashflow_score, "cashflow"),
-        ("operational_risk", operational_score, "operational"),
-        ("compliance_risk", compliance_score, "compliance"),
+    components, share, aggregate_score = _weighted_components(
+        credit_score, cashflow_score, operational_score, compliance_score
     )
-    measured_weight = sum(WEIGHTS[w] for _, score, w in components if score is not None)
-    share = 1.0 if all(score is not None for _, score, _ in components) else measured_weight
-    aggregate_score = sum(score * WEIGHTS[w] for _, score, w in components if score is not None) / share
 
     alerts = _top_alerts(company, customer_scores)
     risk_matrix = _risk_matrix(credit_score, cashflow_score, operational_score, compliance_score)

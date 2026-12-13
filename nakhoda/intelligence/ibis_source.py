@@ -36,7 +36,8 @@ import frappe.defaults
 from frappe.utils import cstr, get_table_name
 
 from nakhoda.intelligence import warehouse
-from nakhoda.intelligence.permissions import permitted
+from nakhoda.intelligence.narrowed import NarrowedTable, NarrowedTablesMixin, narrowing, prune_columns
+from nakhoda.intelligence.permissions import permitted, readable_columns, readable_companies
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -129,7 +130,7 @@ def _cache_compiled_sql() -> None:
         key = (expr.op(), limit, type(self.compiler), self.dialect)
         sql = compiled.get(key)
         if sql is None:
-            sql = original(self, expr, limit=limit)
+            sql = original(self, prune_columns(expr), limit=limit)
             if len(compiled) >= _COMPILED_MAX:
                 compiled.pop(next(iter(compiled)))
             compiled[key] = sql
@@ -153,7 +154,7 @@ def _plain_equality_compiler():
     import sqlglot.expressions as sge
     from ibis.backends.sql.compilers.mysql import MySQLCompiler
 
-    class _PlainEquality(MySQLCompiler):
+    class _PlainEquality(NarrowedTablesMixin, MySQLCompiler):
         def visit_Equals(self, op, *, left, right):
             if op.left.dtype.is_string():
                 return sge.EQ(this=left, expression=right)
@@ -231,6 +232,8 @@ def connection() -> ibis.BaseBackend:
             # connection only.
             conn.raw_sql("SET SESSION optimizer_switch='split_materialized=off'").close()
             conn.get_schema = _cached_get_schema(conn.get_schema, conf.get("db_name"))
+        else:
+            conn.compiler = narrowing(type(conn.compiler))
         frappe.local.nakhoda_ml_ibis_conn = conn
         _cache_compiled_sql()
         use_pyarrow_materialization()
@@ -257,6 +260,25 @@ def _cached_get_schema(get_schema, db_name):
         return schema
 
     return cached
+
+
+def _narrowed(table: ir.Table, doctype: str, extra_columns: tuple[str, ...]) -> ir.Table:
+    """`table` limited to the columns the caller may read, as one `NarrowedTable` leaf.
+
+    `permitted()` still applies the same column rule to whatever it is given, so an
+    unreadable DocType or a column it would drop stays dropped.
+    """
+    import ibis
+
+    readable = readable_columns(doctype)
+    if readable is None:
+        return table
+    keep = [c for c in table.columns if c in readable or c in extra_columns]
+    if not keep:
+        return table
+    op = table.op()
+    schema = ibis.schema({c: op.schema[c] for c in keep})
+    return NarrowedTable(name=op.name, schema=schema, source=op.source, namespace=op.namespace).to_expr()
 
 
 def t(doctype: str, extra_columns: tuple[str, ...] = ()) -> ir.Table:
@@ -293,7 +315,9 @@ def t(doctype: str, extra_columns: tuple[str, ...] = ()) -> ir.Table:
     key = (frappe.session.user, doctype, extra_columns, engine())
     if key not in cache:
         cache[key] = permitted(
-            connection().table(get_table_name(doctype)), doctype, extra_columns=extra_columns
+            _narrowed(connection().table(get_table_name(doctype)), doctype, extra_columns),
+            doctype,
+            extra_columns=extra_columns,
         )
     return cache[key]
 
@@ -317,7 +341,7 @@ def default_company() -> str | None:
     company = cstr(company) or None
     # The site default may be a company this user may not report on: use theirs, or None
     # (every company they may see) when they have several.
-    allowed = frappe.get_list("Company", pluck="name")
+    allowed = readable_companies()
     if company and company not in allowed:
         return allowed[0] if len(allowed) == 1 else None
     return company
