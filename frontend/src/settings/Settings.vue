@@ -4,6 +4,7 @@ import { shallowRef } from "vue";
 import TabbedSidebarLayout from "../components/TabbedSidebarLayout.vue";
 import AgentsSettings from "./AgentsSettings.vue";
 import AISettings from "./AISettings.vue";
+import BusinessSettings from "./BusinessSettings.vue";
 import GeneralSettings from "./GeneralSettings.vue";
 import PermissionsSettings from "./PermissionsSettings.vue";
 import SemanticSettings from "./SemanticSettings.vue";
@@ -34,6 +35,9 @@ import SemanticSettings from "./SemanticSettings.vue";
  * AI Model (`AISettings.vue`) picks the Flow Model every Nakhoda agent runs on; Agents
  * (`AgentsSettings.vue`) manages the per-dashboard chat agents. Both talk to `nakhoda.api.agents`.
  *
+ * Finance and reports (`BusinessSettings.vue`) edits the finance and executive-report fields of
+ * `Nakhoda Intelligence Settings` through `nakhoda.api.business_settings`.
+ *
  * A fourth candidate, MCP/plugin config (`Nakhoda MCP Server`,
  * `12-build-plan.md` Phase 6), stays out: it's a `Link` field pointing at
  * `Nakhoda Space` (per-space plugin registration), not a global setting,
@@ -50,6 +54,7 @@ const tabGroups = [
 			{ label: "General", icon: "lucide-settings", component: GeneralSettings },
 			{ label: "AI Model", icon: "lucide-brain", component: AISettings },
 			{ label: "Agents", icon: "lucide-bot", component: AgentsSettings },
+			{ label: "Finance and reports", icon: "lucide-calculator", component: BusinessSettings },
 			{ label: "Semantic Model", icon: "lucide-book-open", component: SemanticSettings },
 			{ label: "Permissions", icon: "lucide-key-round", component: PermissionsSettings },
 		],
