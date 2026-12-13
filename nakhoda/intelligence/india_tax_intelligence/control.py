@@ -41,6 +41,7 @@ from typing import Any, Dict, List, Optional
 import frappe
 
 from nakhoda.intelligence.shared_metrics import fmt_count, normalize_severity
+from nakhoda.intelligence.user_names import full_names
 from frappe.query_builder.functions import DateFormat, Lower, Sum
 from pypika.terms import Field
 
@@ -207,6 +208,7 @@ def get_action_queue(intelligence) -> Dict[str, Any]:
     # live backlog the tab reads, so the two cannot differ.
     backlog = get_irn_backlog(intelligence) if any(r.get("area") == "tax.missing_irn" for r in rows) else None
     out: List[Dict[str, Any]] = []
+    assignee_names = full_names(_first_assignee(r.get("_assign")) for r in rows)
     for r in rows:
         due_in = _days_until(r.get("due_date"), today)
         first_seen = _as_date(r.get("first_seen"))
@@ -245,7 +247,8 @@ def get_action_queue(intelligence) -> Dict[str, Any]:
                 # detector re-raises the same finding every week, so `first_seen`
                 # is how long the exception has gone unclosed.
                 "age_days": (today - first_seen).days if first_seen else None,
-                "assigned_to": _first_assignee(r.get("_assign")),
+                "assigned_to": assignee_names.get(_first_assignee(r.get("_assign")), ""),
+                "assigned_to_id": _first_assignee(r.get("_assign")),
                 "rationale": rationale,
                 "steps": r.get("steps") or "",
             }
@@ -343,6 +346,8 @@ def get_legal_register(intelligence) -> Dict[str, Any]:
     )
 
     today = _today()
+    people = ("business_owner", "accounts_owner", "advisor", "approver")
+    person_names = full_names(r.get(f) for r in rows for f in people)
     out: List[Dict[str, Any]] = []
     for r in rows:
         # The binding date is whichever statutory clock runs out first — a
@@ -367,6 +372,8 @@ def get_legal_register(intelligence) -> Dict[str, Any]:
                         "next_action", "evidence_note",
                     )
                 },
+                **{f: person_names.get(r.get(f), r.get(f)) for f in people},
+                **{f"{f}_id": r.get(f) for f in people},
                 "received_date": _to_date(r.get("received_date")),
                 "internal_target_date": _to_date(r.get("internal_target_date")),
                 "statutory_reply_date": _to_date(r.get("statutory_reply_date")),

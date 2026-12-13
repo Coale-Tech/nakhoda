@@ -42,6 +42,7 @@ from frappe.query_builder.functions import Count, Sum
 
 from nakhoda.intelligence.drilldown import permitted_count
 from nakhoda.intelligence.permissions import permitted_companies
+from nakhoda.intelligence.user_names import full_names
 from nakhoda.intelligence.shared_metrics import CUSTOMERS_TOTAL_LABEL, customers_active_label
 from nakhoda.intelligence.ibis_source import (
     base_currency as _base_currency,
@@ -1363,7 +1364,8 @@ def _blank_customer_row(cust):
         "customer_name": cust.customer_name,
         "customer_group": cust.customer_group or "",
         "territory": cust.territory or "",
-        "account_manager": cust.account_manager or "",
+        "account_manager": full_names([cust.account_manager]).get(cust.account_manager, ""),
+        "account_manager_id": cust.account_manager or "",
         "customer_since": cust.creation.isoformat() if cust.creation else None,
         "tenure_days": 0,
         "order_count": 0,
@@ -1589,7 +1591,8 @@ def _score_one_customer_row(row, cust, as_of_date, company=None):
         "customer_name": cust.customer_name,
         "customer_group": cust.customer_group or "",
         "territory": cust.territory or "",
-        "account_manager": cust.account_manager or "",
+        "account_manager": full_names([cust.account_manager]).get(cust.account_manager, ""),
+        "account_manager_id": cust.account_manager or "",
         "customer_since": cust.creation.isoformat() if cust.creation else None,
         "tenure_days": (now - cust.creation).days if cust.creation else 0,
         "order_count": order_count,

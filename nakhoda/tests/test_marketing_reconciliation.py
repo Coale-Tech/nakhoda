@@ -95,6 +95,27 @@ class TestMarketingPayloadTies(unittest.TestCase):
 		for key in ("owner_performance", "territory_performance"):
 			self.assertEqual(sum(r["leads"] for r in self.p[key]), self.k["new_leads"], key)
 
+	def test_owner_ranking_shows_the_full_name_and_keeps_the_user_id(self):
+		from nakhoda.intelligence.user_names import full_names
+
+		rows = self.p["owner_performance"]
+		names = full_names(r["owner_id"] for r in rows)
+		for r in rows:
+			self.assertEqual(r["owner"], names[r["owner_id"]])
+		self.assertEqual(len({r["owner_id"] for r in rows}), len(rows))
+		self.assertEqual(len({r["owner"] for r in rows}), len(rows), "two rows read alike")
+		self.assertTrue(any(r["owner"] != r["owner_id"] for r in rows), "no owner resolved to a name")
+		self.assertEqual([r["leads"] for r in rows], sorted((r["leads"] for r in rows), reverse=True))
+
+	def test_lead_drill_shows_the_owner_name_and_keeps_the_id(self):
+		out = marketing.get_crm_detail("leads", "{}")
+		rows = out["rows"]
+		self.assertTrue(rows)
+		for r in rows:
+			if r["lead_owner_id"]:
+				self.assertNotEqual(r["lead_owner"], "")
+		self.assertTrue(any(r["lead_owner"] != r["lead_owner_id"] for r in rows if r["lead_owner_id"]))
+
 	def test_m3_won_value_is_the_ordered_quotations_in_the_period(self):
 		ordered = self.p["funnel"][-1]
 		self.assertAlmostEqual(self.k["won_value"], ordered["value"], places=2)

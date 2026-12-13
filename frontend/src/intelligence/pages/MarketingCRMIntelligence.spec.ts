@@ -92,7 +92,7 @@ const POPULATED = {
     { month: '2026-09', leads: 20, converted: 2 },
   ],
   territory_performance: territories(12),
-  owner_performance: [{ owner: 'a@x.com', leads: 484, converted: 59, conversion_rate: 12.2 }],
+  owner_performance: [{ owner: 'Asha Rao', owner_id: 'a@x.com', leads: 484, converted: 59, conversion_rate: 12.2 }],
   alerts: [],
   tab_briefs: {},
 }
@@ -198,6 +198,13 @@ describe('the page', () => {
     const text = mount_(MarketingCRMIntelligence).text()
     expect(text).toContain('2025-12-12..2026-12-12')
     expect(text).toMatch(/Source: Lead; Quotation/)
+  })
+
+  it('lists the lead owner by full name, never by the user id', () => {
+    const w = mount_(MarketingCRMIntelligence)
+    expect(w.findAll('[title="Asha Rao"]')).toHaveLength(1)
+    expect(w.text()).toContain('Asha Rao, n = 484')
+    expect(w.text()).not.toContain('a@x.com')
   })
 
   it('never prints a broken value (X4)', async () => {

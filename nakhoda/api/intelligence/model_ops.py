@@ -22,6 +22,7 @@ from frappe.utils import now
 
 from nakhoda.api.response import error, success
 from nakhoda.intelligence.drilldown import permitted_count
+from nakhoda.intelligence.user_names import full_names
 from nakhoda.intelligence.serialization import sanitize_for_json
 from nakhoda.intelligence.utils import parse_detail_filters
 
@@ -371,6 +372,10 @@ def get_ml_detail(metric: str, filters: str) -> dict:
             start=start, page_length=page_size, order_by="creation desc",
             ignore_permissions=False,
         )
+        owner_names = full_names(r.get("owner") for r in rows)
+        for r in rows:
+            r["owner_id"] = r.get("owner") or ""
+            r["owner"] = owner_names.get(r["owner_id"], "")
         return {
             "columns": [
                 {"label": "Name", "fieldname": "name", "fieldtype": "Link", "options": doctype},

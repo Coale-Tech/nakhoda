@@ -387,7 +387,7 @@
                 <ListHeaderCell class="justify-end">Conversion</ListHeaderCell>
                 <ListHeaderCell class="justify-end">Gap to team</ListHeaderCell>
               </ListHeader>
-              <ListRows :items="shownOwners" row-key="owner">
+              <ListRows :items="shownOwners" row-key="owner_id">
                 <template #default="{ item: row }">
                   <ListRow>
                     <ListCell class="py-2 text-ink-gray-8">
@@ -567,7 +567,8 @@ interface MarketingPayload {
   lead_trend_window_start?: string
   pipeline_by_status?: Array<{ status: string; count: number }>
   territory_performance?: Array<{ territory: string; leads: number; converted: number }>
-  owner_performance?: Array<{ owner: string; leads: number; conversion_rate: number | null }>
+  /** `owner` is the owner's full name; `owner_id` is the User id, kept as the row key. */
+  owner_performance?: Array<{ owner: string; owner_id: string; leads: number; conversion_rate: number | null }>
   alerts?: AlertRow[]
   tab_briefs?: Record<string, Brief>
 }

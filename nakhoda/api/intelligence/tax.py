@@ -21,6 +21,7 @@ from typing import Any, Dict
 
 from nakhoda.api.response import success, error
 from nakhoda.intelligence.permissions import permitted_companies
+from nakhoda.intelligence.user_names import full_names
 from nakhoda.intelligence.utils import cached_run, parse_detail_filters, run
 
 
@@ -89,7 +90,8 @@ def tax_intelligence(refresh: bool = False, period: str = "fy", company: str | N
         coerced = _coerce_period(period)
         return cached_run(
             lambda: run(lambda: _compute(coerced, company), "Tax intelligence"),
-            cache_key=f"insights_ml_tax_intelligence:{coerced}:{company or ''}",
+            # `:v2` retires payloads cached before the action board and legal register showed full names (they held the user's email).
+            cache_key=f"insights_ml_tax_intelligence:v2:{coerced}:{company or ''}",
         )
     except (frappe.PermissionError, frappe.ServiceUnavailableError):
         raise
@@ -451,6 +453,11 @@ def get_tax_detail(metric: str, filters: str) -> dict:
             .run(as_dict=True)
         )
         total = query.select(Count("*").as_("total")).run(as_dict=True)[0].get("total", 0)
+        names = full_names(r.get(f) for r in rows for f in ("business_owner", "advisor"))
+        for r in rows:
+            for f in ("business_owner", "advisor"):
+                r[f"{f}_id"] = r.get(f)
+                r[f] = names.get(r.get(f), r.get(f))
 
         return {
             "columns": [
@@ -464,8 +471,7 @@ def get_tax_detail(metric: str, filters: str) -> dict:
                 {"label": _("Stage"), "fieldname": "stage", "fieldtype": "Data"},
                 {"label": _("Next Legal Date"), "fieldname": "statutory_reply_date",
                  "fieldtype": "Date"},
-                {"label": _("Owner"), "fieldname": "business_owner", "fieldtype": "Link",
-                 "options": "User"},
+                {"label": _("Owner"), "fieldname": "business_owner", "fieldtype": "Data"},
             ],
             "rows": rows,
             "total": total,

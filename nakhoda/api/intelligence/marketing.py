@@ -32,6 +32,7 @@ from nakhoda.intelligence.drilldown import permitted_count as _permitted_count
 from nakhoda.intelligence.ibis_source import plain_money as _plain_money, t
 from nakhoda.intelligence.shared_metrics import fmt_count
 from nakhoda.intelligence.utils import cached_run, canonical_period, parse_custom_range, parse_detail_filters, run
+from nakhoda.intelligence.user_names import full_names
 from nakhoda.api.response import success
 
 
@@ -293,8 +294,8 @@ def get_marketing_overview(period: str = "YTD") -> Dict[str, Any]:
     start = _period_start(period)
     return cached_run(
         lambda: run(lambda: _compute_marketing_overview(start, period), "Marketing overview"),
-        # `:v3` retires payloads cached before territory and owner rankings carried every row (the page caps them).
-        cache_key=f"insights_ml_marketing_overview:v3:{period}",
+        # `:v4` retires payloads cached before `owner_performance` showed the owner's full name (`:v3`: territory and owner rankings carried every row).
+        cache_key=f"insights_ml_marketing_overview:v4:{period}",
     )
 
 
@@ -693,14 +694,18 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
     )
     owners = []
     if owner_df is not None and len(owner_df):
+        owner_names = full_names(owner_df["owner"].tolist())
         for _i, r in owner_df.iterrows():
             leads = int(r.get("leads") or 0)
+            owner_id = r.get("owner") or "Unassigned"
             owners.append({
-                "owner": r.get("owner") or "Unassigned",
+                "owner": owner_names.get(owner_id, owner_id),
+                "owner_id": owner_id,
                 "leads": leads,
                 "converted": int(r.get("converted") or 0),
                 "conversion_rate": round(int(r.get("converted") or 0) / leads * 100, 1) if leads else None,
             })
+        owners.sort(key=lambda o: (-o["leads"], o["owner"].lower()))
 
     total = int(lead_totals["total"] or 0)
     converted = int(lead_totals["converted"] or 0)
@@ -843,6 +848,10 @@ def get_crm_detail(metric: str, filters: str) -> dict:
             source_by_name = dict(source_rows)
             for r in rows:
                 r["source"] = source_by_name.get(r["name"]) or ""
+            owner_names = full_names(r.get("lead_owner") for r in rows)
+            for r in rows:
+                r["lead_owner_id"] = r.get("lead_owner") or ""
+                r["lead_owner"] = owner_names.get(r["lead_owner_id"], "")
         return {
             "columns": [
                 {"label": "Lead", "fieldname": "name", "fieldtype": "Link", "options": "Lead"},

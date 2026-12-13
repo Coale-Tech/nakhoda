@@ -49,6 +49,22 @@ class TestTaxProcurementRepairs(TestCase):
         self.assertEqual(result['rows'][0]['exposure'], 125)
         self.assertNotIn('impact_kes', result['rows'][0])
 
+    def test_action_queue_shows_the_assignee_by_name_and_keeps_the_id(self):
+        query = MagicMock()
+        for method in ('from_', 'left_join', 'on', 'select', 'where', 'orderby'):
+            getattr(query, method).return_value = query
+        query.run.return_value = [
+            dict(name='A1', impact_kes=1, area='tax.other', _assign='["asha@x.com"]'),
+            dict(name='A2', impact_kes=1, area='tax.other', _assign=None),
+        ]
+        intelligence = SimpleNamespace(companies=['Company'], base_currency='INR')
+        with patch.object(control, '_doctype_available', return_value=True), patch.object(control.frappe, 'has_permission', return_value=True), patch.object(control.frappe, 'qb', query), patch.object(control, 'full_names', return_value={'asha@x.com': 'Asha Rao'}):
+            result = control.get_action_queue(intelligence)
+        first, second = result['rows']
+        self.assertEqual((first['assigned_to'], first['assigned_to_id']), ('Asha Rao', 'asha@x.com'))
+        self.assertEqual((second['assigned_to'], second['assigned_to_id']), ('', ''))
+        self.assertEqual(result['summary']['unassigned'], 1)
+
     def test_categories_share_net_basis_without_losing_invoice_gross(self):
         import ibis
         con = ibis.duckdb.connect()

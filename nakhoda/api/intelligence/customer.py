@@ -166,7 +166,8 @@ def customer_360_detail(customer_id: str,
     # Synchronous (the detail page waits on it) and 4-13 s to compute, so a
     # short per-user cache; a failure is never cached.
     key = _scoped(
-        f"insights_ml_customer_360:{customer_id}:{include_purchases}:"
+        # `:v2` retires 360 views cached before `account_manager` held the full name (it held the user's email).
+        f"insights_ml_customer_360:v2:{customer_id}:{include_purchases}:"
         f"{include_recommendations}:{company}:{date_filter}"
     )
     cached = frappe.cache.get_value(key)

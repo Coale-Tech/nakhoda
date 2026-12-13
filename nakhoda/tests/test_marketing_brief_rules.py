@@ -166,6 +166,13 @@ class TestCoverage(unittest.TestCase):
 		p = {"kpis": {"period_conversion_rate": 10.0}, "owner_performance": [owner("a@x", 49, 90.0), owner("b@x", 50, 20.0)]}
 		self.assertIn("b@x converts at 20.0%, 2.0× the average", marketing._coverage(p)["headline"])
 
+	def test_brief_names_the_owner_by_the_payload_name_not_the_user_id(self):
+		o = {"owner": "Asha Rao", "owner_id": "asha@x.com", "leads": 80, "conversion_rate": 20.0, "converted": 16}
+		out = marketing._coverage({"kpis": {"period_conversion_rate": 10.0}, "owner_performance": [o]})
+		self.assertIn("Asha Rao converts at 20.0%", out["headline"])
+		self.assertNotIn("asha@x.com", str(out))
+		self.assertTrue(any("Compare how Asha Rao handles leads" == a["title"] for a in out["actions"]))
+
 	def test_owner_without_a_team_rate_gives_no_verdict_not_a_bare_full_stop(self):
 		owner = {"owner": "b@x", "leads": 80, "conversion_rate": 20.0}
 		for kpis in ({}, {"period_conversion_rate": None}, {"period_conversion_rate": 0}):
