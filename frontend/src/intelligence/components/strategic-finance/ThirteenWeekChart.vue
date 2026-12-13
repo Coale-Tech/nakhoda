@@ -13,14 +13,14 @@
             <th scope="col">Week</th>
             <th scope="col">Inflows</th>
             <th scope="col">Outflows</th>
-            <th scope="col">Closing Balance</th>
+            <th scope="col">Closing balance</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="week in chartData" :key="week.week_label">
             <th scope="row">{{ week.week_label }}</th>
-            <td>{{ formatCurrency(week.inflows?.total || 0) }}</td>
-            <td>{{ formatCurrency(week.outflows?.total || 0) }}</td>
+            <td>{{ formatCurrency(week.inflows?.total ?? null) }}</td>
+            <td>{{ formatCurrency(week.outflows?.total ?? null) }}</td>
             <td>
               {{ formatCurrency(week.closing_balance) }}{{ week.below_threshold ? ' (below threshold)' : '' }}
             </td>
@@ -99,13 +99,13 @@ const threshold = computed(() => {
 
 const avgInflow = computed(() => {
   const weeks = chartData.value.filter((w) => w.is_forecast)
-  if (!weeks.length) return 0
+  if (!weeks.length) return null
   return weeks.reduce((sum, w) => sum + (w.inflows?.total || 0), 0) / weeks.length
 })
 
 const avgOutflow = computed(() => {
   const weeks = chartData.value.filter((w) => w.is_forecast)
-  if (!weeks.length) return 0
+  if (!weeks.length) return null
   return weeks.reduce((sum, w) => sum + (w.outflows?.total || 0), 0) / weeks.length
 })
 
@@ -121,10 +121,10 @@ const used = (rows: Row[], names: string[]) => names.filter((n) => rows.some((r)
 const flowsConfig = computed(() => {
   const rows: Row[] = chartData.value.map((w) => ({
     week: w.week_label,
-    'Inflows AC': w.is_actual ? (w.inflows?.total ?? 0) : null,
-    'Inflows FC': w.is_actual ? null : (w.inflows?.total ?? 0),
-    'Outflows AC': w.is_actual ? -(w.outflows?.total ?? 0) : null,
-    'Outflows FC': w.is_actual ? null : -(w.outflows?.total ?? 0),
+    'Inflows AC': w.is_actual ? (w.inflows?.total ?? null) : null,
+    'Inflows FC': w.is_actual ? null : (w.inflows?.total ?? null),
+    'Outflows AC': w.is_actual && w.outflows?.total != null ? -w.outflows.total : null,
+    'Outflows FC': !w.is_actual && w.outflows?.total != null ? -w.outflows.total : null,
   }))
   const names = used(rows, ['Inflows AC', 'Inflows FC', 'Outflows AC', 'Outflows FC'])
   return {

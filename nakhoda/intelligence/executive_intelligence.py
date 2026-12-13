@@ -177,6 +177,27 @@ def _load_customer(period: str) -> Dict[str, Any]:
         return {"error": str(e)}
 
 
+def _load_open_pipeline() -> Optional[float]:
+    """Open pipeline value: `base_grand_total` of live Draft quotations, all-time (a Draft quote is
+    live money whatever its age). The same definition as the Marketing overview's `open_quote_value`;
+    `Opportunity.opportunity_amount` is unpopulated, so quotations are the CRM's money.
+    None when the caller cannot read Quotation or there is no quotation to measure."""
+    try:
+        if not frappe.has_permission("Quotation", "read"):
+            return None
+        from nakhoda.intelligence.ibis_source import t
+
+        q = t("Quotation")
+        q = q.filter(q["docstatus"] < 2)
+        row = q.aggregate(
+            n=q.count(), draft_value=q["base_grand_total"].sum(where=q["status"] == "Draft")
+        ).execute().iloc[0]
+        return float(row["draft_value"] or 0.0) if int(row["n"]) else None
+    except Exception as e:
+        frappe.log_error(f"Executive: pipeline load failed: {e}", "Executive Intelligence")
+        return None
+
+
 def _load_inventory(period: str) -> Dict[str, Any]:
     try:
         from nakhoda.intelligence.inventory_intelligence import InventoryIntelligence
@@ -277,7 +298,7 @@ def _financial_kpis(data: Dict[str, Any], period: str = "YTD") -> Dict[str, Any]
             rev, profit = _gl_period_pnl(period)
         suffix = period if period in ("MTD", "QTD", "YTD", "TTM") else _("Range")
         rev_label = _("Revenue ({0})").format(suffix)
-        margin_label = _("Net Margin ({0})").format(suffix)
+        margin_label = _("Net margin ({0})").format(suffix)
         net_margin = (profit / rev * 100) if rev and profit is not None else None
 
         cash_flow = data.get("cash_flow", {}) or {}
@@ -289,7 +310,7 @@ def _financial_kpis(data: Dict[str, Any], period: str = "YTD") -> Dict[str, Any]
         if burn_positive:
             runway_weeks = round(raw_runway * 4.33, 1)
             runway_kpi = _kpi(
-                runway_weeks, label=_("Cash Runway (Weeks)"), format="decimal",
+                runway_weeks, label=_("Cash runway (weeks)"), format="decimal",
                 target=13, variance_pct=runway_weeks - 13,
                 rag=_rag(runway_weeks, green=13, amber=8),
                 extra={
@@ -300,7 +321,7 @@ def _financial_kpis(data: Dict[str, Any], period: str = "YTD") -> Dict[str, Any]
             )
         else:
             runway_kpi = _kpi(
-                None, label=_("Cash Runway (Weeks)"), format="decimal",
+                None, label=_("Cash runway (weeks)"), format="decimal",
                 target=13, variance_pct=None,
                 extra={
                     "rag_status": "amber",
@@ -329,7 +350,7 @@ def _financial_kpis(data: Dict[str, Any], period: str = "YTD") -> Dict[str, Any]
         return _unavailable("Financial")
 
 
-def _sales_kpis(data: Dict[str, Any]) -> Dict[str, Any]:
+def _sales_kpis(data: Dict[str, Any], pipeline_value: Optional[float] = None) -> Dict[str, Any]:
     if data.get("error"):
         return _unavailable("Sales")
     try:
@@ -346,8 +367,6 @@ def _sales_kpis(data: Dict[str, Any]) -> Dict[str, Any]:
         if _f(margins.get("total_revenue", summary.get("total_revenue"))) <= 0:
             overall_margin = None
         growth_rate = _f(growth["value"])
-        rev_metrics = data.get("revenue_metrics", {}) or {}
-        pipeline_value = _f(rev_metrics.get("total_revenue", summary.get("total_revenue")))
         fulfillment_rate = _f(fulfillment.get("fulfillment_rate"))
 
         return {
@@ -360,17 +379,17 @@ def _sales_kpis(data: Dict[str, Any]) -> Dict[str, Any]:
             ),
             "profit_margin": _kpi(
                 None if overall_margin is None else round(overall_margin, 2),
-                label=_("Gross Margin %"), format="percentage",
+                label=_("Gross margin %"), format="percentage",
                 target=25.0, variance_pct=None if overall_margin is None else overall_margin - 25.0,
                 rag=_rag(overall_margin, green=25, amber=15),
             ),
             "pipeline_value": _kpi(
-                pipeline_value, label=_("Sales Revenue (period)"), format="currency",
+                pipeline_value, label=_("Open pipeline"), format="currency",
                 target=0, variance_pct=None,
                 extra={"rag_status": _rag(pipeline_value, green=1, amber=0)},
             ),
             "fulfillment_rate": _kpi(
-                round(fulfillment_rate, 1), label=_("Order Fulfillment %"),
+                round(fulfillment_rate, 1), label=_("Order fulfillment %"),
                 format="percentage", target=95.0, variance_pct=fulfillment_rate - 95.0,
                 rag=_rag(fulfillment_rate, green=95, amber=85),
             ),
@@ -401,25 +420,24 @@ def _customer_kpis(data: Dict[str, Any]) -> Dict[str, Any]:
         return {
             "churn_risk": _kpi(
                 None if avg_churn_risk is None else round(avg_churn_risk, 1),
-                label=_("Avg Churn Risk"), format="percentage",
+                label=_("Avg churn risk"), format="percentage",
                 target=5.0, variance_pct=None if avg_churn_risk is None else avg_churn_risk - 5.0,
                 rag=_rag(avg_churn_risk, green=5, amber=15, reverse=True),
             ),
             "health_score": _kpi(
                 None if avg_health is None else round(avg_health, 1),
-                label=_("Avg Customer Health"), format="decimal",
+                label=_("Avg customer health"), format="decimal",
                 target=75, variance_pct=None if avg_health is None else avg_health - 75,
                 rag=_rag(avg_health, green=75, amber=50),
             ),
             "avg_clv": _kpi(
                 None if avg_clv is None else round(avg_clv, 2),
-                label=_("Avg Customer LTV"), format="currency",
-                target=100000, variance_pct=((avg_clv / 100000) - 1) * 100 if avg_clv is not None else None,
-                rag=_rag(avg_clv, green=100000, amber=50000),
+                label=_("Avg customer lifetime value"), format="currency",
+                target=None,
             ),
             "quote_conversion": _kpi(
                 None if quote_conversion is None else round(quote_conversion, 1),
-                label=_("Quote Conversion %"), format="percentage",
+                label=_("Quote conversion %"), format="percentage",
                 target=30.0, variance_pct=None if quote_conversion is None else quote_conversion - 30.0,
                 rag=_rag(quote_conversion, green=30, amber=20),
             ),
@@ -462,20 +480,20 @@ def _operations_kpis(inv: Dict[str, Any], proc: Dict[str, Any]) -> Dict[str, Any
         if total_items > 0 and out_of_stock > 0:
             stockout_pct = round((out_of_stock / total_items) * 100 + 1e-9, 1)  # half up: 36/64 = 56.3, as the other pages show
             out["stockout_rate"] = _kpi(
-                stockout_pct, label=_("Stockout Rate %"), format="percentage",
+                stockout_pct, label=_("Stockout rate %"), format="percentage",
                 target=2.0, variance_pct=stockout_pct - 2.0,
                 rag=_rag(stockout_pct, green=2, amber=10, reverse=True),
                 extra={"skus_out": int(out_of_stock), "skus_total": int(total_items)},
             )
         elif total_items > 0:
             out["stockout_rate"] = _kpi(
-                0.0, label=_("Stockout Rate %"), format="percentage",
+                0.0, label=_("Stockout rate %"), format="percentage",
                 target=2.0, variance_pct=-2.0, rag="green",
                 extra={"skus_out": 0, "skus_total": int(total_items)},
             )
         else:
             out["stockout_rate"] = _kpi(
-                None, label=_("Stockout Rate %"), format="percentage",
+                None, label=_("Stockout rate %"), format="percentage",
                 target=2.0, variance_pct=None,
                 extra={"rag_status": "amber", "note": _("No inventory data")},
             )
@@ -484,7 +502,7 @@ def _operations_kpis(inv: Dict[str, Any], proc: Dict[str, Any]) -> Dict[str, Any
         # Such a figure is shown but rated "none", so it is neither a strength nor an alert.
         implausible = turnover_ratio is not None and turnover_ratio > _MAX_PLAUSIBLE_TURNS
         out["inventory_turns"] = _kpi(
-            None if turnover_ratio is None else round(turnover_ratio, 2), label=_("Inventory Turns (Annual)"),
+            None if turnover_ratio is None else round(turnover_ratio, 2), label=_("Inventory turns (annual)"),
             format="decimal", target=6.0, variance_pct=None if turnover_ratio is None else turnover_ratio - 6.0,
             rag="none" if implausible else _rag(turnover_ratio, green=6, amber=4),
             extra={
@@ -493,7 +511,7 @@ def _operations_kpis(inv: Dict[str, Any], proc: Dict[str, Any]) -> Dict[str, Any
             },
         )
         out["inventory_value"] = _kpi(
-            total_value, label=_("Inventory Value"), format="currency",
+            total_value, label=_("Inventory value"), format="currency",
             target=0, variance_pct=None,
             extra={"rag_status": "green" if total_value > 0 else "amber"},
         )
@@ -506,14 +524,14 @@ def _operations_kpis(inv: Dict[str, Any], proc: Dict[str, Any]) -> Dict[str, Any
         supplier_perf = proc.get("supplier_performance") or {}
         if supplier_perf.get("avg_score") is None or proc.get("status") in ("error", "unavailable"):
             out["supplier_performance"] = _kpi(
-                None, label=_("Supplier Performance %"), format="percentage",
+                None, label=_("Supplier performance %"), format="percentage",
                 target=85.0, variance_pct=None,
                 extra={"rag_status": "amber", "note": _("No supplier performance data")},
             )
         else:
             supplier_score = _f(supplier_perf.get("avg_score"))
             out["supplier_performance"] = _kpi(
-                round(supplier_score, 1), label=_("Supplier Performance %"),
+                round(supplier_score, 1), label=_("Supplier performance %"),
                 format="percentage", target=85.0, variance_pct=supplier_score - 85.0,
                 rag=_rag(supplier_score, green=85, amber=70),
             )
@@ -536,27 +554,31 @@ def _risk_kpis(data: Dict[str, Any]) -> Dict[str, Any]:
             return _f(comp.get("score"))
 
         credit = _score("credit_risk")
-        operational = _score("operational_risk")
+        operational = _f((components.get("operational_risk") or {}).get("score"), None)
         compliance = _score("compliance_risk")
 
         return {
             "aggregate_risk": _kpi(
-                round(aggregate, 1), label=_("Aggregate Risk Score"), format="risk_score",
+                round(aggregate, 1), label=_("Aggregate risk score"), format="risk_score",
                 target=25.0, variance_pct=aggregate - 25.0,
                 rag=_rag(aggregate, green=25, amber=50, reverse=True),
             ),
             "credit_risk": _kpi(
-                round(credit, 1), label=_("Credit Risk"), format="risk_score",
+                round(credit, 1), label=_("Credit risk"), format="risk_score",
                 target=25.0, variance_pct=credit - 25.0,
                 rag=_rag(credit, green=25, amber=50, reverse=True),
             ),
+            # No active stock items to rate: not measured, not a green 0.
             "operational_risk": _kpi(
-                round(operational, 1), label=_("Operational Risk"), format="risk_score",
+                None, label=_("Operational risk"), format="risk_score", target=25.0,
+                extra={"note": _("No inventory data")},
+            ) if operational is None else _kpi(
+                round(operational, 1), label=_("Operational risk"), format="risk_score",
                 target=25.0, variance_pct=operational - 25.0,
                 rag=_rag(operational, green=25, amber=50, reverse=True),
             ),
             "compliance_risk": _kpi(
-                round(compliance, 1), label=_("Compliance Risk"), format="risk_score",
+                round(compliance, 1), label=_("Compliance risk"), format="risk_score",
                 target=15.0, variance_pct=compliance - 15.0,
                 rag=_rag(compliance, green=15, amber=30, reverse=True),
             ),
@@ -589,12 +611,12 @@ def _hr_kpis(data: Dict[str, Any]) -> Dict[str, Any]:
                 },
             ),
             "attrition_rate": _kpi(
-                None if attrition_rate_pct is None else round(attrition_rate_pct, 2), label=_("Attrition Rate %"),
+                None if attrition_rate_pct is None else round(attrition_rate_pct, 2), label=_("Attrition rate %"),
                 format="percentage", target=10.0, variance_pct=None if attrition_rate_pct is None else attrition_rate_pct - 10.0,
                 rag=_rag(attrition_rate_pct, green=10, amber=15, reverse=True),
             ),
             "engagement_score": _kpi(
-                None if engagement_score is None else round(engagement_score, 1), label=_("Engagement Score"),
+                None if engagement_score is None else round(engagement_score, 1), label=_("Engagement score"),
                 format="decimal", target=75, variance_pct=None if engagement_score is None else engagement_score - 75,
                 rag=_rag(engagement_score, green=75, amber=50),
             ),
@@ -627,12 +649,12 @@ def _manufacturing_kpis(data: Dict[str, Any]) -> Dict[str, Any]:
                 rag=_rag(oee_score, green=85, amber=60),
             ),
             "on_time_completion": _kpi(
-                None if completion_rate is None else round(completion_rate, 1), label=_("Work Order Completion %"),
+                None if completion_rate is None else round(completion_rate, 1), label=_("Work Order completion %"),
                 format="percentage", target=90.0, variance_pct=None if completion_rate is None else completion_rate - 90.0,
                 rag=_rag(completion_rate, green=90, amber=80),
             ),
             "capacity_utilization": _kpi(
-                None if capacity_util is None else round(capacity_util, 1), label=_("Capacity Utilization %"),
+                None if capacity_util is None else round(capacity_util, 1), label=_("Capacity utilization %"),
                 format="percentage", target=80.0, variance_pct=None if capacity_util is None else capacity_util - 80.0,
                 rag=_rag(capacity_util, green=80, amber=60),
             ),
@@ -741,6 +763,18 @@ def _tag_direction(kpis: Dict[str, Any]) -> None:
                 )
 
 
+def _vs_target_pct(kpi: Dict[str, Any]) -> float | None:
+    """How far a KPI sits past its target as a % of the target: positive is better, negative worse, direction-aware.
+
+    None without a value or a target: there is nothing to rank by.
+    """
+    value, target = kpi.get("value"), kpi.get("target")
+    if value is None or not target:
+        return None
+    gap = (value - target) / abs(target) * 100
+    return round(-gap if kpi.get("direction") == "lower_is_better" else gap, 1)
+
+
 def _strengths(kpis: Dict[str, Any]) -> List[Dict[str, Any]]:
     """KPIs that are on target (green) and have a target to beat: never a neutral amount, never a missing value."""
     out: List[Dict[str, Any]] = []
@@ -759,7 +793,9 @@ def _strengths(kpis: Dict[str, Any]) -> List[Dict[str, Any]]:
                 if kpi.get("direction") == "lower_is_better":
                     label = _("{0} (lower is better)").format(label)
                 out.append({"key": f"{domain}-{key}", "domain": domain, "label": label,
-                            "value": kpi["value"], "format": kpi.get("format")})
+                            "value": kpi["value"], "format": kpi.get("format"), "vs_target_pct": _vs_target_pct(kpi)})
+    # Best first: the widest lead over target.
+    out.sort(key=lambda s: -(s["vs_target_pct"] or 0))
     return out
 
 
@@ -805,11 +841,13 @@ def _executive_alerts(kpis: Dict[str, Any]) -> List[Dict[str, Any]]:
                     "department": _(_DOMAIN_LABELS.get(domain, domain.capitalize())),
                     "message": _("{0} at {1}").format(kpi.get("label", kpi_name), _spoken_value(kpi)),
                     "rag_status": rag,
+                    "vs_target_pct": _vs_target_pct(kpi),
                 }
             )
 
     priority_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
-    alerts.sort(key=lambda a: priority_order.get(a["priority"], 4))
+    # Worst first: severity, then the widest miss against target (no target sorts last within its severity).
+    alerts.sort(key=lambda a: (priority_order.get(a["priority"], 4), a["vs_target_pct"] is None, a["vs_target_pct"] or 0))
     return [a for rag in ("red", "amber") for a in [x for x in alerts if x["rag_status"] == rag][:_ALERTS_PER_RAG]]
 
 
@@ -1232,7 +1270,7 @@ def get_executive_summary(period: str = "YTD") -> Dict[str, Any]:
     """
     from nakhoda.intelligence.utils import fork_map
 
-    sales, customer, inventory, procurement, financial, risk, hr, manufacturing = fork_map(
+    sales, customer, inventory, procurement, financial, risk, hr, manufacturing, open_pipeline = fork_map(
         [
             lambda: _load_sales(period),
             lambda: _load_customer(period),
@@ -1242,12 +1280,13 @@ def get_executive_summary(period: str = "YTD") -> Dict[str, Any]:
             lambda: _load_risk(period),
             lambda: _load_hr(period),
             lambda: _load_manufacturing(period),
+            _load_open_pipeline,
         ]
     )
 
     kpis: Dict[str, Any] = {
         "financial": _financial_kpis(financial, period),
-        "sales": _sales_kpis(sales),
+        "sales": _sales_kpis(sales, open_pipeline),
         "customer": _customer_kpis(customer),
         "operations": _operations_kpis(inventory, procurement),
         "risk": _risk_kpis(risk),

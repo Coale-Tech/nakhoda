@@ -12,9 +12,10 @@
     </div>
 
     <template v-else>
+      <p v-if="staleNote" role="status" class="text-sm font-medium text-neg">{{ staleNote }}</p>
       <StatStrip :items="stripItems" :currency="currency" />
 
-      <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
+      <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <SectionHeader variant="caption" title="Projected cash balance over the next 90 days, by scenario" :hint="`Weekly balance in ${currency}; FC`" :level="2" />
         <div v-if="data.base_forecast?.length" class="mt-4">
           <CashForecastChart
@@ -30,7 +31,7 @@
       </div>
 
       <!-- One row per scenario: the three used to be three cards repeating the same two labels. -->
-      <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
+      <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <SectionHeader variant="caption" title="Scenarios" hint="Optimistic and pessimistic move the base net daily flow by 20%" :level="2" />
         <ScrollX class="mt-4" label="Forecast scenarios">
           <table class="w-full min-w-[30rem] text-sm">
@@ -46,7 +47,7 @@
               <tr v-for="row in scenarioRows" :key="row.name">
                 <th scope="row" class="py-3 pr-4 text-left font-medium text-ink-gray-9">{{ row.name }}</th>
                 <td class="tnum px-4 py-3 text-right font-medium text-ink-gray-9">{{ formatCurrency(row.end) }}</td>
-                <td class="tnum px-4 py-3 text-right font-medium" :class="row.warn ? 'text-ink-red-4' : 'text-ink-gray-9'">{{ runwayLabel(row.runway) }}</td>
+                <td class="tnum px-4 py-3 text-right font-medium" :class="row.warn ? 'text-neg' : 'text-ink-gray-9'">{{ runwayLabel(row.runway) }}</td>
                 <td class="py-3 pl-4 text-ink-gray-7">{{ row.note }}</td>
               </tr>
             </tbody>
@@ -54,7 +55,7 @@
         </ScrollX>
       </div>
 
-      <div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
+      <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <SectionHeader variant="caption" title="Projected cash balance by week and scenario" :hint="`Closing balance in ${currency}, compact`" :level="2" />
         <!-- Weeks down the side: thirteen week columns ran off the card and hid the last six. -->
         <List
@@ -63,7 +64,7 @@
           class="list-row-px-3 mt-4 w-full"
           aria-label="Weekly cash summary by scenario"
         >
-          <ListHeader>
+          <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
             <ListHeaderCell>Week</ListHeaderCell>
             <ListHeaderCell class="justify-end">Base</ListHeaderCell>
             <ListHeaderCell class="justify-end">Optimistic</ListHeaderCell>
@@ -101,6 +102,7 @@ import KpiCard from '../KpiCard.vue'
 import SectionHeader from '../SectionHeader.vue'
 import TabSource from '../financial/TabSource.vue'
 import { CashForecastData } from './types'
+import { staleForecastNote } from './forecastStale'
 
 /** Row shape consumed by CashForecastChart; matches the chart's internal ForecastPoint exactly. */
 interface ForecastPoint {
@@ -170,4 +172,6 @@ const runwayLabel = (days: number | null | undefined) => {
 const currentCashBasis = computed(
   () => `${props.data?.current_cash_basis ?? 'Bank and cash book, fixed deposits excluded'}. Post-dated cheques included.`,
 )
+
+const staleNote = computed(() => staleForecastNote(props.data?.base_forecast as { date?: string }[] | undefined, new Date().toLocaleDateString('en-CA')))
 </script>

@@ -11,8 +11,9 @@
   template also enforces three rules in code rather than by convention:
 
   - a KPI with neither a `delta` nor a `target` is not shown (a bare number
-    cannot be judged; `muted` small-sample figures are the one exception), and
-    the strip never exceeds six;
+    cannot be judged; `muted` small-sample figures are the one exception),
+    unless it has no figure at all: that one prints "-" with its basis, so a
+    missing measurement is visible. The strip never exceeds six;
   - exceptions show three rows unless the reader expands them;
   - a `chart` slot is wrapped in a titled panel, so every overview has the same
     chart frame;
@@ -25,7 +26,7 @@
   Keep this comment outside <template> (see TabBrief.vue).
 -->
 <template>
-  <div class="flex min-w-0 flex-col gap-4">
+  <div class="flex min-w-0 flex-col gap-6">
     <OverviewHero :brief="brief" :as-of="asOf" :max-details="maxDetails">
       <slot name="hero" />
       <template v-if="$slots.figure" #figure><slot name="figure" /></template>
@@ -35,7 +36,7 @@
     <template v-else>
       <StatStrip v-if="shownKpis.length" :items="shownKpis" :currency="currency" />
 
-      <section v-if="$slots.chart" class="flex min-w-0 flex-col gap-4 rounded-xl border border-outline-gray-1 bg-card p-4">
+      <section v-if="$slots.chart" class="flex min-w-0 flex-col gap-4 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <SectionHeader :title="chartTitle ?? ''" :hint="chartHint" :level="3" variant="caption">
           <template v-if="$slots['chart-actions']" #actions><slot name="chart-actions" /></template>
         </SectionHeader>
@@ -53,12 +54,12 @@
         />
       </section>
 
-      <div v-if="$slots.panels" class="grid min-w-0 grid-cols-1 items-stretch gap-4 lg:grid-cols-2 [&>*]:h-full [&>*]:min-w-0">
+      <div v-if="$slots.panels" class="grid min-w-0 grid-cols-1 items-stretch gap-6 lg:grid-cols-2 [&>*]:h-full [&>*]:min-w-0">
         <slot name="panels" />
       </div>
     </template>
 
-    <footer v-if="sourceLine || footnote" class="flex flex-col gap-1 text-xs text-ink-gray-7">
+    <footer v-if="sourceLine || footnote" class="flex flex-col gap-1 text-sm text-ink-gray-7">
       <p v-if="sourceLine" class="tnum">{{ sourceLine }}</p>
       <p v-if="footnote">{{ footnote }}</p>
     </footer>
@@ -74,6 +75,7 @@ import ShowAllToggle from './ShowAllToggle.vue'
 import StatStrip, { type StatItem } from './StatStrip.vue'
 import type { Brief } from './TabBrief.vue'
 import { formatAsOf } from '../utils/format'
+import { hasFigure } from '../utils/statItem'
 
 const MAX_KPIS = 6
 const MAX_EXCEPTIONS = 3
@@ -105,12 +107,15 @@ const props = withDefaults(
 
 const showAll = ref(false)
 
-/** A figure is judged against something or it is not shown; a muted small-sample figure is shown as is. */
-const shownKpis = computed(() =>
-  props.kpis
-    .filter((k) => k.muted || Number.isFinite(k.delta) || (k.target !== undefined && k.target !== null && k.target !== ''))
-    .slice(0, MAX_KPIS),
-)
+/** A figure is judged against something or it is not shown; a muted small-sample figure is shown as is.
+ * A figure that was not measured is kept and prints "-" with its basis, so the gap is visible; when the strip
+ * is full the unmeasured ones give way first. */
+const shownKpis = computed(() => {
+  const judged = (k: StatItem) => k.muted || Number.isFinite(k.delta) || (k.target !== undefined && k.target !== null && k.target !== '')
+  const kept = props.kpis.filter((k) => judged(k) || !hasFigure(k))
+  for (let i = kept.length - 1; i >= 0 && kept.length > MAX_KPIS; i--) if (!judged(kept[i])) kept.splice(i, 1)
+  return kept.slice(0, MAX_KPIS)
+})
 const sourceLine = computed(() => {
   const parts: string[] = []
   if (props.sources?.length) parts.push(`Source: ${props.sources.join('; ')}.`)

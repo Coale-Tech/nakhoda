@@ -92,8 +92,8 @@ class LeadConversion:
                 return {
                     "status": "insufficient_data",
                     "message": _(
-                        "Needs at least {0} won and {0} lost leads to score; this site has "
-                        "{1} won and {2} lost."
+                        "Not enough history to score: needs at least {0} won and {0} lost leads; "
+                        "this site has {1} won and {2} lost."
                     ).format(MIN_CLASS_EXAMPLES, won, lost),
                     "won": won,
                     "lost": lost,

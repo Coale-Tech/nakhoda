@@ -21,7 +21,7 @@
     <template v-else>
       <StatStrip :items="stripItems" :currency="currency" />
 
-      <div class="rounded-lg border border-outline-gray-1 bg-card p-6">
+      <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <SectionHeader
           variant="caption"
           title="Cost ratios against ideal and risky thresholds"
@@ -32,18 +32,18 @@
             <button
               v-if="data.figures.fixed_cost != null"
               type="button"
-              class="text-sm font-medium text-accent-strong underline underline-offset-2"
+              class="rounded text-sm font-medium text-accent-strong underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-outline-gray-4"
               @click="drillDown.open(finEndpoint, 'Fixed costs', { metric: 'cost_structure_accounts' })"
             >View fixed cost accounts</button>
           </template>
         </SectionHeader>
         <div class="mt-4 grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
-          <div v-for="card in gradedCards" :key="card.key" class="min-w-0 rounded-lg border border-outline-gray-1 p-4">
+          <div v-for="card in gradedCards" :key="card.key" class="min-w-0">
             <div class="flex flex-wrap items-start justify-between gap-2">
               <p class="text-sm font-semibold text-ink-gray-9">{{ card.name }}</p>
               <StatusDot :severity="costStatusSeverity(card.status)" :label="statusLabel(card.status)" class="shrink-0 text-sm" />
             </div>
-            <p class="tnum text-2xl font-bold text-ink-gray-9 mt-1">{{ formatCardValue(card) }}</p>
+            <p class="tnum text-2xl font-semibold text-ink-gray-9 mt-1">{{ formatCardValue(card) }}</p>
 
             <!-- Actual bar and ideal marker on one scale per unit; the status is the word beside the card title, not the fill. -->
             <div
@@ -73,7 +73,7 @@
         </p>
       </div>
 
-      <div class="rounded-lg border border-outline-gray-1 bg-card p-6">
+      <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <SectionHeader
           variant="caption"
           title="Monthly expenses, AC and FC"

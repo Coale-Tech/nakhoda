@@ -270,9 +270,10 @@ def calculate_payment_mix(
     if end is not None:
         si = si.filter(si.posting_date <= end.date())
 
-    # Split on the net-of-tax base so cash_total + credit_total equals
-    # summary.total_revenue. An invoice due after its posting date is a credit
-    # sale even once paid.
+    # Split on the net-of-tax base. An invoice due after its posting date is a
+    # credit sale even once paid. Credit notes net against the bucket of the
+    # invoice they return (below), so cash_total + credit_total equals
+    # summary.total_revenue (net sales).
     is_cash = (si.outstanding_amount == 0) & (si.due_date <= si.posting_date)
     overall_df = si.aggregate(
         total=si.base_net_total.sum(),
@@ -283,6 +284,29 @@ def calculate_payment_mix(
     total = float(overall_df["total"] or 0)
     cash_total = float(overall_df["cash_total"] or 0)
     credit_total = float(overall_df["credit_total"] or 0)
+
+    ret = company_filter(t("Sales Invoice"), company or default_company()).filter(
+        t("Sales Invoice").docstatus == 1
+    ).filter(t("Sales Invoice").is_return == 1)
+    if start is not None:
+        ret = ret.filter(ret.posting_date >= start.date())
+    if end is not None:
+        ret = ret.filter(ret.posting_date <= end.date())
+    ret_df = ret.select(against=ret.return_against, amount=ret.base_net_total).execute()
+    returns_total = float(ret_df["amount"].fillna(0).sum()) if not ret_df.empty else 0.0
+    if not ret_df.empty:
+        orig = t("Sales Invoice")
+        orig_df = orig.filter(orig.name.isin(list(ret_df["against"].dropna().unique()))).select(
+            name=orig.name, cash=(orig.outstanding_amount == 0) & (orig.due_date <= orig.posting_date)
+        ).execute()
+        cash_of = dict(zip(orig_df["name"], orig_df["cash"], strict=True))
+        for against, amount in zip(ret_df["against"], ret_df["amount"], strict=True):
+            # A return whose original invoice is outside the data counts as credit.
+            if cash_of.get(against):
+                cash_total += float(amount or 0)
+            else:
+                credit_total += float(amount or 0)
+    total = cash_total + credit_total
 
     cash_ratio = round(cash_total / total * 100, 1) if total > 0 else 0
     credit_ratio = round(credit_total / total * 100, 1) if total > 0 else 0
@@ -336,6 +360,7 @@ def calculate_payment_mix(
         "credit_ratio": credit_ratio,
         "cash_total": cash_total,
         "credit_total": credit_total,
+        "returns_total": returns_total,
         "today_cash_pct": today_cash_pct,
         "today_total": today_total,
         "daily_mix": daily_mix,
@@ -1148,7 +1173,8 @@ def analyze_fulfillment(
         dso_basis = dso_detail["basis"]
     else:
         total_receivables = open_invoice_balances(company or default_company(), "Sales Invoice", [None])[0]
-        avg_daily_sales = dso = 0
+        avg_daily_sales = 0
+        dso = no_billing_dso(total_receivables)
         dso_basis = "No billing in the selected window"
 
     return {
@@ -1165,6 +1191,13 @@ def analyze_fulfillment(
         "dso_basis": dso_basis,
         "receivables_basis": "Open invoices today, base currency, credit notes excluded",
     }
+
+
+def no_billing_dso(total_receivables: float) -> float | None:
+    """DSO when there is no billing to divide by: unmeasured (None) while receivables are
+    open, 0 only when there is nothing owed. Zero days with money outstanding would read as
+    "customers pay instantly"."""
+    return None if total_receivables and total_receivables > 0 else 0
 
 
 def aggregate_forecasts(date_filter: str = "12m", company: str | None = None) -> dict[str, Any]:

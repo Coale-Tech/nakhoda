@@ -47,7 +47,7 @@
       <!-- Sub-method failures are surfaced, not silently shown as empty sections -->
       <div
         v-if="budgetData?.errors?.length"
-        class="p-4 rounded-lg border border-outline-gray-2 bg-surface-gray-1 text-sm text-ink-gray-8"
+        class="text-sm text-ink-gray-8"
         role="alert"
       >
         <p class="font-medium">Some budget sections could not be computed:</p>
@@ -59,7 +59,7 @@
       <!-- Alerts Section: Badge replaces border-l-4 accent -->
       <div
         v-if="budgetData?.alerts && budgetData.alerts.length > 0"
-        class="p-4 rounded-lg border border-outline-gray-1 bg-surface-gray-1"
+        class="min-w-0"
       >
         <div class="flex items-center gap-2 mb-3">
           <span class="text-sm font-medium text-ink-gray-9">Budget alerts</span>
@@ -89,7 +89,7 @@
       <StatStrip :items="statStrip" :currency="currency" />
 
       <div class="grid grid-cols-1 items-start gap-6" :class="{ 'lg:grid-cols-2': deptBars.length }">
-        <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-5">
+        <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
           <SectionHeader variant="caption" title="Actual against budget by month" :hint="`${currency}; AC actual, PL budget`" :level="2" class="mb-4" />
           <IntelligenceChart
             v-if="monthlyVarianceChart"
@@ -109,7 +109,7 @@
           </div>
         </div>
 
-        <div v-if="deptBars.length" class="rounded-lg border border-outline-gray-1 bg-surface-white p-5">
+        <div v-if="deptBars.length" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
           <SectionHeader variant="caption" title="Variance against budget by department" :hint="`ΔPL in % of budget on one scale; top ${deptBars.length} of ${deptTotal}`" :level="2" class="mb-4" />
           <div v-if="deptBars.length" class="space-y-3">
             <div
@@ -137,17 +137,17 @@
       </div>
 
       <!-- Detailed Analysis: frappe-ui Tabs replaces hand-rolled nav -->
-      <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-5">
+      <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <Tabs v-model="activeDetailTabIndex" :tabs="detailTabs" />
 
         <div class="mt-6">
           <div v-if="activeDetailTab === 'departments'" class="space-y-4">
             <div v-if="budgetData?.departmental_analysis && budgetData.departmental_analysis.length > 0">
-              <div class="grid grid-cols-1 gap-4">
+              <div class="divide-y divide-outline-gray-1">
                 <div
                   v-for="dept in budgetData.departmental_analysis"
                   :key="dept.department"
-                  class="border border-outline-gray-1 rounded-lg p-4"
+                  class="py-4"
                 >
                   <div class="flex items-center justify-between mb-3">
                     <h3 class="font-medium text-ink-gray-9">{{ dept.department }}</h3>
@@ -200,13 +200,13 @@
 
           <div v-if="activeDetailTab === 'accounts'" class="space-y-4">
             <div v-if="budgetData?.account_analysis && budgetData.account_analysis.length > 0">
-              <div class="overflow-x-auto border border-outline-gray-1 rounded-lg">
+              <div class="overflow-x-auto">
                 <List
                   :columns="['minmax(0,1.5fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', '7rem']"
                   class="list-row-px-3 w-full min-w-[48rem]"
                   aria-label="Budget variance by account"
                 >
-                  <ListHeader>
+                  <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                     <ListHeaderCell>Account</ListHeaderCell>
                     <ListHeaderCell>Type</ListHeaderCell>
                     <ListHeaderCell class="justify-end">Budget (PL)</ListHeaderCell>
@@ -251,11 +251,11 @@
 
           <div v-if="activeDetailTab === 'recommendations'" class="space-y-4">
             <div v-if="budgetData?.recommendations && budgetData.recommendations.length > 0">
-              <div class="grid grid-cols-1 gap-4">
+              <div class="divide-y divide-outline-gray-1">
                 <div
                   v-for="rec in budgetData.recommendations"
                   :key="rec.title"
-                  class="border border-outline-gray-1 rounded-lg p-5"
+                  class="py-4"
                 >
                   <div class="flex items-start justify-between">
                     <div class="flex-1">
@@ -293,29 +293,28 @@
             <div v-else class="text-center py-8 text-ink-gray-7">
               <Lightbulb class="w-12 h-12 mx-auto mb-4 text-ink-gray-5" />
               <p>No recommendations available</p>
-              <p class="text-sm mt-2">Budget performance appears to be optimal</p>
             </div>
           </div>
 
           <div v-if="activeDetailTab === 'performance'" class="space-y-6">
             <div v-if="budgetData?.performance_metrics" class="grid grid-cols-1 md:grid-cols-3 gap-6">
-              <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-5">
+              <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
                 <h3 class="font-medium text-ink-gray-9 mb-4">Overall budget score</h3>
                 <div class="text-center">
-                  <div class="text-3xl font-bold text-ink-gray-9">
-                    {{ Math.round(budgetData.performance_metrics.overall_score || 0) }}
+                  <div class="text-2xl font-semibold text-ink-gray-9">
+                    {{ budgetData.performance_metrics.overall_score != null ? Math.round(budgetData.performance_metrics.overall_score) : '-' }}
                   </div>
-                  <div class="text-sm text-ink-gray-7 mt-1">out of 100</div>
-                  <div class="mt-4 bg-surface-gray-3 rounded-full h-3">
+                  <div class="text-sm text-ink-gray-7 mt-1">out of 100: 30% accuracy, 25% efficiency, 25% control, 20% quality</div>
+                  <div v-if="budgetData.performance_metrics.overall_score != null" class="mt-4 bg-surface-gray-3 rounded-full h-3">
                     <div
                       class="bg-surface-gray-8 h-3 rounded-full"
-                      :style="{ width: `${budgetData.performance_metrics.overall_score || 0}%` }"
+                      :style="{ width: `${budgetData.performance_metrics.overall_score ?? 0}%` }"
                     ></div>
                   </div>
                 </div>
               </div>
 
-              <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-5">
+              <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
                 <h3 class="font-medium text-ink-gray-9 mb-4">Budget accuracy</h3>
                 <div class="space-y-3">
                   <div class="flex justify-between">
@@ -326,7 +325,7 @@
                   </div>
                   <div class="flex justify-between">
                     <span class="text-sm text-ink-gray-7">Grade</span>
-                    <span class="font-medium text-ink-gray-9">{{ budgetData.performance_metrics.budget_accuracy?.grade || 'N/A' }}</span>
+                    <span class="font-medium text-ink-gray-9">{{ budgetData.performance_metrics.budget_accuracy?.grade || 'Not tracked' }}</span>
                   </div>
                   <div class="flex justify-between">
                     <span class="text-sm text-ink-gray-7">vs benchmark</span>
@@ -337,16 +336,16 @@
                 </div>
               </div>
 
-              <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-5">
+              <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
                 <h3 class="font-medium text-ink-gray-9 mb-4">Variance control</h3>
                 <div class="space-y-3">
                   <div class="flex justify-between">
                     <span class="text-sm text-ink-gray-7">Control score</span>
-                    <span class="font-medium text-ink-gray-9">{{ Math.round(budgetData.performance_metrics.variance_control?.control_score || 0) }}</span>
+                    <span class="font-medium text-ink-gray-9">{{ budgetData.performance_metrics.variance_control?.control_score == null ? NO_VALUE : Math.round(budgetData.performance_metrics.variance_control.control_score) }}</span>
                   </div>
                   <div class="flex justify-between">
                     <span class="text-sm text-ink-gray-7">Avg variance</span>
-                    <span class="font-medium text-ink-gray-9">{{ formatPercentage(budgetData.performance_metrics.variance_control?.average_variance || 0) }}</span>
+                    <span class="font-medium text-ink-gray-9">{{ formatPercentage(budgetData.performance_metrics.variance_control?.average_variance ?? null) }}</span>
                   </div>
                   <div class="flex justify-between">
                     <span class="text-sm text-ink-gray-7">Control level</span>
@@ -381,6 +380,7 @@ import { fmtPct, fmtSigned, formatMoney, NO_VALUE } from '../../utils/format'
 import { formatPeriod } from '../financial/format'
 import { computed as vueComputed } from 'vue'
 import type { BudgetVarianceData, BudgetVarianceStatus } from './types'
+import { varianceInk, deptBarFill } from './budgetVarianceInk'
 
 /**
  * Server currency, same source the sibling planning tabs use. This tab used to
@@ -507,22 +507,23 @@ const statStrip = computed<StatItem[]>(() => {
   const accuracy = d?.forecast_accuracy
   return [
     {
-      label: 'Overall variance (ΔPL)',
+      label: 'Overall variance (profit vs plan)',
       value: formatPercentage(summary?.variance_percentage ?? null),
+      // Positive is better than plan: income above and spend below budget both count in your favour.
       sublabel: `${signedMoney(summary?.total_variance)}, status ${statusBadge(summary?.status).label.toLowerCase()}`,
-      tone: summary?.status === 'critical' ? 'neg' : undefined,
+      tone: summary?.status === 'critical' && (summary?.total_variance ?? 0) < 0 ? 'neg' : undefined,
     },
     {
-      label: 'Budget utilization (to date)',
-      percent: summary?.budget_utilization || 0,
-      sublabel: `${formatCurrency(summary?.total_actual || 0)} of ${formatCurrency(summary?.total_budget || 0)}`,
+      label: 'Expense budget utilization (to date)',
+      percent: summary?.budget_utilization ?? null,
+      sublabel: `${formatCurrency(summary?.expense_actual)} of ${formatCurrency(summary?.expense_budget)}`,
     },
     accuracy?.status === 'not_implemented'
       ? { label: 'Forecast accuracy', value: null, sublabel: 'Not tracked yet' }
       : {
           label: 'Forecast accuracy',
-          percent: accuracy?.overall_accuracy || 0,
-          sublabel: `Grade ${accuracy?.accuracy_grade || 'N/A'}, trend ${accuracy?.accuracy_trend || 'stable'}`,
+          percent: accuracy?.overall_accuracy ?? null,
+          sublabel: [accuracy?.accuracy_grade ? `Grade ${accuracy.accuracy_grade}` : null, accuracy?.accuracy_trend ? `trend ${accuracy.accuracy_trend}` : null].filter(Boolean).join(', ') || 'Not tracked',
         },
   ]
 })
@@ -558,18 +559,6 @@ const signedMoney = (value?: number | null) => {
   if (value == null) return NO_VALUE
   return `${value > 0 ? '+' : ''}${formatCurrency(value)}`
 }
-
-// Variance colour. The backend's `favorable` flag (income above budget / expense
-// within budget) is authoritative; without it the variance stays neutral.
-const varianceInk = (_percentage?: number | null, favorable?: boolean | null) => {
-  if (favorable === true) return 'text-pos'
-  if (favorable === false) return 'text-neg'
-  return 'text-ink-gray-9'
-}
-
-// Bar fill: same verdict as the ink; neutral grey when there is no flag.
-const deptBarFill = (favorable?: boolean | null) =>
-  favorable === true ? 'bg-surface-green-3' : favorable === false ? 'bg-surface-red-5' : 'bg-surface-gray-5'
 
 // Status badge: domain labels preserved, Espresso-safe themes/variants
 const statusBadge = (status?: BudgetVarianceStatus | string) => {

@@ -67,7 +67,7 @@ const selectedValue = computed({
 
 const selectOptions = computed(() => [
   ...props.options,
-  { label: 'Custom Range', value: CUSTOM_RANGE_VALUE },
+  { label: 'Custom range', value: CUSTOM_RANGE_VALUE },
 ])
 </script>
 
@@ -113,7 +113,7 @@ const selectOptions = computed(() => [
         :min="customStart || undefined"
         class="shrink-0"
       />
-      <p v-if="inverted" role="alert" class="w-full text-xs text-ink-red-7">
+      <p v-if="inverted" role="alert" class="w-full text-sm text-ink-red-7">
         End date must be on or after the start date.
       </p>
     </template>

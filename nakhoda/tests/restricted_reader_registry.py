@@ -109,6 +109,7 @@ ROW_SENSITIVE: set[str] = {
 #: with the reason. They are still called as each user and still must not leak a canary.
 ROW_INSENSITIVE: dict[str, str] = {
 	"nakhoda.api.intelligence.customer.customer_intelligence_status": "warm-up status message; no rows",
+	"nakhoda.api.intelligence.executive.get_deck_period": "two ISO dates for a period choice; fiscal calendar only, no rows",
 	"nakhoda.api.intelligence.general.get_dashboard_data": "returns a fixed `not_implemented` status; no rows",
 	"nakhoda.api.intelligence.general.get_ml_insights_summary": "returns a fixed `not_implemented` status; no rows",
 	"nakhoda.api.intelligence.general.get_ml_status": "static model-registry message; no rows",
@@ -192,10 +193,6 @@ NEEDS_ARGS: dict[str, dict] = {
 	"nakhoda.api.intelligence.dashboard_chat.get_quick_actions": {"dashboard_type": "sales"},
 	"nakhoda.api.intelligence.dashboard_chat.get_recent_session": {"dashboard_type": "sales"},
 	"nakhoda.api.intelligence.dashboard_chat.list_sessions": {"dashboard_type": "sales", "limit": 10},
-	"nakhoda.api.intelligence.esg.get_esg_detail": {
-		"metric": "employees_diversity",
-		"filters": '{"date_filter": "custom:2025-01-01:2026-09-14", "period": "custom:2025-01-01:2026-09-14", "creation_from": "2025-01-01"}',
-	},
 	"nakhoda.api.intelligence.esg.get_esg_overview": {"period": "custom:2025-01-01:2026-09-14"},
 	"nakhoda.api.intelligence.executive.analyze_executive_query": {
 		"period": "custom:2025-01-01:2026-09-14",
@@ -391,7 +388,6 @@ NOT_READ_ENDPOINTS: dict[str, str] = {
 	"nakhoda.api.intelligence.dashboard_chat.start_new_session": "dashboard gate refuses the fixture roles; refusal is asserted by test_endpoint_guard",
 	"nakhoda.api.intelligence.dashboard_chat.update_session_context": "chat session endpoint: writes the caller's own Chat Session",
 	"nakhoda.api.intelligence.esg.export_esg_report": "dashboard gate refuses the fixture roles; refusal is asserted by test_endpoint_guard",
-	"nakhoda.api.intelligence.esg.get_esg_detail": "dashboard gate refuses the fixture roles; refusal is asserted by test_endpoint_guard",
 	"nakhoda.api.intelligence.esg.get_esg_overview": "dashboard gate refuses the fixture roles; refusal is asserted by test_endpoint_guard",
 	"nakhoda.api.intelligence.executive.download_executive_report": "returns the file URL of one Executive Report by id; gated by has_permission on that document",
 	"nakhoda.api.intelligence.executive.generate_executive_report": "dashboard gate refuses the fixture roles; refusal is asserted by test_endpoint_guard",

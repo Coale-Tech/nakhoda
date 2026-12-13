@@ -7,7 +7,8 @@ REORDER_WARN, PENDING_WARN = 5, 10  # same cut-points as the Overview badges in 
 
 
 def _num(v) -> str:
-    return f"{round(v, 1):,g}"
+    # `,g` prints 1234567 as 1.23457e+06; fixed point with the trailing zeros dropped does not.
+    return f"{round(v, 1):,.1f}".rstrip("0").rstrip(".")
 
 
 def _turnover(p: dict):
@@ -81,6 +82,8 @@ def _aging(p: dict):
     if not buckets:
         return None
     cur = p.get("base_currency")
+    if a.get("total_items_analyzed") == 0:
+        return brief("none", "No stock has a receipt history to age yet.")
     if not count:
         return brief("low", "No stock is older than 180 days.")
     text = f"{plural(count, 'item')} older than 180 days hold {money(value, cur)} at write-off risk"
@@ -89,7 +92,7 @@ def _aging(p: dict):
         o, age = items[0], int(items[0]["avg_age_days"])
         left = 365 - age
         when = f"reaches 365 days in {plural(left, 'day')}" if left > 0 else "is past 365 days"
-        text += f"; {o['item_name']} is {age} days old and {when}"
+        text += f"; {o.get('item_name') or o.get('item_code')} is {age} days old and {when}"
     details = [detail(
         "Age buckets",
         "; ".join(f"{k}: {plural(v.get('count') or 0, 'item')} ({money(v.get('value'), cur)})" for k, v in buckets.items()) + ".",
@@ -121,14 +124,15 @@ def _procurement(p: dict):
     r = pi.get("reorder_count")
     if r is not None:
         text += f". {plural(r, 'item')} below reorder level"
-    sev = "high" if n > PENDING_WARN or (r or 0) > REORDER_WARN else "medium" if n or r else "low"
+    # Without a reorder figure "nothing is below reorder level" is unknown, not low.
+    sev = "high" if n > PENDING_WARN or (r or 0) > REORDER_WARN else "medium" if n or r else "low" if r is not None else "none"
     cur = p.get("base_currency")
     so, dp = p.get("stock_overview") or {}, (p.get("demand_planning") or {}).get("summary") or {}
     details, actions = [], []
     if so.get("out_of_stock_count") is not None and so.get("total_skus"):
         details.append(detail(
             "Stock-outs",
-            f"{so['out_of_stock_count']:,} of {so['total_skus']:,} SKUs are out of stock; {(so.get('low_stock_count') or 0):,} more are low.",
+            f"{so['out_of_stock_count']:,} of {so['total_skus']:,} SKUs have no projected stock; {(so.get('low_stock_count') or 0):,} more are low.",
         ))
     if dp.get("reorder_now_count") is not None:
         details.append(detail("Reorder now", f"{plural(dp['reorder_now_count'], 'item')} of {dp.get('total_items', 0):,} planned items are flagged to reorder now."))

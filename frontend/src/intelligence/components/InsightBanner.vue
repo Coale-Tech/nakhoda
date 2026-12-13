@@ -18,7 +18,7 @@
 <template>
   <section
     v-if="brief?.headline"
-    class="flex min-w-0 flex-col gap-2 rounded-xl border border-outline-gray-1 bg-card p-5"
+    class="flex min-w-0 flex-col gap-2 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6"
   >
     <StatusDot v-if="severity !== 'none'" :severity="severity" class="text-sm font-medium" />
     <h2 class="max-w-3xl text-balance text-xl font-semibold leading-snug text-ink-gray-9">{{ brief.headline }}</h2>
@@ -29,7 +29,7 @@
       </div>
     </dl>
     <div v-if="$slots.default" class="text-sm text-ink-gray-7"><slot /></div>
-    <p v-if="asOfText" class="tnum text-xs text-ink-gray-7">As of {{ asOfText }}</p>
+    <p v-if="asOfText" class="tnum text-sm text-ink-gray-7">As of {{ asOfText }}</p>
   </section>
 </template>
 

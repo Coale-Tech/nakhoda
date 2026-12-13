@@ -33,32 +33,24 @@ import RefreshButton from '../components/RefreshButton.vue'
 import { dashboardTitle } from '../helpers/dashboards'
 import IntelligenceDashboardShell from '../components/IntelligenceDashboardShell.vue'
 import { NO_VALUE, formatCount, formatDate, formatDateTime, formatRelative } from '../utils/format'
+import {
+  STATE_LABEL,
+  STATE_SEVERITY,
+  baselinePct,
+  gateLabel,
+  methodLabel,
+  mlBrief,
+  mlKpis,
+  plainQuality,
+  stateDot,
+  type DataRow,
+  type ModelRow,
+} from './mlLogic'
 
 
 const route = useRoute()
 const ML_ENDPOINT = 'nakhoda.api.intelligence.model_ops.get_ml_detail'
 const drillDown = useDrillDown()
-
-interface ModelRow {
-  key: string
-  label: string
-  kind: string
-  gate: string
-  trained_at: string | null
-  state: 'trained' | 'never_trained' | 'blocked_on_data' | 'error'
-  method: string | null
-  rows: number | null
-  quality: string | null
-  baseline: { model_smape: number | null; naive_smape: number; n: number | null; basis: string | null } | null
-  detail: string | null
-}
-
-type DataRow = {
-  doctype: string
-  used_by: string
-  rows: number | null
-  state: 'populated' | 'empty' | 'absent'
-}
 
 const {
   data,
@@ -85,7 +77,7 @@ const {
 })
 
 const models = computed<ModelRow[]>(() => data.value?.models ?? [])
-const totalCount = computed(() => data.value?.total ?? 0)
+const totalCount = computed(() => data.value?.total ?? null)
 
 /** The runtime the models actually got, rather than the one requirements-ml.txt
  * asks for. A version mismatch between two benches is what silently changes a
@@ -112,10 +104,10 @@ const maxModelRows = computed(() => Math.max(1, ...models.value.map((m) => m.row
 const compactCount = (n: number) => formatCount(n, { compact: true })
 const barWidth = (n: number | null, max: number) => `${((n ?? 0) / max) * 100}%`
 const mlSources = computed(() => dataRows.value.map((r) => r.doctype))
-/** The payload carries no timestamp: the state is as of the latest training run, or today's date when nothing has trained. */
-const retrievedOn = computed(() => {
+/** The payload carries no read time, so the page says what it does know: when a model was last trained, or that none has been. */
+const lastTrainedText = computed(() => {
   const latest = models.value.map((m) => m.trained_at).filter((t): t is string => !!t).sort().pop()
-  return formatDate(latest ?? new Date().toISOString())
+  return latest ? `last trained ${formatDate(latest)}` : 'no model trained yet'
 })
 
 const emptySources = computed(() => dataRows.value.filter((row) => row.state === 'empty'))
@@ -168,62 +160,15 @@ async function retrainAll() {
   reload()
 }
 
-/** The backend names the metric "sMAPE"; the page says what it measures. A note that only restates the method is not a quality. */
-function plainQuality(quality: string | null, method: string | null): string {
-  if (!quality || (method && quality.toLowerCase().includes(method.replace(/_/g, ' ').toLowerCase()))) return NO_VALUE
-  return quality.replace(/\bsMAPE\b/g, 'Forecast error')
-}
-
-/** Error of the model beside the same-weekday-last-week baseline on the same days, one decimal. */
-const baselinePct = (v: number | null) => (v === null ? NO_VALUE : `${v.toFixed(1)}%`)
-
-/** A requirement of "None; ..." reads as an error; say what it means. */
-function gateLabel(gate: string): string {
-  return gate.replace(/^None;\s*/i, 'No extra data needed: ')
-}
-
-const STATE_SEVERITY: Record<ModelRow['state'], string> = {
-  trained: 'low',
-  never_trained: 'none',
-  blocked_on_data: 'medium',
-  error: 'critical',
-}
-const STATE_LABEL: Record<ModelRow['state'], string> = {
-  trained: 'Trained',
-  never_trained: 'Never trained',
-  blocked_on_data: 'Not enough data',
-  error: 'Failed',
-}
-
 const attentionModels = computed(() => models.value.filter((m) => m.state !== 'trained'))
 
 const failedModels = computed(() => models.value.filter((m) => m.state === 'error'))
 
-/** The verdict names the problem; the strip counts it and the exception rows name each case. */
-const brief = computed<Brief>(() => {
-  if (librariesMissing.value.length) return { severity: 'high', headline: 'Missing libraries are stopping models from training' }
-  if (failedModels.value.length) return { severity: 'high', headline: 'A model failed its last training run' }
-  if (attentionModels.value.length) return { severity: 'medium', headline: 'Some models are not trained yet' }
-  if (emptySources.value.length || absentSources.value.length) {
-    return { severity: 'medium', headline: 'Every model is trained, but some source tables have no data' }
-  }
-  return { severity: 'none', headline: 'All models are trained on populated data' }
-})
+const brief = computed<Brief>(() => mlBrief(models.value, librariesMissing.value, dataRows.value))
 
-/** Each figure is judged against the total it could reach, which the payload carries. */
-const kpis = computed<StatItem[]>(() => {
-  const trained = data.value?.trained ?? 0
-  const populated = dataRows.value.filter((r) => r.state === 'populated').length
-  const present = libraries.value.filter((l) => l.version).length
-  return [
-    { label: 'Models trained', value: trained, target: totalCount.value, sublabel: `${trained} of ${totalCount.value}` },
-    { label: 'Source tables with data', value: populated, target: dataRows.value.length, sublabel: `${populated} of ${dataRows.value.length}` },
-    { label: 'ML libraries present', value: present, target: libraries.value.length, sublabel: `${present} of ${libraries.value.length}` },
-  ]
-})
-
-/** Binary: a model is either trained or it is not; the label beside the dot says which not. */
-const stateDot = (state: ModelRow['state']) => (state === 'trained' ? 'low' : 'high')
+const kpis = computed<StatItem[]>(() =>
+  mlKpis(data.value?.trained ?? null, totalCount.value, dataRows.value, libraries.value),
+)
 
 const exceptions = computed<AttentionItem[]>(() => {
   const items: AttentionItem[] = []
@@ -248,13 +193,6 @@ const exceptions = computed<AttentionItem[]>(() => {
   }
   return items
 })
-
-/** Methods arrive as code names (`linear_trend`); the page says them in words. */
-function methodLabel(method: string | null): string {
-  if (!method) return NO_VALUE
-  const words = method.replace(/_/g, ' ').trim()
-  return words.charAt(0).toUpperCase() + words.slice(1)
-}
 </script>
 
 <template>
@@ -264,7 +202,7 @@ function methodLabel(method: string | null): string {
       subtitle="Every model the app trains, and the runtime it depends on"
       unit="Models and source tables on this site"
       measure="Model state, row counts and library versions"
-      :period="`Current state, retrieved ${retrievedOn}`"
+      :period="`Current state, ${lastTrainedText}`"
       :loading="loading"
       :refreshing="refreshing"
       :error="error"
@@ -288,32 +226,30 @@ function methodLabel(method: string | null): string {
       :kpis="kpis"
       :exceptions="exceptions"
       :sources="mlSources"
-      footnote="Counts are current, not a period. The count of models trained is shown against the number the app defines."
-      :retrieved="retrievedOn"
+      :footnote="`Counts are current, not a period. The count of models trained is shown against the number the app defines. Latest training run: ${lastTrainedText.replace('last trained ', '')}.`"
     >
       <template #panels>
       <!-- ── Model health ─────────────────────────────────────────────── -->
-      <section class="min-w-0 lg:col-span-2">
+      <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6 lg:col-span-2">
         <SectionHeader
           title="Models"
           :level="2"
         />
 
 
-        <div
-          class="mt-3 bg-surface-white border border-outline-gray-1 rounded-lg overflow-x-auto"
-        >
+        <div class="mt-3 overflow-x-auto">
           <List
+            aria-label="Models"
             class="list-row-px-4 min-w-[56rem] text-sm"
             :columns="['minmax(0,1.6fr)', 'minmax(0,1.3fr)', 'minmax(0,1fr)', '7rem', 'minmax(0,1fr)', '9rem', '6rem']"
           >
-            <ListHeader class="h-11 [&>*]:text-ink-gray-6">
+            <ListHeader class="h-11 bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
               <ListHeaderCell>Model</ListHeaderCell>
               <ListHeaderCell>State</ListHeaderCell>
               <ListHeaderCell>Method in use</ListHeaderCell>
               <ListHeaderCell class="justify-end">Rows</ListHeaderCell>
               <ListHeaderCell>Quality</ListHeaderCell>
-              <ListHeaderCell>Last trained</ListHeaderCell>
+              <ListHeaderCell>Last run</ListHeaderCell>
               <ListHeaderCell><span class="sr-only">Actions</span></ListHeaderCell>
             </ListHeader>
             <ListRows :items="models" row-key="key">
@@ -322,14 +258,14 @@ function methodLabel(method: string | null): string {
                   <ListCell class="self-start py-3">
                     <div class="min-w-0">
                       <p class="font-medium text-ink-gray-9">{{ model.label }}</p>
-                      <p class="text-xs text-ink-gray-6 mt-0.5">{{ model.kind }}</p>
-                      <p class="text-xs text-ink-gray-6 mt-1">{{ gateLabel(model.gate) }}</p>
+                      <p class="text-sm text-ink-gray-6 mt-0.5">{{ model.kind }}</p>
+                      <p class="text-sm text-ink-gray-6 mt-1">{{ gateLabel(model.gate) }}</p>
                     </div>
                   </ListCell>
                   <ListCell class="self-start py-3">
                     <div class="min-w-0">
                       <StatusDot :severity="stateDot(model.state)" :label="STATE_LABEL[model.state]" />
-                      <p v-if="model.detail" class="text-xs text-ink-gray-6 mt-1 max-w-xs">
+                      <p v-if="model.detail" class="text-sm text-ink-gray-6 mt-1 max-w-xs">
                         {{ model.detail }}
                       </p>
                     </div>
@@ -346,9 +282,10 @@ function methodLabel(method: string | null): string {
                   </ListCell>
                   <ListCell class="self-start py-3 text-ink-gray-8">
                     {{ plainQuality(model.quality, model.method) }}
-                    <p v-if="model.baseline" class="mt-1 text-xs text-ink-gray-7" :title="model.baseline.basis ?? undefined">
-                      On {{ model.baseline.n }} days: model {{ baselinePct(model.baseline.model_smape) }}, naive {{ baselinePct(model.baseline.naive_smape) }}
+                    <p v-if="model.baseline" class="mt-1 text-sm text-ink-gray-7">
+                      <template v-if="model.baseline.n != null">On {{ model.baseline.n }} days: </template>model {{ baselinePct(model.baseline.model_smape) }}, naive {{ baselinePct(model.baseline.naive_smape) }}
                       <template v-if="model.baseline.model_smape !== null">({{ model.baseline.model_smape <= model.baseline.naive_smape ? 'model is closer' : 'naive is closer' }})</template>
+                      <span v-if="model.baseline.basis" class="block">{{ model.baseline.basis }}</span>
                     </p>
                   </ListCell>
                   <ListCell class="self-start whitespace-nowrap py-3 text-ink-gray-7">
@@ -372,7 +309,7 @@ function methodLabel(method: string | null): string {
       </section>
 
           <!-- Libraries -->
-          <div class="bg-surface-white border border-outline-gray-1 rounded-lg p-4">
+          <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <SectionHeader title="ML libraries" variant="caption" :level="3" />
             <div v-if="librariesMissing.length" class="text-sm text-neg mt-2">
               <p>
@@ -391,7 +328,7 @@ function methodLabel(method: string | null): string {
               </p>
             </div>
             <p v-else class="text-sm text-ink-gray-6 mt-2">
-              All five present. Versions are what the models actually ran against.
+              All {{ libraries.length }} present. Versions are what the models actually ran against.
             </p>
             <dl class="mt-3 grid grid-cols-2 gap-x-4 gap-y-1.5">
               <template v-for="lib in libraries" :key="lib.name">
@@ -404,10 +341,10 @@ function methodLabel(method: string | null): string {
                 </dd>
               </template>
             </dl>
-          </div>
+          </section>
 
           <!-- Source data -->
-          <div class="bg-surface-white border border-outline-gray-1 rounded-lg p-4">
+          <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <SectionHeader title="Row counts by source doctype" variant="caption" :level="3" />
             <p class="text-sm mt-2 text-ink-gray-6">
               <template v-if="emptySources.length">
@@ -441,7 +378,7 @@ function methodLabel(method: string | null): string {
                 >{{ row.state === 'absent' ? 'no doctype' : compactCount(row.rows ?? 0) }}</span>
               </li>
             </ul>
-          </div>
+          </section>
       </template>
     </OverviewTemplate>
     </IntelligenceDashboardShell>

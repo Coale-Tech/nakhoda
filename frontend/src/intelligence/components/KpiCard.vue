@@ -47,7 +47,7 @@
         ? 'bg-surface-gray-1 text-center'
         : 'border border-outline-gray-1 bg-card text-left shadow-sm',
       clickable
-        ? 'cursor-pointer hover:border-accent hover:bg-accent-soft'
+        ? 'cursor-pointer hover:border-accent hover:bg-accent-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-outline-gray-4'
         : '',
     ]"
     @click="clickable ? $emit('click') : undefined"

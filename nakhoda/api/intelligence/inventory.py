@@ -329,8 +329,8 @@ def get_inventory_detail(metric: str, filters: str) -> dict:
         }
 
     if metric == "out_of_stock_items":
-        # KPI "Out of Stock": distinct items with a Bin (any actual/reserved/
-        # ordered qty) whose actual_qty <= 0. One row per item.
+        # KPI "Out of stock": items with a Bin (any actual/reserved/ordered qty) whose projected_qty
+        # (actual + ordered - reserved ...), summed over every warehouse, is <= 0. One row per item.
         frappe.has_permission("Bin", throw=True)
         frappe.has_permission("Item", throw=True)
         Bin = frappe.qb.DocType("Bin")
@@ -341,8 +341,7 @@ def get_inventory_detail(metric: str, filters: str) -> dict:
             .on(Bin.item_code == Item.name)
             .where(Bin.warehouse.isin(_warehouses(_companies(f)) or [""]))
             .where((Bin.actual_qty != 0) | (Bin.reserved_qty != 0) | (Bin.ordered_qty != 0))
-            .where(Bin.actual_qty <= 0)
-            .select(Bin.item_code, Item.item_name, Bin.warehouse, Bin.actual_qty, Bin.reserved_qty, Bin.ordered_qty)
+            .select(Bin.item_code, Item.item_name, Bin.warehouse, Bin.actual_qty, Bin.reserved_qty, Bin.ordered_qty, Bin.projected_qty)
             .orderby(Bin.item_code)
             .run(as_dict=True)
         )
@@ -351,21 +350,23 @@ def get_inventory_detail(metric: str, filters: str) -> dict:
             r = per_item.setdefault(
                 b.item_code,
                 {"item_code": b.item_code, "item_name": b.item_name, "warehouse": [], "actual_qty": 0.0,
-                 "reserved_qty": 0.0, "ordered_qty": 0.0},
+                 "reserved_qty": 0.0, "ordered_qty": 0.0, "projected_qty": 0.0},
             )
             r["warehouse"].append(b.warehouse)
             r["actual_qty"] += float(b.actual_qty or 0)
             r["reserved_qty"] += float(b.reserved_qty or 0)
             r["ordered_qty"] += float(b.ordered_qty or 0)
-        candidates = [{**r, "warehouse": ", ".join(r["warehouse"])} for r in per_item.values()]
+            r["projected_qty"] += float(b.projected_qty or 0)
+        candidates = [{**r, "warehouse": ", ".join(r["warehouse"])} for r in per_item.values() if r["projected_qty"] <= 0]
         return {
             "columns": [
-                {"label": "Item Code", "fieldname": "item_code", "fieldtype": "Link", "options": "Item"},
-                {"label": "Item Name", "fieldname": "item_name", "fieldtype": "Data"},
+                {"label": "Item code", "fieldname": "item_code", "fieldtype": "Link", "options": "Item"},
+                {"label": "Item name", "fieldname": "item_name", "fieldtype": "Data"},
                 {"label": "Warehouse", "fieldname": "warehouse", "fieldtype": "Data"},
-                {"label": "Actual Qty", "fieldname": "actual_qty", "fieldtype": "Float"},
+                {"label": "Actual qty", "fieldname": "actual_qty", "fieldtype": "Float"},
                 {"label": "Reserved", "fieldname": "reserved_qty", "fieldtype": "Float"},
-                {"label": "On Order", "fieldname": "ordered_qty", "fieldtype": "Float"},
+                {"label": "On order", "fieldname": "ordered_qty", "fieldtype": "Float"},
+                {"label": "Projected qty", "fieldname": "projected_qty", "fieldtype": "Float"},
             ],
             "rows": candidates[start:start + page_size],
             "total": len(candidates),

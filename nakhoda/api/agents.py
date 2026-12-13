@@ -36,7 +36,10 @@ def list_agents() -> dict[str, Any]:
 	for dashboard_type in domains.types():
 		name = f"{APP}/{domains.agent_name(dashboard_type)}"
 		doc = frappe.db.get_value("Flow Agent", name, ["name", "enabled", "model"], as_dict=True)
-		skills = frappe.get_all("Flow Agent Skill", {"parent": name}, pluck="skill", order_by="idx")
+		skill = frappe.qb.DocType("Flow Agent Skill")
+		skills = (
+			frappe.qb.from_(skill).select(skill.skill).where(skill.parent == name).orderby(skill.idx).run(pluck="skill")
+		)
 		rows.append(
 			{
 				"dashboard_type": dashboard_type,
@@ -53,11 +56,16 @@ def list_agents() -> dict[str, Any]:
 				or "",
 			}
 		)
+	model_t = frappe.qb.DocType("Flow Model")
 	return {
 		"model": frappe.db.get_value("Flow Agent", ask.AGENT_NAME, "model"),
 		"agents": rows,
-		"models": frappe.get_all(
-			"Flow Model", {"enabled": 1}, ["name", "title", "model_id"], order_by="title"
+		"models": (
+			frappe.qb.from_(model_t)
+			.select(model_t.name, model_t.title, model_t.model_id)
+			.where(model_t.enabled == 1)
+			.orderby(model_t.title)
+			.run(as_dict=True)
 		),
 	}
 
@@ -68,7 +76,8 @@ def set_model(model: str) -> int:
 	frappe.has_permission(SETTINGS, "write", throw=True)
 	if not frappe.db.exists("Flow Model", {"name": model, "enabled": 1}):
 		frappe.throw(_("{0} is not an enabled Flow Model.").format(model), frappe.DoesNotExistError)
-	names = frappe.get_all("Flow Agent", {"app": APP}, pluck="name")
+	agent = frappe.qb.DocType("Flow Agent")
+	names = frappe.qb.from_(agent).select(agent.name).where(agent.app == APP).run(pluck="name")
 	for name in names:
 		doc = frappe.get_doc("Flow Agent", name)
 		doc.model = model

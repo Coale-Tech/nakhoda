@@ -286,8 +286,11 @@ export interface ForexExposureRow {
 	receivable: number
 	payable: number
 	net_exposure: number
-	current_rate: number
-	net_exposure_base: number
+	/** Latest Currency Exchange rate on or before today; null when the currency has none. */
+	current_rate: number | null
+	/** Date of that rate row. */
+	rate_date?: string | null
+	net_exposure_base: number | null
 	position: string
 }
 
@@ -306,9 +309,13 @@ export interface AtRiskInvoice {
 
 export interface ForexData {
 	net_exposure_base?: number
-	total_receivable_base?: number
-	total_payable_base?: number
-	net_unrealized?: number
+	total_receivable_base?: number | null
+	total_payable_base?: number | null
+	/** Null when no open currency has an exchange rate, which is not the same as no gain. */
+	net_unrealized?: number | null
+	/** Oldest rate date among the rates used. */
+	rates_as_of?: string | null
+	unrated_currencies?: string[]
 	exposure_summary?: ForexExposureRow[]
 	at_risk_invoices?: AtRiskInvoice[]
 	realized_forex_trend?: { period: string; forex_gain: number; forex_loss: number }[]

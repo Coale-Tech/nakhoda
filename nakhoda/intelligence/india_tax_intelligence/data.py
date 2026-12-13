@@ -311,6 +311,16 @@ def _component_sum(
     return col.sum(where=classified.isin(list(components)))
 
 
+def _amount(tax_row, component: str) -> float:
+    """One component of a month's tax row. A month with no row of that component (an all
+    intra-state month has no IGST) sums to NULL, which a grouped result hands over as NaN;
+    NaN is truthy and would poison the month's net and every total built from it."""
+    if tax_row is None:
+        return 0.0
+    v = tax_row[component]
+    return 0.0 if v is None or v != v else float(v)
+
+
 # ---------------------------------------------------------------------------
 # Monthly output / input GST — same shape as the SQL version
 # ---------------------------------------------------------------------------
@@ -393,11 +403,11 @@ def get_gst_output_tax(
         out.append(
             {
                 "month": m,
-                "cgst": float((tax_row["cgst"] if tax_row is not None else 0) or 0),
-                "sgst": float((tax_row["sgst"] if tax_row is not None else 0) or 0),
-                "igst": float((tax_row["igst"] if tax_row is not None else 0) or 0),
-                "cess": float((tax_row["cess"] if tax_row is not None else 0) or 0),
-                "rcm": float((tax_row["rcm"] if tax_row is not None else 0) or 0),
+                "cgst": _amount(tax_row, "cgst"),
+                "sgst": _amount(tax_row, "sgst"),
+                "igst": _amount(tax_row, "igst"),
+                "cess": _amount(tax_row, "cess"),
+                "rcm": _amount(tax_row, "rcm"),
                 "total_revenue": rev,
                 "invoice_count": cnt,
             }
@@ -462,11 +472,11 @@ def get_gst_input_tax(
         out.append(
             {
                 "month": m,
-                "cgst": float((tax_row["cgst"] if tax_row is not None else 0) or 0),
-                "sgst": float((tax_row["sgst"] if tax_row is not None else 0) or 0),
-                "igst": float((tax_row["igst"] if tax_row is not None else 0) or 0),
-                "cess": float((tax_row["cess"] if tax_row is not None else 0) or 0),
-                "rcm": float((tax_row["rcm"] if tax_row is not None else 0) or 0),
+                "cgst": _amount(tax_row, "cgst"),
+                "sgst": _amount(tax_row, "sgst"),
+                "igst": _amount(tax_row, "igst"),
+                "cess": _amount(tax_row, "cess"),
+                "rcm": _amount(tax_row, "rcm"),
                 "total_purchase": rev,
                 "invoice_count": cnt,
             }

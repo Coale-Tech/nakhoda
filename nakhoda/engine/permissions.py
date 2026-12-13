@@ -249,17 +249,20 @@ class FrappePolicy:
 		import frappe
 
 		fieldtypes = ["Table", "Table MultiSelect"]
-		standard = frappe.get_all(
-			"DocField",
-			filters={"fieldtype": ["in", fieldtypes], "options": child_doctype},
-			pluck="parent",
-			distinct=True,
+		df, cf = frappe.qb.DocType("DocField"), frappe.qb.DocType("Custom Field")
+		standard = (
+			frappe.qb.from_(df)
+			.select(df.parent)
+			.distinct()
+			.where(df.fieldtype.isin(fieldtypes) & (df.options == child_doctype))
+			.run(pluck="parent")
 		)
-		custom = frappe.get_all(
-			"Custom Field",
-			filters={"fieldtype": ["in", fieldtypes], "options": child_doctype},
-			pluck="dt",
-			distinct=True,
+		custom = (
+			frappe.qb.from_(cf)
+			.select(cf.dt)
+			.distinct()
+			.where(cf.fieldtype.isin(fieldtypes) & (cf.options == child_doctype))
+			.run(pluck="dt")
 		)
 		return sorted(set(standard) | set(custom))
 

@@ -23,7 +23,7 @@ def _component(p: dict, key: str):
 
 
 def _month(period: str) -> str:
-    return datetime.strptime(period, "%Y-%m").strftime("%Y-%m")
+    return datetime.strptime(period, "%Y-%m").strftime("%b %Y")
 
 
 def _names(rows: list, key: str, name_key: str, cur, amount_key: str = "outstanding") -> str:
@@ -43,7 +43,7 @@ def _credit(p: dict):
     by_days = None if avg is None else "low" if avg <= 30 else "medium" if avg <= 60 else "high"
     text = f"{round(past * 100 / total)}% of receivables ({money(past, cur)} of {money(total, cur)}) is past payment terms"
     if c.get("high_risk_customers") is not None:
-        text += f"; {plural(c['high_risk_customers'], 'customer')} rated high risk"
+        text += f"; {plural(c['high_risk_customers'], 'customer')} rated high or critical risk"
     text += "."
 
     details, actions = [], []
@@ -84,9 +84,10 @@ def _payables(p: dict):
     past = sum(_f(b.get("outstanding_amount")) for b in past_buckets)
     avg = ap.get("avg_days_overdue")
     by_days = None if avg is None else "low" if avg <= 30 else "medium" if avg <= 60 else "high"
-    text = f"{money(total, cur)} is owed to suppliers, {round(past * 100 / total)}% of it ({money(past, cur)}) past terms"
+    share = "all of it" if past >= total else f"{round(past * 100 / total)}% of it ({money(past, cur)})"
+    text = f"{money(total, cur)} is owed to suppliers, {share} past terms"
     if ap.get("high_risk_suppliers") is not None:
-        text += f"; {plural(ap['high_risk_suppliers'], 'supplier')} rated high risk"
+        text += f"; {plural(ap['high_risk_suppliers'], 'supplier')} rated high or critical risk"
     text += "."
     details, actions = [], []
     if avg is not None:
@@ -122,7 +123,7 @@ def _cashflow(p: dict):
         text = f"Total cash including fixed deposits is {money(cash, cur)}; liquid cash is {money(liquid, cur)}."
     if len(trend) > 1:
         first, last = trend[0], trend[-1]
-        text += f" Invoices raised in {_month(first['period'])} ran {days(first['avg_days_overdue'])} late on average, those raised in {_month(last['period'])} {last['avg_days_overdue']:g}."
+        text += f" Invoices raised in {_month(first['period'])} ran {days(first['avg_days_overdue'])} late on average, those raised in {_month(last['period'])} {days(last['avg_days_overdue'])}."
     if c.get("top_customer_share") is not None:
         text += f" The top customer is {c['top_customer_share']:g}% of revenue."
 
@@ -165,7 +166,7 @@ def _operational(p: dict):
     total = sum(g.get("total_items") or 0 for g in groups_all) or top.get("total_items", 0)
     pct = round(items / total * 100 + 1e-9, 1) if total else top["stockout_risk_score"]  # half up, as the tile shows it
     value = sum(g.get("stock_value") or 0 for g in groups_all) if groups_all else top.get("stock_value")
-    text = f"{pct:g}% of active stock items are in stockout ({items:,} of {total:,})."
+    text = f"{pct:g}% of active stock items have projected quantity at or below zero ({items:,} of {total:,})."
     sup = [s for s in o.get("supplier_performance") or [] if s.get("avg_delay_days") is not None]
     late = [s for s in sup if s["avg_delay_days"] > 0]
     if sup:
@@ -201,16 +202,22 @@ def _compliance(p: dict):
     late = [
         (name, str(g.get(f"{key}_latest_period") or ""))
         for name, key in (("GSTR-1", "gstr1"), ("GSTR-3B", "gstr3b"))
-        if g.get(f"{key}_status") in ("Overdue", "Pending")
+        if g.get(f"{key}_status") == "Overdue"
     ]
-    count = lambda key: g.get(f"{key}_overdue") or 1
+    keys = {"GSTR-1": "gstr1", "GSTR-3B": "gstr3b"}
+    unconfirmed = False
     if late:
-        keys = {"GSTR-1": "gstr1", "GSTR-3B": "gstr3b"}
-        text = " and ".join(f"{n} has {plural(count(keys[n]), 'overdue period')}" for n, _ in late) + "."
-    else:
+        def phrase(n: str) -> str:
+            count = g.get(f"{keys[n]}_overdue") or 0
+            return f"{n} has {plural(count, 'overdue period')}" if count else f"{n} is overdue"
+        text = " and ".join(phrase(n) for n, _ in late) + "."
+    elif all(g.get(f"{k}_status") in ("Compliant", "Not Due") for k in ("gstr1", "gstr3b")):
         text = "GST filings are up to date."
+    else:
+        unconfirmed = True
+        text = "GST filing status is not confirmed: the returns log does not show whether every return is filed."
     if g.get("einvoice_coverage_pct") is not None:
-        text += f" e-Invoice coverage is {g['einvoice_coverage_pct']:g}%."
+        text += f" E-invoice coverage is {g['einvoice_coverage_pct']:g}%."
     docs = c.get("document_audit") or []
     total = sum(d.get("total_docs") or 0 for d in docs)
     bad = sum(d.get("incomplete_docs") or 0 for d in docs)
@@ -219,12 +226,13 @@ def _compliance(p: dict):
 
     details = [detail(d["document_type"], f"{d['total_docs']:,} documents, {d.get('incomplete_docs') or 0:,} incomplete.") for d in docs if d.get("total_docs")]
     if g.get("einvoice_pending_value") is not None:
-        details.append(detail("e-Invoice", f"{money(g['einvoice_pending_value'], cur)} pending."))
+        details.append(detail("E-invoice", f"{money(g['einvoice_pending_value'], cur)} pending."))
     lic = c.get("licenses") or []
     if lic:
-        details.append(detail("Licences", "; ".join(f"{x['license_type']} {x['status']}" for x in lic) + "."))
-    actions = [action(f"File overdue {name} returns", "Periods past the statutory due date are not filed.") for name, _ in late]
-    return brief(_sev(_component(p, "compliance_risk"), "high" if late else None), text, details, actions)
+        details.append(detail("Licences", "; ".join(f"{x['license_type']} {x.get('status') or 'status unknown'}" for x in lic) + "."))
+    actions = [action(f"File the {name} returns", "Periods past the statutory due date are not filed.") for name, _ in late]
+    # An unconfirmed filing is not a clean bill: never read "Low" on it.
+    return brief(_sev(_component(p, "compliance_risk"), "high" if late else "medium" if unconfirmed else None), text, details, actions)
 
 
 def _predictive(p: dict):
@@ -238,7 +246,7 @@ def _predictive(p: dict):
     d = datetime.strptime(last["ds"], "%Y-%m-%d")
     risky = (a.get("payment_risk_forecast") or {}).get("high_risk_customers") or []
     text = (
-        f"{len(fc)}-day forecast of total cash including fixed deposits: {money(last['yhat'], cur)} on {d:%Y-%m-%d}"
+        f"{len(fc)}-day forecast of total cash including fixed deposits: {money(last['yhat'], cur)} on {d:%d %b %Y}"
         + (f" ({money(fcd['ending_liquid_cash'], cur)} liquid, fixed deposits excluded)" if fcd.get("ending_liquid_cash") is not None else "")
         + ". "
         f"{plural(len(risky), 'customer')} flagged for payment delay risk."
@@ -271,8 +279,8 @@ def _ledger(p: dict):
         return None
     rows = a.get("anomalies") or []
     if not rows:
-        return brief("none", "The daily revenue and expense scan flagged no invoice day in the last 7 days (a separate check from the model-ranked ledger entries on the ML tab). Run the ledger scan on this tab to rank the last 12 months of ledger entries.")
-    text = f"{plural(len(rows), 'unusual day', 'unusual days')} flagged by the daily revenue and expense scan."
+        return brief("none", "The daily revenue and expense scan flagged no invoice day among the last 7 invoicing days. Run the ledger scan on this tab to rank the last 12 months of ledger entries.")
+    text = f"{plural(len(rows), 'unusual day', 'unusual days')} flagged by the daily revenue and expense scan among the last 7 invoicing days."
     top = sorted(rows, key=lambda r: -_ORDER.index(_sev(r.get("severity"))))[:TOP_N]
     details = [detail(str(r.get("type") or "anomaly").replace("_", " ").capitalize(), f"{r.get('description')}.") for r in top]
     return brief(_sev(*[r.get("severity") for r in rows]), text, details, [action("Run the ledger scan", "The scan ranks the last 12 months of ledger entries on request and is not part of the cached figures.")])

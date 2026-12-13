@@ -286,9 +286,8 @@ def build():
 		extra={"customer_invoices": {"customer": "{customer}"}},
 	)
 
-	# esg (both overview and detail; the overview is a not_implemented stub in the fork)
+	# esg (the overview is a not_implemented stub in the fork)
 	fn("esg", "esg", "get_esg_overview", "period", windows=("full",))
-	detail("esg", "esg", "get_esg_detail", ("employees_diversity", "supplier_count"))
 
 	# executive
 	for name in (

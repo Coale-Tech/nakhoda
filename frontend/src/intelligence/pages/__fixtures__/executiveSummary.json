@@ -1,0 +1,483 @@
+{
+ "period": "YTD",
+ "generated_at": "2026-12-12T12:04:40.860675",
+ "currency": "INR",
+ "company": "Example Co",
+ "period_start": "2026-04-01",
+ "period_end": "2026-12-12",
+ "revenue_growth": {
+  "value": -14.9,
+  "basis": "2025-12-13 to 2026-12-12 vs 2024-12-13 to 2025-12-12"
+ },
+ "kpis": {
+  "financial": {
+   "revenue": {
+    "label": "Revenue (YTD)",
+    "value": 80149402.65,
+    "format": "currency",
+    "target": 0,
+    "rag_status": "green",
+    "direction": "neutral"
+   },
+   "net_margin": {
+    "label": "Net margin (YTD)",
+    "value": 4.33,
+    "format": "percentage",
+    "target": 10.0,
+    "rag_status": "red",
+    "variance_pct": -5.67,
+    "direction": "higher_is_better"
+   },
+   "cash_runway": {
+    "label": "Cash runway (weeks)",
+    "value": 0.0,
+    "format": "decimal",
+    "target": 13,
+    "rag_status": "red",
+    "variance_pct": -13.0,
+    "variance_weeks": -13.0,
+    "severity": "critical",
+    "basis": "Liquid cash: bank + cash accounts, fixed deposits excluded",
+    "direction": "higher_is_better"
+   }
+  },
+  "sales": {
+   "growth_rate": {
+    "label": "Revenue growth (12 months)",
+    "value": -14.9,
+    "format": "percentage",
+    "target": 15.0,
+    "rag_status": "red",
+    "variance_pct": -29.9,
+    "basis": "2025-12-13 to 2026-12-12 vs 2024-12-13 to 2025-12-12",
+    "direction": "higher_is_better"
+   },
+   "profit_margin": {
+    "label": "Gross margin %",
+    "value": 7.8,
+    "format": "percentage",
+    "target": 25.0,
+    "rag_status": "red",
+    "variance_pct": -17.2,
+    "direction": "higher_is_better"
+   },
+   "pipeline_value": {
+    "label": "Sales revenue (period)",
+    "value": 80057565.9,
+    "format": "currency",
+    "target": 0,
+    "rag_status": "green",
+    "direction": "neutral"
+   },
+   "fulfillment_rate": {
+    "label": "Order fulfillment %",
+    "value": 99.2,
+    "format": "percentage",
+    "target": 95.0,
+    "rag_status": "green",
+    "variance_pct": 4.2,
+    "direction": "higher_is_better"
+   }
+  },
+  "customer": {
+   "churn_risk": {
+    "label": "Avg churn risk",
+    "value": 42.2,
+    "format": "percentage",
+    "target": 5.0,
+    "rag_status": "red",
+    "variance_pct": 37.16,
+    "direction": "lower_is_better"
+   },
+   "health_score": {
+    "label": "Avg customer health",
+    "value": 51.1,
+    "format": "decimal",
+    "target": 75,
+    "rag_status": "amber",
+    "variance_pct": -23.9,
+    "direction": "higher_is_better"
+   },
+   "avg_clv": {
+    "label": "Avg customer lifetime value",
+    "value": 342602.09,
+    "format": "currency",
+    "target": 100000,
+    "rag_status": "green",
+    "variance_pct": 242.6,
+    "direction": "higher_is_better"
+   },
+   "quote_conversion": {
+    "label": "Quote conversion %",
+    "value": 64.4,
+    "format": "percentage",
+    "target": 30.0,
+    "rag_status": "green",
+    "variance_pct": 34.4,
+    "direction": "higher_is_better"
+   }
+  },
+  "operations": {
+   "stockout_rate": {
+    "label": "Stockout rate %",
+    "value": 56.3,
+    "format": "percentage",
+    "target": 2.0,
+    "rag_status": "red",
+    "variance_pct": 54.3,
+    "skus_out": 36,
+    "skus_total": 64,
+    "direction": "lower_is_better"
+   },
+   "inventory_turns": {
+    "label": "Inventory turns (annual)",
+    "value": 85.82,
+    "format": "decimal",
+    "target": 6.0,
+    "rag_status": "none",
+    "variance_pct": 79.82,
+    "note": "Unusually high: check stock on hand and cost of goods sold",
+    "basis": "Trailing 12 months of cost of goods sold / period-average inventory value",
+    "direction": "higher_is_better"
+   },
+   "inventory_value": {
+    "label": "Inventory value",
+    "value": 1025945.93770004,
+    "format": "currency",
+    "target": 0,
+    "rag_status": "green",
+    "direction": "neutral"
+   },
+   "supplier_performance": {
+    "label": "Supplier performance %",
+    "value": 76.9,
+    "format": "percentage",
+    "target": 85.0,
+    "rag_status": "amber",
+    "variance_pct": -8.1,
+    "direction": "higher_is_better"
+   }
+  },
+  "risk": {
+   "aggregate_risk": {
+    "label": "Aggregate risk score",
+    "value": 46.6,
+    "format": "risk_score",
+    "target": 25.0,
+    "rag_status": "amber",
+    "variance_pct": 21.6,
+    "direction": "lower_is_better"
+   },
+   "credit_risk": {
+    "label": "Credit risk",
+    "value": 47.8,
+    "format": "risk_score",
+    "target": 25.0,
+    "rag_status": "amber",
+    "variance_pct": 22.8,
+    "direction": "lower_is_better"
+   },
+   "operational_risk": {
+    "label": "Operational risk",
+    "value": 25.6,
+    "format": "risk_score",
+    "target": 25.0,
+    "rag_status": "amber",
+    "variance_pct": 0.6,
+    "direction": "lower_is_better"
+   },
+   "compliance_risk": {
+    "label": "Compliance risk",
+    "value": 0.0,
+    "format": "risk_score",
+    "target": 15.0,
+    "rag_status": "green",
+    "variance_pct": -15.0,
+    "direction": "lower_is_better"
+   }
+  },
+  "hr": {
+   "headcount": {
+    "label": "Headcount",
+    "value": 11,
+    "format": "decimal",
+    "target": 1,
+    "rag_status": "green",
+    "net_change": 3,
+    "direction": "neutral"
+   },
+   "attrition_rate": {
+    "label": "Attrition rate %",
+    "value": 31.58,
+    "format": "percentage",
+    "target": 10.0,
+    "rag_status": "red",
+    "variance_pct": 21.58,
+    "direction": "lower_is_better"
+   },
+   "engagement_score": {
+    "label": "Engagement score",
+    "value": 40.0,
+    "format": "decimal",
+    "target": 75,
+    "rag_status": "red",
+    "variance_pct": -35.0,
+    "direction": "higher_is_better"
+   }
+  },
+  "manufacturing": {
+   "error": "Unable to load Manufacturing KPIs",
+   "status": "unavailable"
+  }
+ },
+ "alerts": [
+  {
+   "priority": "critical",
+   "severity": "critical",
+   "domain": "financial",
+   "department": "Financial",
+   "message": "Net margin (YTD) at 4.3%",
+   "rag_status": "red"
+  },
+  {
+   "priority": "critical",
+   "severity": "critical",
+   "domain": "financial",
+   "department": "Financial",
+   "message": "Cash runway (weeks) at 0",
+   "rag_status": "red"
+  },
+  {
+   "priority": "high",
+   "severity": "high",
+   "domain": "sales",
+   "department": "Sales",
+   "message": "Revenue growth (12 months) at -14.9%",
+   "rag_status": "red"
+  },
+  {
+   "priority": "high",
+   "severity": "high",
+   "domain": "sales",
+   "department": "Sales",
+   "message": "Gross margin % at 7.8%",
+   "rag_status": "red"
+  },
+  {
+   "priority": "high",
+   "severity": "high",
+   "domain": "customer",
+   "department": "Customer",
+   "message": "Avg churn risk at 42.2%",
+   "rag_status": "red"
+  },
+  {
+   "priority": "medium",
+   "severity": "medium",
+   "domain": "customer",
+   "department": "Customer",
+   "message": "Avg customer health at 51.1",
+   "rag_status": "amber"
+  },
+  {
+   "priority": "medium",
+   "severity": "medium",
+   "domain": "operations",
+   "department": "Operations",
+   "message": "Supplier performance % at 76.9%",
+   "rag_status": "amber"
+  },
+  {
+   "priority": "medium",
+   "severity": "medium",
+   "domain": "risk",
+   "department": "Risk",
+   "message": "Aggregate risk score at 47",
+   "rag_status": "amber"
+  },
+  {
+   "priority": "medium",
+   "severity": "medium",
+   "domain": "risk",
+   "department": "Risk",
+   "message": "Credit risk at 48",
+   "rag_status": "amber"
+  },
+  {
+   "priority": "medium",
+   "severity": "medium",
+   "domain": "risk",
+   "department": "Risk",
+   "message": "Operational risk at 26",
+   "rag_status": "amber"
+  }
+ ],
+ "strengths": [
+  {
+   "key": "sales-fulfillment_rate",
+   "domain": "sales",
+   "label": "Order fulfillment %",
+   "value": 99.2,
+   "format": "percentage"
+  },
+  {
+   "key": "customer-avg_clv",
+   "domain": "customer",
+   "label": "Avg customer lifetime value",
+   "value": 342602.09,
+   "format": "currency"
+  },
+  {
+   "key": "customer-quote_conversion",
+   "domain": "customer",
+   "label": "Quote conversion %",
+   "value": 64.4,
+   "format": "percentage"
+  },
+  {
+   "key": "risk-compliance_risk",
+   "domain": "risk",
+   "label": "Compliance risk (lower is better)",
+   "value": 0.0,
+   "format": "risk_score"
+  }
+ ],
+ "trends": {
+  "revenue": [
+   7038618.5,
+   10401037.39,
+   14092310.75,
+   19482218.5,
+   17465416.0,
+   14951362.65,
+   15318321.75,
+   12184239.25,
+   13176835.0,
+   6961391.25
+  ],
+  "revenue_12m": 131071751.04,
+  "revenue_months": [
+   "2025-12",
+   "2026-01",
+   "2026-02",
+   "2026-03",
+   "2026-04",
+   "2026-05",
+   "2026-06",
+   "2026-07",
+   "2026-08",
+   "2026-09"
+  ],
+  "revenue_py": [
+   null,
+   13326266.03,
+   12849811.06,
+   14063255.1,
+   12859008.85,
+   15064135.0,
+   14206468.9,
+   17831796.9,
+   16754619.6,
+   11282687.01
+  ],
+  "sales_growth": [
+   0.0,
+   47.77,
+   35.49,
+   38.25,
+   -10.35,
+   -14.39,
+   2.45,
+   -20.46,
+   8.15,
+   -47.17
+  ],
+  "new_hires_per_month": [
+   1,
+   1,
+   1,
+   1,
+   2,
+   4,
+   3,
+   1,
+   2,
+   2,
+   1,
+   2
+  ],
+  "oee": [],
+  "customer_activity_change": [
+   -5.5,
+   26.2,
+   -0.8,
+   4.7,
+   -5.2,
+   15.6,
+   -14.9,
+   -1.6,
+   -12.1,
+   12.8,
+   -9.8,
+   -36.0
+  ],
+  "stock_outflow_index": [
+   125.68,
+   250.92,
+   181.55,
+   -286.42,
+   -42.89,
+   73.23,
+   -143.02,
+   8.09,
+   566.19,
+   -456.36,
+   -97.92,
+   315.01,
+   -349.59,
+   58.06,
+   51.02,
+   -115.1,
+   2.19,
+   -43.17,
+   -2.3,
+   -4.16,
+   35.01
+  ]
+ },
+ "narrative": "Business health for the YTD period is 63.5/100 (watch). Coverage: 6 of 7 departments. Financially: Revenue (YTD) is \u20b98,01,49,403 (on track). On the sales side: Revenue growth (12 months) is -14.9% (needs attention). From a customer perspective: Avg churn risk is 42.2% (needs attention). Operations: Stockout rate % is 56.3% (needs attention). On the risk front: Aggregate risk score is 47 (watch). On the people side: Headcount is 11 (on track).",
+ "business_health_score": {
+  "overall_score": 63.5,
+  "overall_rag": "amber",
+  "department_scores": {
+   "financial": 53.3,
+   "sales": 65.0,
+   "customer": 75.0,
+   "operations": 66.7,
+   "risk": 77.5,
+   "hr": 53.3
+  },
+  "coverage": {
+   "scored_departments": [
+    "financial",
+    "sales",
+    "customer",
+    "operations",
+    "risk",
+    "hr"
+   ],
+   "unavailable_departments": [
+    "manufacturing"
+   ],
+   "scored_count": 6,
+   "total_count": 7,
+   "weight_pct": 90.0,
+   "summary": "Health coverage: 6 of 7 departments"
+  },
+  "score_breakdown": {
+   "excellent": 0,
+   "good": 4,
+   "needs_attention": 2
+  }
+ }
+}

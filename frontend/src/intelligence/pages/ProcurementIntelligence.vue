@@ -35,7 +35,7 @@
           :kpis="spendStrip"
           :currency="baseCurrency"
           :chart-title="`Monthly spend, complete months`"
-          :chart-hint="`Spend in ${baseCurrency}`"
+          :chart-hint="`Spend${inCur}`"
           :exceptions="attentionItems"
           :empty="!spendBrief"
           :sources="SOURCES"
@@ -80,18 +80,18 @@
 
           <template #panels>
             <!-- Top suppliers by spend (ranked bar list) -->
-            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-5">
+            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <SectionHeader
                 variant="caption"
                 title="Top suppliers by spend, with running total"
-                :hint="`Share of period spend, bars on a 0-100% scale, amount in ${baseCurrency}. Select a row to view invoices`"
+                :hint="`${topSuppliersCount}Share of period spend, bars on a 0-100% scale, amount${inCur}. Select a row to view invoices`"
                 :level="3"
               />
               <div v-if="topSupplierRows.length" class="mt-4 space-y-0.5">
                 <div class="flex items-center gap-3 px-1 text-sm text-ink-gray-7">
                   <span class="w-5 shrink-0"></span>
                   <span class="min-w-0 flex-1">Supplier</span>
-                  <span class="w-24 shrink-0 sm:w-40">Share of spend</span>
+                  <span class="w-16 shrink-0 sm:w-24" aria-hidden="true"></span>
                   <span class="w-12 shrink-0 text-right">Share</span>
                   <span class="w-12 shrink-0 text-right">Running</span>
                   <span class="w-20 shrink-0 text-right">Amount</span>
@@ -110,8 +110,8 @@
                   <span class="tnum w-5 shrink-0 text-right text-sm font-medium text-ink-gray-9">{{ idx + 1 }}</span>
                   <span class="min-w-0 flex-1 truncate text-sm text-ink-gray-9">{{ supplierLabel(sup) }}</span>
                   <!-- bar is decorative: the percentage carries the value -->
-                  <div class="h-1.5 w-24 shrink-0 rounded-full bg-surface-gray-2 sm:w-40" aria-hidden="true">
-                    <div class="h-full rounded-full bg-accent" :style="{ width: `${sup.width}%` }"></div>
+                  <div class="h-1.5 w-16 shrink-0 rounded-full bg-surface-gray-2 sm:w-24" aria-hidden="true">
+                    <div v-if="sup.pct_of_total != null" class="h-full rounded-full bg-accent" :style="{ width: `${sup.width}%` }"></div>
                   </div>
                   <span class="tnum w-12 shrink-0 text-right text-sm text-ink-gray-7">{{ formatPercent(sup.pct_of_total) }}</span>
                   <span class="tnum w-12 shrink-0 text-right text-sm text-ink-gray-7">{{ formatPercent(sup.cum) }}</span>
@@ -124,13 +124,19 @@
             </div>
 
             <!-- Spend by category (ranked bar list) -->
-            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-5">
-              <SectionHeader variant="caption" title="Spend by item category" :hint="`Share of item spend, bars on a 0-100% scale, amount in ${baseCurrency}`" :level="3" />
+            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+              <SectionHeader variant="caption" title="Spend by item category" :hint="`${categoriesCount}Share of item spend, bars on a 0-100% scale, amount${inCur}`" :level="3" />
               <div v-if="categoryRows.length" class="mt-4 space-y-0.5">
+                <div class="flex items-center gap-3 px-1 text-sm text-ink-gray-7">
+                  <span class="min-w-0 flex-1">Category</span>
+                  <span class="w-16 shrink-0 sm:w-24" aria-hidden="true"></span>
+                  <span class="w-12 shrink-0 text-right">Share</span>
+                  <span class="w-20 shrink-0 text-right">Amount</span>
+                </div>
                 <div v-for="c in categoryRows" :key="c.category" class="flex items-center gap-3 px-1 py-2">
                   <span class="min-w-0 flex-1 truncate text-sm text-ink-gray-9">{{ groupLabel(c.category) }}</span>
-                  <div class="h-1.5 w-24 shrink-0 rounded-full bg-surface-gray-2 sm:w-40" aria-hidden="true">
-                    <div class="h-full rounded-full bg-accent" :style="{ width: `${c.width}%` }"></div>
+                  <div class="h-1.5 w-16 shrink-0 rounded-full bg-surface-gray-2 sm:w-24" aria-hidden="true">
+                    <div v-if="c.pct_of_total != null" class="h-full rounded-full bg-accent" :style="{ width: `${c.width}%` }"></div>
                   </div>
                   <span class="tnum w-12 shrink-0 text-right text-sm text-ink-gray-7">{{ formatPercent(c.pct_of_total) }}</span>
                   <span class="tnum w-20 shrink-0 text-right text-sm font-medium text-ink-gray-9">
@@ -150,8 +156,8 @@
           <AttentionList v-if="briefActionItems(tabBriefs.suppliers).length" :items="briefActionItems(tabBriefs.suppliers)" title="Next steps" :level="2" />
 
           <!-- Supplier ranking: one sorted bar chart replaces the top and bottom card lists -->
-          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-            <SectionHeader variant="caption" title="Supplier performance score, best first" hint="Score 0-100, up to 15 scored suppliers, mark is the average score" :level="2" />
+          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+            <SectionHeader variant="caption" title="Supplier performance score, best first" hint="Score 0-100: on-time 40%, quality 30%, lead time 20%, PO volume 10%, with missing parts reweighted. Up to 15 scored suppliers, mark is the average score" :level="2" />
             <IntelligenceChart
               v-if="supplierScoreRows.length"
               class="mt-4"
@@ -163,11 +169,11 @@
           </div>
 
           <!-- All suppliers table -->
-          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-            <SectionHeader variant="caption" title="Supplier scores and delivery detail" :hint="`PO amount in ${baseCurrency}. On-time: marks at ${RATE_THRESHOLDS.warn}% and ${RATE_THRESHOLDS.good}%, ${RATE_THRESHOLDS.good}% and above is good, below ${RATE_THRESHOLDS.warn}% is poor. Select a supplier to see its purchase orders`" :level="2" />
+          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+            <SectionHeader variant="caption" title="Supplier scores and delivery detail" :hint="`PO amount${inCur}. On-time (default limits of this dashboard): marks at ${RATE_THRESHOLDS.warn}% and ${RATE_THRESHOLDS.good}%, ${RATE_THRESHOLDS.good}% and above is good, below ${RATE_THRESHOLDS.warn}% is poor. Select a supplier to see its purchase orders`" :level="2" />
             <div v-if="supplierData.all_suppliers?.length" class="mt-4 overflow-x-auto">
-              <List class="tnum list-row-px-4 min-w-[760px]" :columns="['minmax(0,1.8fr)', 'minmax(0,0.8fr)', 'minmax(0,1.1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,0.9fr)', 'minmax(0,0.9fr)']">
-                <ListHeader class="bg-surface-gray-1">
+              <List aria-label="Supplier scores and delivery detail" class="tnum list-row-px-4 min-w-[760px]" :columns="['minmax(0,1.8fr)', 'minmax(0,0.8fr)', 'minmax(0,1.1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,0.9fr)', 'minmax(0,0.9fr)']">
+                <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                   <ListHeaderCell class="text-sm text-ink-gray-7">Supplier</ListHeaderCell>
                   <ListHeaderCell class="justify-end text-sm text-ink-gray-7">POs</ListHeaderCell>
                   <ListHeaderCell class="justify-end text-sm text-ink-gray-7">PO amount</ListHeaderCell>
@@ -190,7 +196,7 @@
                         <span class="block h-full rounded-full bg-accent" :style="{ width: `${markPct(sup.on_time_rate as number, 100)}%` }"></span>
                         <span v-for="mark in [RATE_THRESHOLDS.warn, RATE_THRESHOLDS.good]" :key="mark" class="absolute -top-0.5 h-2.5 w-px bg-surface-gray-7" :style="{ left: `${mark}%` }"></span>
                       </span>
-                      {{ formatPercent(sup.on_time_rate) }}
+                      <span class="w-14 text-right">{{ formatPercent(sup.on_time_rate) }}</span>
                     </ListCell>
                     <ListCell class="justify-end text-sm text-ink-gray-9">{{ formatPercent(sup.quality_rate) }}</ListCell>
                     <ListCell class="justify-end text-sm text-ink-gray-7">{{ formatCount(sup.avg_lead_time, { decimals: 1 }) }}</ListCell>
@@ -210,19 +216,21 @@
           <StatStrip :items="analyticsStrip" />
           <AttentionList v-if="briefActionItems(tabBriefs.analytics).length" :items="briefActionItems(tabBriefs.analytics)" title="Next steps" :level="2" />
 
+          <!-- Status table and monthly chart side by side -->
+          <div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
           <!-- PO status summary -->
-          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-            <SectionHeader variant="caption" title="Purchase orders by status" :hint="`POs ordered in period, amounts in ${baseCurrency}`" :level="2">
+          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+            <SectionHeader variant="caption" title="Purchase orders by status" :hint="`POs ordered in period, amounts${inCur}`" :level="2">
               <template #actions>
                 <div class="flex flex-wrap items-center gap-2">
-                  <Button size="sm" variant="subtle" @click="drillDown.open(PROC_ENDPOINT, 'Total Purchase Orders', { metric: 'total_pos', date_filter: dateFilter })">View all POs</Button>
-                  <Button size="sm" variant="subtle" @click="drillDown.open(PROC_ENDPOINT, 'Overdue Purchase Orders', { metric: 'overdue_pos' })">View overdue POs</Button>
+                  <Button size="sm" variant="subtle" @click="drillDown.open(PROC_ENDPOINT, 'Total purchase orders', { metric: 'total_pos', date_filter: dateFilter })">View all POs</Button>
+                  <Button size="sm" variant="subtle" @click="drillDown.open(PROC_ENDPOINT, 'Overdue purchase orders', { metric: 'overdue_pos' })">View overdue POs</Button>
                 </div>
               </template>
             </SectionHeader>
             <div v-if="purchaseData.po_status_summary?.length" class="mt-4 overflow-x-auto">
-              <List class="tnum list-row-px-4 min-w-[420px]" :columns="['minmax(0,1.6fr)', 'minmax(0,0.7fr)', 'minmax(0,1fr)']">
-                <ListHeader class="bg-surface-gray-1">
+              <List aria-label="Purchase orders by status" class="tnum list-row-px-4 min-w-[420px]" :columns="['minmax(0,1.6fr)', 'minmax(0,0.7fr)', 'minmax(0,1fr)']">
+                <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                   <ListHeaderCell class="text-sm text-ink-gray-7">Status</ListHeaderCell>
                   <ListHeaderCell class="justify-end text-sm text-ink-gray-7">POs</ListHeaderCell>
                   <ListHeaderCell class="justify-end text-sm text-ink-gray-7">Amount</ListHeaderCell>
@@ -240,8 +248,8 @@
           </div>
 
           <!-- Monthly PO trend -->
-          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-            <SectionHeader variant="caption" title="Monthly purchase order amount" :hint="`PO amount in ${baseCurrency}, complete months`" :level="2" />
+          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+            <SectionHeader variant="caption" title="Monthly purchase order amount" :hint="`PO amount${inCur}, complete months`" :level="2" />
             <IntelligenceChart v-if="poTrend.rows.length" class="mt-4 h-48 sm:h-56 lg:h-64" :config="monthlyPOConfig" :value-format="(v) => formatMoney(v, baseCurrency, { compact: true })" />
             <div v-else class="flex h-48 items-center justify-center text-sm text-ink-gray-7">
               No purchase order data available
@@ -265,13 +273,14 @@
               </tbody>
             </table>
           </div>
+          </div>
 
           <!-- Pending POs -->
-          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-            <SectionHeader variant="caption" :title="`Pending purchase orders, ${formatCount(purchaseData.pending_count)} open`" :hint="`Current, amounts in ${baseCurrency}. Pending days: marks at ${PENDING_MARKS.good} and ${PENDING_MARKS.warn} days, over ${PENDING_MARKS.warn} is late`" :level="2" />
+          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+            <SectionHeader variant="caption" :title="`Pending purchase orders, ${formatCount(purchaseData.pending_count)} open`" :hint="`Current, amounts${inCur}. Pending days (default limits of this dashboard): marks at ${PENDING_MARKS.good} and ${PENDING_MARKS.warn} days, over ${PENDING_MARKS.warn} is late`" :level="2" />
             <div v-if="purchaseData.pending_pos?.length" class="mt-4 overflow-x-auto">
-              <List class="tnum list-row-px-4 min-w-[720px]" :columns="['minmax(0,1fr)', 'minmax(0,1.4fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,0.9fr)']">
-                <ListHeader class="bg-surface-gray-1">
+              <List aria-label="Pending purchase orders" class="tnum list-row-px-4 min-w-[820px]" :columns="['minmax(11.5rem,1.4fr)', 'minmax(0,1.4fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,0.9fr)']">
+                <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                   <ListHeaderCell class="text-sm text-ink-gray-7">PO</ListHeaderCell>
                   <ListHeaderCell class="text-sm text-ink-gray-7">Supplier</ListHeaderCell>
                   <ListHeaderCell class="text-sm text-ink-gray-7">Date</ListHeaderCell>
@@ -297,15 +306,17 @@
                         <span class="block h-full rounded-full bg-accent" :style="{ width: `${markPct(po.days_pending as number, pendingScale)}%` }"></span>
                         <span v-for="mark in [PENDING_MARKS.good, PENDING_MARKS.warn]" :key="mark" class="absolute -top-0.5 h-2.5 w-px bg-surface-gray-7" :style="{ left: `${markPct(mark, pendingScale)}%` }"></span>
                       </span>
-                      <StatusDot v-if="isAlert(pendingSeverity(po.days_pending))" :severity="pendingSeverity(po.days_pending)" :label="formatCount(po.days_pending)" />
-                      <template v-else>{{ formatCount(po.days_pending) }}</template>
+                      <span class="flex w-16 justify-end">
+                        <StatusDot v-if="isAlert(pendingSeverity(po.days_pending))" :severity="pendingSeverity(po.days_pending)" :label="formatCount(po.days_pending)" />
+                        <template v-else>{{ formatCount(po.days_pending) }}</template>
+                      </span>
                     </ListCell>
                     <ListCell class="text-sm text-ink-gray-7">{{ po.status }}</ListCell>
                   </ListRow>
                 </ListRows>
                 <template v-if="Number.isFinite(purchaseData.pending_count)">
                   <ListRow v-if="(purchaseData.pending_count as number) > Math.min(15, purchaseData.pending_pos?.length ?? 0)" class="bg-surface-gray-1 py-2">
-                    <ListCell class="col-span-full justify-center text-sm text-ink-gray-7">+ {{ formatCount((purchaseData.pending_count as number) - Math.min(15, purchaseData.pending_pos?.length ?? 0)) }} more pending purchase orders</ListCell>
+                    <ListCell class="col-span-full justify-center text-sm text-ink-gray-7">+ {{ formatCount((purchaseData.pending_count as number) - Math.min(15, purchaseData.pending_pos?.length ?? 0)) }} more pending purchase orders not listed</ListCell>
                   </ListRow>
                   <ListRow class="py-3">
                     <ListCell class="col-span-3 text-sm font-semibold text-ink-gray-9">Total</ListCell>
@@ -326,24 +337,25 @@
           <AttentionList v-if="briefActionItems(tabBriefs.pricing).length" :items="briefActionItems(tabBriefs.pricing)" title="Next steps" :level="2" />
 
           <!-- One table per item: the range plot replaces the two card lists that repeated the same rows. -->
-          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <SectionHeader
               variant="caption"
               title="Purchase price range by item"
-              :hint="`Rates per stock UOM in ${baseCurrency}. Line is lowest to highest rate, tick is the average, dot is the last rate. Select an item for its purchases`"
+              :hint="`Rates per stock UOM${inCur}. Line is lowest to highest rate, tick is the average, dot is the last rate. Select an item for its purchases`"
               :level="2"
             />
             <div v-if="priceData.price_variance_items?.length" class="mt-4 overflow-x-auto">
-              <List class="tnum list-row-px-4 min-w-[960px]" :columns="['minmax(0,1.5fr)', 'minmax(0,1fr)', 'minmax(0,0.7fr)', 'minmax(0,1.4fr)', 'minmax(0,0.9fr)', 'minmax(0,0.9fr)', 'minmax(0,0.8fr)', 'minmax(0,0.9fr)', 'minmax(0,0.9fr)']">
-                <ListHeader class="bg-surface-gray-1">
+              <List aria-label="Purchase price range by item" class="tnum list-row-px-4 min-w-[1040px]" :columns="['minmax(11rem,2fr)', 'minmax(5rem,1fr)', '5rem', 'minmax(7rem,1fr)', '5.5rem', '5.5rem', '5rem', '7.5rem', '7.5rem', '7.5rem']">
+                <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                   <ListHeaderCell class="text-sm text-ink-gray-7">Item</ListHeaderCell>
                   <ListHeaderCell class="text-sm text-ink-gray-7">Category</ListHeaderCell>
                   <ListHeaderCell class="justify-end text-sm text-ink-gray-7">Purchases</ListHeaderCell>
-                  <ListHeaderCell class="text-sm text-ink-gray-7">Range, low to high</ListHeaderCell>
+                  <ListHeaderCell class="text-sm text-ink-gray-7" title="Lowest to highest rate paid; tick is the average, dot is the last rate">Range</ListHeaderCell>
                   <ListHeaderCell class="justify-end text-sm text-ink-gray-7">Average rate</ListHeaderCell>
                   <ListHeaderCell class="justify-end text-sm text-ink-gray-7">Last rate</ListHeaderCell>
-                  <ListHeaderCell class="justify-end text-sm text-ink-gray-7">Range, % of average</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-sm text-ink-gray-7" title="Highest minus lowest rate, as a percentage of the average rate">Range, %</ListHeaderCell>
                   <ListHeaderCell class="justify-end text-sm text-ink-gray-7">Last vs average</ListHeaderCell>
+                  <ListHeaderCell class="justify-end text-sm text-ink-gray-7" title="Last purchase against the purchase before it, same item, per stock UOM">Last vs previous</ListHeaderCell>
                   <ListHeaderCell class="justify-end text-sm text-ink-gray-7">Potential savings</ListHeaderCell>
                 </ListHeader>
                 <ListRows :items="capRows('priceVariance', priceData.price_variance_items)" row-key="item_code" v-slot="{ item }">
@@ -370,6 +382,11 @@
                         {{ fmtSigned(item.price_variance_pct) }}
                       </span>
                     </ListCell>
+                    <ListCell class="justify-end">
+                      <span :class="item.change_vs_previous_pct == null ? 'text-ink-gray-7' : deltaInk(item.change_vs_previous_pct, { higherIsBetter: false })" class="text-sm font-medium">
+                        {{ fmtSigned(item.change_vs_previous_pct) }}
+                      </span>
+                    </ListCell>
                     <ListCell class="justify-end text-sm font-medium text-ink-gray-9">
                       {{ formatCurrency(item.potential_savings) }}
                     </ListCell>
@@ -389,16 +406,16 @@
           <AttentionList v-if="briefActionItems(tabBriefs.risks).length" :items="briefActionItems(tabBriefs.risks)" title="Next steps" :level="2" />
 
           <!-- Risk score -->
-          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-            <SectionHeader variant="caption" title="Procurement risk score and its components" hint="0-100, lower is better" :level="2" />
+          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+            <SectionHeader variant="caption" title="Procurement risk score and its components" hint="0-100, lower is better; default limits of this dashboard" :level="2" />
             <p class="mt-1 text-sm text-ink-gray-7">Based on concentration, single-source, and overdue payment risks.</p>
             <div class="relative mt-4 h-1.5 rounded-full bg-surface-gray-2" role="img" :aria-label="riskScoreAria">
-              <div class="h-full rounded-full bg-accent" :style="{ width: `${Math.min(100, Math.max(0, riskData.risk_score ?? 0))}%` }"></div>
+              <div v-if="Number.isFinite(riskData.risk_score)" class="h-full rounded-full bg-accent" :style="{ width: `${Math.min(100, Math.max(0, riskData.risk_score as number))}%` }"></div>
               <span v-for="mark in [RISK_THRESHOLDS.good, RISK_THRESHOLDS.warn]" :key="mark"
                     class="absolute -top-1 h-3.5 w-px bg-surface-gray-7" :style="{ left: `${mark}%` }" aria-hidden="true"></span>
             </div>
             <p class="mt-2 text-sm text-ink-gray-7">
-              Marks at {{ RISK_THRESHOLDS.good }} and {{ RISK_THRESHOLDS.warn }}: low risk up to {{ RISK_THRESHOLDS.good }}, medium up to {{ RISK_THRESHOLDS.warn }}, high above.
+              Marks at {{ RISK_THRESHOLDS.good }} and {{ RISK_THRESHOLDS.warn }}, the default limits of this dashboard: low risk up to {{ RISK_THRESHOLDS.good }}, medium up to {{ RISK_THRESHOLDS.warn }}, high above.
             </p>
 
             <!-- Components share one 0-35 scale; the tick marks each component's own maximum. Text carries the value. -->
@@ -409,7 +426,7 @@
                   <span class="tnum font-medium text-ink-gray-9">{{ formatCount(comp.value, { decimals: 1 }) }} / {{ comp.max }}</span>
                 </div>
                 <div class="relative mt-1 h-1.5 rounded-full bg-surface-gray-2" aria-hidden="true">
-                  <div class="h-full rounded-full bg-accent" :style="{ width: `${comp.pct}%` }"></div>
+                  <div v-if="comp.pct != null" class="h-full rounded-full bg-accent" :style="{ width: `${comp.pct}%` }"></div>
                   <span class="absolute -top-0.5 h-2.5 w-px bg-surface-gray-7" :style="{ left: `${comp.capPct}%` }"></span>
                 </div>
               </li>
@@ -419,20 +436,19 @@
 
           <div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
             <!-- Supplier concentration -->
-            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <SectionHeader variant="caption" title="Supplier spend concentration" hint="Share of period spend, bars on a 0-100% scale, with the running total" :level="2" />
-              <div v-if="concentrationRows.length" class="mt-4 space-y-3">
-                <div v-for="sup in concentrationRows" :key="sup.supplier"
-                     class="flex items-center gap-3 rounded-lg border border-outline-gray-1 p-3">
+              <div v-if="concentrationRowsView.length" class="mt-4 divide-y divide-outline-gray-1">
+                <div v-for="sup in concentrationRowsView" :key="sup.supplier" class="flex items-center gap-3 py-2.5">
                   <div class="min-w-0 flex-1">
-                    <div class="truncate font-medium text-ink-gray-9">{{ supplierLabel(sup) }}</div>
+                    <div class="truncate text-sm font-medium text-ink-gray-9">{{ supplierLabel(sup) }}</div>
                     <div class="tnum text-sm text-ink-gray-7">{{ formatCurrency(sup.spend) }} spend, running total {{ formatPercent(sup.cum) }}</div>
                     <div class="mt-1 h-1.5 rounded-full bg-surface-gray-2" aria-hidden="true">
                       <div class="h-full rounded-full bg-accent" :style="{ width: `${sup.width}%` }"></div>
                     </div>
                   </div>
                   <div class="flex shrink-0 flex-col items-end gap-0.5">
-                    <div class="tnum text-lg font-semibold text-ink-gray-9">{{ formatPercent(sup.concentration_pct) }}</div>
+                    <div class="tnum text-sm font-semibold text-ink-gray-9">{{ formatPercent(sup.concentration_pct) }}</div>
                     <StatusDot v-if="isAlert(prioritySeverity(sup.risk_level))" :severity="prioritySeverity(sup.risk_level)" :label="sup.risk_level ?? ''" class="text-sm" />
                   </div>
                 </div>
@@ -441,9 +457,9 @@
             </div>
 
             <!-- Single-source items -->
-            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <SectionHeader variant="caption" title="Single-source items" hint="Select an item for its purchases" :level="2" />
-              <div v-if="riskData.single_source_items?.length" class="space-y-2">
+              <div v-if="riskData.single_source_items?.length" class="mt-4 space-y-2">
                 <div v-for="item in capRows('singleSource', riskData.single_source_items, 8)" :key="item.item_code"
                      :class="ROW_BUTTON_CLASS"
                      class="!justify-between !gap-3 !p-2"
@@ -465,11 +481,11 @@
           </div>
 
           <!-- Payment exposure -->
-          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <SectionHeader variant="caption" title="Payment exposure" :hint="`${formatCurrency(riskData.total_outstanding)} outstanding, current`" :level="2" />
             <div class="mt-4 grid grid-cols-1 items-start gap-6 md:grid-cols-2">
               <div class="min-w-0">
-                <h3 class="mb-3 font-medium text-ink-gray-8">Outstanding by supplier</h3>
+                <h3 class="mb-3 text-sm font-semibold text-ink-gray-8">Outstanding by supplier</h3>
                 <div v-if="riskData.payment_exposure?.length" class="space-y-2">
                   <div v-for="pay in riskData.payment_exposure?.slice(0, 8)" :key="pay.supplier"
                        class="flex items-center justify-between gap-3 rounded bg-surface-gray-1 p-2">
@@ -480,25 +496,27 @@
                 <div v-else class="py-6 text-center text-sm text-ink-gray-7">No outstanding payments</div>
               </div>
               <div class="min-w-0">
-                <h3 class="mb-3 font-medium text-ink-gray-8">
-                  <button type="button" :class="LINK_BUTTON_CLASS" @click="openOverdueInvoices">
+                <h3 class="mb-3 text-sm font-semibold text-ink-gray-8">
+                  <button type="button" :class="LINK_BUTTON_CLASS" class="block !font-semibold" @click="openOverdueInvoices">
                     Overdue invoices ({{ formatCount(riskData.overdue_count) }})
                   </button>
                 </h3>
                 <div v-if="riskData.overdue_invoices?.length" class="space-y-2">
                   <div v-for="inv in riskData.overdue_invoices?.slice(0, 8)" :key="inv.name"
                        class="flex items-center justify-between gap-3 rounded bg-surface-gray-1 p-2">
-                    <div class="min-w-0">
+                  <div class="min-w-0">
+                    <div class="flex items-baseline gap-3">
                       <button type="button" :class="LINK_BUTTON_CLASS" class="text-sm" @click="openOverdueInvoices">
                         {{ inv.name }}
                       </button>
-                      <div class="truncate text-sm text-ink-gray-7">{{ inv.supplier_name || inv.supplier }}</div>
                       <button type="button" class="rounded text-sm text-ink-gray-7 underline"
                               :aria-label="`Open purchase invoice ${inv.name}`"
                               @click="openDocument('Purchase Invoice', inv.name)">
                         Open document
                       </button>
                     </div>
+                    <div class="truncate text-sm text-ink-gray-7">{{ inv.supplier_name || inv.supplier }}</div>
+                  </div>
                     <div class="flex shrink-0 flex-col items-end gap-0.5">
                       <div class="tnum text-sm font-medium text-ink-gray-9">{{ formatCurrency(inv.outstanding_amount) }}</div>
                       <StatusDot :severity="scoreSeverity(inv.days_overdue, { good: 0, warn: 30, higherIsBetter: false })" :label="`${fmtDays(inv.days_overdue)} overdue`" class="text-sm" />
@@ -520,38 +538,67 @@
           <StatStrip class="sm:!grid-cols-3" :items="forecastStrip" :currency="baseCurrency" />
           <AttentionList v-if="briefActionItems(tabBriefs.forecasts).length" :items="briefActionItems(tabBriefs.forecasts)" title="Next steps" :level="2" />
 
-          <div v-if="forecastData.status === 'insufficient_data'" class="rounded-lg border border-outline-gray-1 bg-surface-white p-4">
+          <div v-if="forecastData.status === 'insufficient_data'" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <p class="text-ink-gray-8">{{ forecastData.message }}</p>
           </div>
 
-          <div v-else class="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
-            <!-- Spend forecast -->
-            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-              <SectionHeader variant="caption" title="Spend forecast, next 3 months" :hint="`Linear trend, ${baseCurrency}`" :level="2" />
-              <div v-if="forecastData.forecasts?.length" class="mt-4 space-y-3">
-                <div v-for="forecast in forecastData.forecasts" :key="forecast.period"
-                     class="flex items-center gap-4 rounded-lg bg-surface-gray-1 p-4">
-                  <div class="min-w-0 flex-1 font-medium text-ink-gray-9">{{ formatPeriod(forecast.period) }}</div>
-                  <div class="tnum text-xl font-semibold text-ink-gray-9">
-                    {{ formatCurrency(forecast.predicted_spend) }}
+          <div v-else class="flex min-w-0 flex-col gap-6">
+            <div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+              <!-- Historical trend and forecast -->
+              <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+                <SectionHeader variant="caption" title="Monthly spend, actual and forecast" :hint="`Last 24 complete months and 3 forecast months (hatched)${commaCur}. Not affected by the period filter`" :level="2" />
+                <IntelligenceChart v-if="forecastData.historical?.length" class="mt-4 h-64 sm:h-72" :config="historicalSpendConfig" :value-format="(v) => formatMoney(v, baseCurrency, { compact: true })" />
+                <div v-else class="flex h-48 items-center justify-center text-sm text-ink-gray-7">
+                  No historical data available
+                </div>
+                <table v-if="forecastData.historical?.length" class="sr-only">
+                  <caption>Monthly spend history and forecast</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Month</th>
+                      <th scope="col">Actual spend</th>
+                      <th scope="col">Forecast spend</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="row in historyChartData" :key="row.period">
+                      <th scope="row">{{ row.period }}</th>
+                      <td>{{ formatCurrency(row.Actual) }}</td>
+                      <td>{{ formatCurrency(row.Forecast) }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <p v-if="historyNote && !historyTrim.rows.length" class="mt-3 text-sm text-ink-gray-7">{{ historyNote }}</p>
+              </div>
+
+              <!-- Spend forecast -->
+              <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+                <SectionHeader variant="caption" title="Spend forecast, next 3 months" :hint="`Linear trend${commaCur}`" :level="2" />
+                <div v-if="forecastData.forecasts?.length" class="mt-4 space-y-3">
+                  <div v-for="forecast in forecastData.forecasts" :key="forecast.period"
+                       class="flex items-center gap-4 rounded-lg bg-surface-gray-1 p-3">
+                    <div class="min-w-0 flex-1 text-sm font-medium text-ink-gray-9">{{ formatPeriod(forecast.period) }}</div>
+                    <div class="tnum text-lg font-semibold text-ink-gray-9">
+                      {{ formatCurrency(forecast.predicted_spend) }}
+                    </div>
+                  </div>
+                  <div class="flex items-center justify-between border-t border-outline-gray-1 px-3 pt-3">
+                    <span class="text-sm font-medium text-ink-gray-7">Total</span>
+                    <span class="tnum text-lg font-semibold text-ink-gray-9">{{ formatCurrency(forecastTotal) }}</span>
                   </div>
                 </div>
-                <div class="flex items-center justify-between border-t border-outline-gray-1 px-4 pt-3">
-                  <span class="text-sm font-medium text-ink-gray-7">Total</span>
-                  <span class="tnum text-xl font-semibold text-ink-gray-9">{{ formatCurrency(forecastTotal) }}</span>
-                </div>
+                <div v-else class="py-6 text-center text-sm text-ink-gray-7">No forecast data available</div>
               </div>
-              <div v-else class="py-6 text-center text-sm text-ink-gray-7">No forecast data available</div>
             </div>
 
             <!-- Category run-rate -->
-            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-              <SectionHeader variant="caption" title="Category run-rate, next 3 months" :hint="`Trailing 12-month average x 3, flat, ${baseCurrency}`" :level="2" />
-              <div v-if="forecastData.category_forecast?.length" class="mt-4 space-y-3">
+            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+              <SectionHeader variant="caption" title="Category run-rate, next 3 months" :hint="`Trailing 12-month average x 3, flat${commaCur}`" :level="2" />
+              <div v-if="forecastData.category_forecast?.length" class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
                 <div v-for="cat in forecastData.category_forecast" :key="cat.category"
                      class="flex items-center justify-between gap-3 rounded-lg bg-surface-gray-1 p-3">
                   <div class="min-w-0">
-                    <div class="truncate font-medium text-ink-gray-9">{{ tidyName(cat.category) }}</div>
+                    <div class="truncate text-sm font-medium text-ink-gray-9">{{ tidyName(cat.category) }}</div>
                     <div class="tnum text-sm text-ink-gray-7">Average {{ formatCurrency(cat.avg_monthly_spend) }} a month</div>
                   </div>
                   <div class="tnum shrink-0 text-lg font-semibold text-ink-gray-9">
@@ -561,33 +608,6 @@
               </div>
               <div v-else class="py-6 text-center text-sm text-ink-gray-7">No category forecast data</div>
             </div>
-          </div>
-
-          <!-- Historical trend and forecast -->
-          <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-            <SectionHeader variant="caption" title="Monthly spend, actual and forecast" :hint="`Last 24 complete months and 3 forecast months (hatched), ${baseCurrency}. Not affected by the period filter`" :level="2" />
-            <IntelligenceChart v-if="forecastData.historical?.length" class="mt-4 h-48 sm:h-56 lg:h-64" :config="historicalSpendConfig" :value-format="(v) => formatMoney(v, baseCurrency, { compact: true })" />
-            <div v-else class="flex h-48 items-center justify-center text-sm text-ink-gray-7">
-              No historical data available
-            </div>
-            <table v-if="forecastData.historical?.length" class="sr-only">
-              <caption>Monthly spend history and forecast</caption>
-              <thead>
-                <tr>
-                  <th scope="col">Month</th>
-                  <th scope="col">Actual spend</th>
-                  <th scope="col">Forecast spend</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="row in historyChartData" :key="row.period">
-                  <th scope="row">{{ row.period }}</th>
-                  <td>{{ formatCurrency(row.Actual) }}</td>
-                  <td>{{ formatCurrency(row.Forecast) }}</td>
-                </tr>
-              </tbody>
-            </table>
-            <p v-if="historyNote && !historyTrim.rows.length" class="mt-3 text-sm text-ink-gray-7">{{ historyNote }}</p>
           </div>
         </div>
 
@@ -645,7 +665,9 @@ import { briefActionItems, headlineOnlyBriefs } from '../helpers/briefActions'
 import StatStrip, { type StatItem } from '../components/StatStrip.vue'
 import { dashboardTitle } from '../helpers/dashboards'
 import { fmtDays, fmtInt, fmtSigned, formatCount, formatDate, formatMoney, formatPercent, NO_VALUE } from '../utils/format'
+import { DEFAULT_DATE_RANGES } from '../utils/dateRangePresets'
 import { formatPeriod } from '../components/financial/format'
+import { capRowsOf, concentrationRows, priceMark, riskLabel, topScoredSuppliers, trimEmptyMonths } from './procurementLogic'
 
 const route = useRoute()
 
@@ -698,6 +720,8 @@ interface PriceVarianceItem {
   min_rate?: number
   max_rate?: number
   price_variance_pct?: number
+  previous_rate?: number | null
+  change_vs_previous_pct?: number | null
   price_range_pct?: number
   potential_savings?: number
 }
@@ -745,6 +769,9 @@ interface SupplierData {
   quality_status?: 'success' | 'not_implemented' | string
   top_performers?: SupplierPerfRow[]
   bottom_performers?: SupplierPerfRow[]
+  /** Suppliers with fewer than the minimum purchase orders, left out of the scores. */
+  excluded_suppliers?: number
+  eligible_suppliers?: number
   all_suppliers?: SupplierPerfRow[]
 }
 /** Typed purchase analytics sub-section. */
@@ -876,6 +903,9 @@ const priceData = computed(() => procurementData.value?.price_intelligence ?? ({
 const riskData = computed(() => procurementData.value?.risk_analysis ?? ({} as ProcurementRiskData))
 const forecastData = computed(() => procurementData.value?.forecasts ?? ({} as ForecastData))
 const baseCurrency = computed(() => procurementData.value?.base_currency)
+// Hints name the currency only when the payload carries one: ' in KES', ', KES', or nothing.
+const inCur = computed(() => (baseCurrency.value ? ` in ${baseCurrency.value}` : ''))
+const commaCur = computed(() => (baseCurrency.value ? `, ${baseCurrency.value}` : ''))
 const lastUpdated = computed(() => procurementData.value?.generated_at ?? null)
 const tabBriefs = computed(() => headlineOnlyBriefs(procurementData.value?.tab_briefs))
 const toneOf = (s: Severity): StatItem['tone'] => (s === 'critical' || s === 'high' ? 'neg' : s === 'medium' ? 'warn' : undefined)
@@ -887,7 +917,7 @@ const spendStrip = computed<StatItem[]>(() => {
   const s = spendData.value
   const onTime = supplierData.value.avg_on_time_rate
   // Prior-period changes compare against the same window a year earlier only for the 12-month range.
-  const deltaLabel = 'vs prior period'
+  const deltaLabel = priorPeriodLabel(dateFilter.value)
   const basis = dateFilter.value === '12m' ? { deltaBasis: 'PY' as const } : {}
   return [
     { label: 'Invoices', value: fmtInt(s.invoice_count), delta: s.invoice_count_change, deltaLabel, ...basis },
@@ -916,8 +946,14 @@ const spendStrip = computed<StatItem[]>(() => {
   ]
 })
 const suppliersStrip = computed<StatItem[]>(() => [
-  { label: 'Suppliers scored', value: fmtInt(supplierData.value.all_suppliers?.length || null), sublabel: 'Top by spend, 2+ POs' },
-  { label: 'Average performance score', value: outOf100(supplierData.value.avg_score) },
+  {
+    label: 'Suppliers scored',
+    value: fmtInt(supplierData.value.all_suppliers?.length || null),
+    sublabel: supplierData.value.excluded_suppliers != null
+      ? `Top by spend, 2+ POs; ${fmtInt(supplierData.value.excluded_suppliers)} with fewer not scored`
+      : 'Top by spend, 2+ POs',
+  },
+  { label: 'Average score', value: outOf100(supplierData.value.avg_score) },
   { label: 'Average on-time rate', percent: supplierData.value.avg_on_time_rate ?? null },
   {
     label: 'Average quality rate',
@@ -961,7 +997,7 @@ const forecastStrip = computed<StatItem[]>(() => [
 ])
 
 const unitLabel = computed(() => procurementData.value?.company ?? '')
-const measureLabel = computed(() => `Purchase spend in ${baseCurrency.value ?? ''}`.trim())
+const measureLabel = computed(() => `Purchase spend${inCur.value}`)
 const periodLabel = computed(() => {
   const period = procurementData.value?.period
   if (!period) return ''
@@ -970,7 +1006,7 @@ const periodLabel = computed(() => {
 const SOURCES = ['ERPNext Purchase Invoice', 'ERPNext Purchase Order', 'ERPNext Purchase Receipt', 'ERPNext Purchase Invoice Item']
 // A computed, not a constant: it reads the thresholds declared just below.
 const FOOTNOTE = computed(
-  () => `On-time: ${RATE_THRESHOLDS.good}% and above is good, below ${RATE_THRESHOLDS.warn}% is poor. Risk score is 0-100, lower is better. Pending purchase orders: marks at ${PENDING_MARKS.good} and ${PENDING_MARKS.warn} days. Months cut from a monthly chart are named in its numbered notes.`,
+  () => `On-time (default limits of this dashboard): ${RATE_THRESHOLDS.good}% and above is good, below ${RATE_THRESHOLDS.warn}% is poor. Risk score is 0-100, lower is better. Pending purchase orders: marks at ${PENDING_MARKS.good} and ${PENDING_MARKS.warn} days. Months cut from a monthly chart are named in its numbered notes.`,
 )
 const retrieved = computed(() => procurementData.value?.generated_at?.slice(0, 10) ?? '')
 
@@ -995,12 +1031,7 @@ const scoreLabel = (value: number | null | undefined) => formatCount(value, { de
 
 const supplierLabel = (s: { supplier: string; supplier_name?: string }) => s.supplier_name || s.supplier
 /** Supplier scores, best first, on the 0-100 score scale; the mark is the average over all scored suppliers. */
-const supplierScoreRows = computed(() =>
-  (supplierData.value.all_suppliers ?? [])
-    .filter(s => Number.isFinite(s.overall_score))
-    .sort((a, b) => (b.overall_score as number) - (a.overall_score as number))
-    .slice(0, 15),
-)
+const supplierScoreRows = computed(() => topScoredSuppliers(supplierData.value.all_suppliers))
 const supplierScoreConfig = computed(() => {
   const avg = supplierData.value.avg_score
   return {
@@ -1016,40 +1047,31 @@ const supplierScoreConfig = computed(() => {
 /** The root item group is the ERP default, not a category worth repeating on every row. */
 const groupLabel = (g?: string) => (!g || g === 'All Item Groups' ? NO_VALUE : tidyName(g))
 
-/** Position of a rate on the item's lowest-to-highest line, 0-100; a single-price item sits mid-line. */
-const priceMark = (item: PriceVarianceItem, rate: number | undefined) => {
-  const lo = item.min_rate
-  const hi = item.max_rate
-  if (rate == null || lo == null || hi == null || hi <= lo) return 50
-  return Math.min(100, Math.max(0, ((rate - lo) / (hi - lo)) * 100))
-}
 const priceRangeAria = (item: PriceVarianceItem) =>
   `${item.item_name || item.item_code}: lowest ${formatCurrency(item.min_rate)}, average ${formatCurrency(item.avg_rate)}, last ${formatCurrency(item.last_rate)}, highest ${formatCurrency(item.max_rate)}`
 
-/** Concentration rows with the running share of period spend; bars sit on the 0-100% scale. */
-const concentrationRows = computed(() => {
-  let cum = 0
-  return (riskData.value.supplier_concentration ?? []).map(s => {
-    cum += s.concentration_pct ?? 0
-    return { ...s, width: Math.min(100, s.concentration_pct ?? 0), cum: Math.min(100, cum) }
-  })
-})
+const concentrationRowsView = computed(() => concentrationRows(riskData.value.supplier_concentration))
+const spendAxisTitle = computed(() => (baseCurrency.value ? `Spend, ${baseCurrency.value}` : 'Spend'))
+/** Names the comparison window for the selected range, e.g. "vs the prior 30 days". */
+const priorPeriodLabel = (range: string) => {
+  const preset = DEFAULT_DATE_RANGES.find(r => r.value === range)
+  return preset && range !== 'all' ? `vs the prior ${preset.label.replace(/^Last /, '').toLowerCase()}` : 'vs the period before'
+}
+/** "Top N of M" prefixes; only when the payload total exceeds the rows shown. */
+const topOfTotal = (shown: number, total: number | null | undefined, noun: string) =>
+  Number.isFinite(total) && (total as number) > shown ? `Top ${shown} of ${total} ${noun}. ` : ''
+const topSuppliersCount = computed(() => topOfTotal(topSupplierRows.value.length, spendData.value.supplier_count, 'suppliers'))
+const categoriesCount = computed(() => topOfTotal(categoryRows.value.length, spendData.value.by_category?.length, 'categories'))
 
 // Tables past 10 rows are capped; each has a "Show all" flag here.
 const expanded = ref<Record<string, boolean>>({})
-const capRows = <T,>(key: string, rows: readonly T[] | undefined, limit = 10): T[] =>
-  expanded.value[key] ? [...(rows ?? [])] : (rows ?? []).slice(0, limit)
+const capRows = <T,>(key: string, rows: readonly T[] | undefined, limit = 10): T[] => capRowsOf(rows, expanded.value[key], limit)
 /** Month label; a window-edge or in-progress month is flagged so a low bar is not read as a drop. */
 const monthLabel = (m: { period: string; partial?: boolean }) =>
   m.partial ? `${formatPeriod(m.period)} (partial)` : formatPeriod(m.period)
 
 // Domain label helpers (non-colour)
-const getRiskLabel = (score: number | null | undefined) => {
-  if (score === null || score === undefined || Number.isNaN(score)) return undefined
-  if (score <= RISK_THRESHOLDS.good) return 'Low Risk'
-  if (score <= RISK_THRESHOLDS.warn) return 'Medium Risk'
-  return 'High Risk'
-}
+const getRiskLabel = (score: number | null | undefined) => riskLabel(score, RISK_THRESHOLDS)
 
 const RISK_COMPONENTS = [
   { key: 'concentration', label: 'Supplier concentration', max: 35 },
@@ -1065,7 +1087,7 @@ const riskComponentRows = computed(() =>
     return {
       ...c,
       value,
-      pct: Math.min(100, Math.max(0, ((value ?? 0) / COMPONENT_SCALE) * 100)),
+      pct: value == null ? null : Math.min(100, Math.max(0, (value / COMPONENT_SCALE) * 100)),
       capPct: (c.max / COMPONENT_SCALE) * 100,
     }
   }),
@@ -1091,16 +1113,8 @@ const completeMonthCount = computed(() => {
 
 // Months at the start or end of the window with nothing in them are not drawn: a ledger that stops
 // early would otherwise plot as a collapse to zero. They are named in a note instead.
-function trimEmptyMonths<T extends { period: string }>(rows: T[], value: (r: T) => number | null | undefined) {
-  const has = (r: T) => (value(r) ?? 0) > 0
-  const first = rows.findIndex(has)
-  if (first < 0) return { rows: [] as T[], dropped: rows.map(r => formatPeriod(r.period)) }
-  const last = rows.length - 1 - [...rows].reverse().findIndex(has)
-  return {
-    rows: rows.slice(first, last + 1),
-    dropped: [...rows.slice(0, first), ...rows.slice(last + 1)].map(r => formatPeriod(r.period)),
-  }
-}
+const trimMonths = <T extends { period: string }>(rows: T[], value: (r: T) => number | null | undefined) =>
+  trimEmptyMonths(rows, value, formatPeriod)
 const trendNote = (partial: string[], dropped: string[]) =>
   [
     partial.length ? `${partial.join(', ')} incomplete, not plotted.` : '',
@@ -1135,7 +1149,7 @@ function edgeAnnotations(
 // Complete months only: the server flags a partial month (window edge or in progress) with `partial`.
 interface SpendTrendRow { period: string; Spend: number }
 const spendTrend = computed(() =>
-  trimEmptyMonths((spendData.value.monthly_trend ?? []).filter(m => !m.partial), m => m.spend),
+  trimMonths((spendData.value.monthly_trend ?? []).filter(m => !m.partial), m => m.spend),
 )
 const completeTrendData = computed<SpendTrendRow[]>(() =>
   spendTrend.value.rows.map(m => ({ period: formatPeriod(m.period), Spend: m.spend })),
@@ -1155,7 +1169,7 @@ const monthlySpendConfig = computed(() => ({
   title: '',
   data: completeTrendData.value,
   xAxis: { key: 'period', type: 'category' as const },
-  yAxis: { title: `Spend, ${baseCurrency.value ?? ''}`, yMin: 0 },
+  yAxis: { title: spendAxisTitle.value, yMin: 0 },
   series: [{ name: 'Spend', type: 'bar' as const, scenario: 'AC' as const, annotate: ['peak', 'latest'] as ('peak' | 'latest')[] }],
   annotations: edgeAnnotations(spendData.value.monthly_trend, spendTrend.value.rows, 'Spend'),
 }))
@@ -1166,7 +1180,7 @@ const verdictMessage = computed(() => {
   const spend = spendData.value.total_spend
   if (!spend) return null
   const growth = spendData.value.prior_period_growth
-  const growthStr = growth != null ? `, ${growth >= 0 ? 'up' : 'down'} ${formatPercent(Math.abs(growth))} on the prior period` : ''
+  const growthStr = growth != null ? `, ${growth === 0 ? 'flat' : `${growth > 0 ? 'up' : 'down'} ${formatPercent(Math.abs(growth))}`} on the prior period` : ''
   return `Spend of ${formatMoney(spend, baseCurrency.value, { compact: true })}${growthStr}.`
 })
 /** The verdict wears the worst severity on the page: the exception list or the on-time rating shown in the strip. */
@@ -1204,7 +1218,7 @@ const attentionItems = computed<AttentionItem[]>(() => {
       severity: 'medium',
       text: `${formatCount(pendingCount)} purchase orders pending`,
       consequence: `${formatCurrency(purchaseData.value.pending_value)} open value`,
-      link: { label: 'View pending POs', onClick: () => drillDown.open(PROC_ENDPOINT, 'Pending Purchase Orders', { metric: 'pending_pos' }) },
+      link: { label: 'View pending POs', onClick: () => drillDown.open(PROC_ENDPOINT, 'Pending purchase orders', { metric: 'pending_pos' }) },
     })
   }
   // 2. Single-source supply risk
@@ -1249,7 +1263,7 @@ const attentionItems = computed<AttentionItem[]>(() => {
 const completeOnly = <T extends { partial?: boolean }>(rows: T[] | undefined) => (rows ?? []).filter(m => !m.partial)
 const partialNames = (rows: { period: string; partial?: boolean }[] | undefined) =>
   (rows ?? []).filter(m => m.partial).map(m => formatPeriod(m.period))
-const poTrend = computed(() => trimEmptyMonths(completeOnly(purchaseData.value.monthly_trend), m => m.po_value))
+const poTrend = computed(() => trimMonths(completeOnly(purchaseData.value.monthly_trend), m => m.po_value))
 const poTrendNote = computed(() => trendNote(partialNames(purchaseData.value.monthly_trend), poTrend.value.dropped))
 
 const monthlyPOConfig = computed(() => ({
@@ -1259,13 +1273,13 @@ const monthlyPOConfig = computed(() => ({
     'PO amount': m.po_value,
   })),
   xAxis: { key: 'period', type: 'category' as const },
-  yAxis: { title: `PO amount, ${baseCurrency.value ?? ''}`, yMin: 0 },
+  yAxis: { title: `PO amount${commaCur.value}`, yMin: 0 },
   series: [{ name: 'PO amount', type: 'bar' as const, scenario: 'AC' as const }],
   annotations: edgeAnnotations(purchaseData.value.monthly_trend, poTrend.value.rows, 'PO amount'),
 }))
 
 /** Actual history then forecast months, one row per month; feeds both the chart and its sr-only table. */
-const historyTrim = computed(() => trimEmptyMonths(completeOnly(forecastData.value.historical), m => m.spend))
+const historyTrim = computed(() => trimMonths(completeOnly(forecastData.value.historical), m => m.spend))
 const historyNote = computed(() => trendNote(partialNames(forecastData.value.historical), historyTrim.value.dropped))
 const historyChartData = computed(() => {
   const forecasts = forecastData.value.forecasts ?? []
@@ -1286,7 +1300,7 @@ const historicalSpendConfig = computed(() => ({
   stacked: true,
   data: historyChartData.value,
   xAxis: { key: 'period', type: 'category' as const },
-  yAxis: { title: `Spend, ${baseCurrency.value ?? ''}`, yMin: 0 },
+  yAxis: { title: spendAxisTitle.value, yMin: 0 },
   series: [
     { name: 'Actual', type: 'bar' as const, scenario: 'AC' as const },
     { name: 'Forecast', type: 'bar' as const, scenario: 'FC' as const },
@@ -1298,11 +1312,11 @@ const historicalSpendConfig = computed(() => ({
 // and for text buttons inside table cells. Focus ring comes from the global :focus-visible rule.
 const ROW_BUTTON_CLASS =
   'flex items-center gap-3 p-3 bg-surface-gray-1 rounded-lg cursor-pointer hover:bg-surface-gray-2 transition-colors motion-reduce:transition-none'
-const LINK_BUTTON_CLASS = 'text-left font-medium text-ink-gray-9 hover:underline rounded'
+const LINK_BUTTON_CLASS = 'text-left text-sm font-medium text-ink-gray-9 hover:underline rounded'
 
 // L3 evidence drill-downs. Windowed metrics carry the active date filter.
 function openSupplierPOs(sup: { supplier: string; supplier_name?: string }) {
-  drillDown.open(PROC_ENDPOINT, `${supplierLabel(sup)} Purchase Orders`, {
+  drillDown.open(PROC_ENDPOINT, `${supplierLabel(sup)} purchase orders`, {
     metric: 'supplier_performance',
     supplier: sup.supplier,
     date_filter: dateFilter.value,
@@ -1316,14 +1330,14 @@ function openSupplierInvoices(sup: { supplier: string; supplier_name?: string })
   })
 }
 function openItemPurchases(item: { item_code: string; item_name?: string }) {
-  drillDown.open(PROC_ENDPOINT, `${item.item_name || item.item_code} Purchases`, {
+  drillDown.open(PROC_ENDPOINT, `${item.item_name || item.item_code} purchases`, {
     metric: 'item_purchases',
     item_code: item.item_code,
     date_filter: dateFilter.value,
   })
 }
 function openOverdueInvoices() {
-  drillDown.open(PROC_ENDPOINT, 'Overdue Purchase Invoices', { metric: 'overdue_invoices' })
+  drillDown.open(PROC_ENDPOINT, 'Overdue purchase invoices', { metric: 'overdue_invoices' })
 }
 
 const openDocument = (doctype: string, name: string) => {

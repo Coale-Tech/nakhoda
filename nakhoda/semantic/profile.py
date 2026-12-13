@@ -105,7 +105,8 @@ def reporting_counts() -> dict[str, int]:
 	for doctype, field in REPORTING_SOURCES:
 		if not frappe.db.table_exists(doctype):
 			continue
-		for row in frappe.get_all(doctype, fields=[field], limit=0):
+		source = frappe.qb.DocType(doctype)
+		for row in frappe.qb.from_(source).select(source[field]).run(as_dict=True):
 			target = row.get(field)
 			if target:
 				counts[target] = counts.get(target, 0) + 1
@@ -161,7 +162,10 @@ def build() -> dict[str, list[str]]:
 	import frappe
 
 	counts = row_counts()
-	names = frappe.get_all("DocType", filters={"issingle": 0, "is_virtual": 0}, pluck="name")
+	dt = frappe.qb.DocType("DocType")
+	names = (
+		frappe.qb.from_(dt).select(dt.name).where((dt.issingle == 0) & (dt.is_virtual == 0)).run(pluck="name")
+	)
 	profile: dict[str, list[str]] = {}
 
 	for name in sorted(names, key=lambda n: -counts.get(n, 0)):

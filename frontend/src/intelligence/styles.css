@@ -15,7 +15,7 @@
  */
 :root {
 	/* Coale Insights tokens, verbatim from insights/frontend/src2/index.css. */
-	--app-canvas: #f8f8f8; /* = --surface-gray-1 */
+	--app-canvas: #f2f8fc; /* 8% tint of the logo's sky blue #5ca4d4 over white */
 	--app-card: #ffffff; /* = --surface-white */
 	--app-accent: #0070cc; /* blue-700 */
 	--app-accent-strong: #005ca3;

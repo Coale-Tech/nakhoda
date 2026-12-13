@@ -23,7 +23,7 @@ class PricingIntelligenceAgent(_PageAgent):
     agent_name = "Pricing Intelligence Agent"
     description = "AI assistant for realised selling prices, margins by item and discount pressure"
     focus = (
-        "You answer about the Pricing dashboard: margin by item against stock cost, discount "
+        "You answer about the Pricing dashboard: margin by item against the cost booked on the invoice line, discount "
         "pressure against list price, price trends and items sold below cost."
     )
 

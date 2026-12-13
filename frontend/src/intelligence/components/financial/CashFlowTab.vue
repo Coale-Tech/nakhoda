@@ -54,7 +54,7 @@
 
 		<!-- Movement and accounts -->
 		<div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
-			<div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+			<div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
 				<SectionHeader variant="caption" title="Cash inflow, outflow and closing balance by month"
 					:hint="movementHint" :level="2" />
 				<template v-if="flowsConfig">
@@ -86,8 +86,8 @@
 			</div>
 
 			<div class="space-y-6">
-			<div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-				<SectionHeader variant="caption" title="Where it is held" :level="2" />
+			<div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+				<SectionHeader variant="caption" title="Where it is held" hint="Ledger balance per account; share of total cash" :level="2" />
 				<div class="mt-4 max-h-72 space-y-2 overflow-auto">
 					<div v-for="acc in data.cash_accounts" :key="acc.account"
 						 class="flex cursor-pointer items-center justify-between rounded bg-surface-gray-1 p-2 transition-colors hover:bg-surface-gray-2 motion-reduce:transition-none"
@@ -114,7 +114,7 @@
 					</div>
 				</div>
 			</div>
-			<div v-if="flowsConfig && hasPy" class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+			<div v-if="flowsConfig && hasPy" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
 				<SectionHeader variant="caption" title="Net movement against the same month a year earlier"
 					:hint="currency" :level="2" />
 				<IntelligenceChart class="mt-4 h-32" hide-legend :config="netVarianceConfig" :value-format="(v) => compactMoney(v)" />
@@ -138,18 +138,18 @@
 			<!-- Every movement the bank posted, with its own receipt number. Exact figures: a mix of kINR and INR in one column cannot be compared. -->
 			<div class="mt-5">
 				<div class="flex items-baseline justify-between gap-3">
-					<p class="subhead">Latest movements</p>
+					<SectionHeader variant="caption" title="Latest movements" :level="3" />
 					<button
 						v-if="(fd.recent_activity?.length ?? 0) > MOVE_CAP"
 						type="button"
-						class="text-sm font-medium text-accent-strong underline underline-offset-2"
+						class="rounded text-sm font-medium text-accent-strong underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-outline-gray-4"
 						@click="showAllMoves = !showAllMoves"
 					>{{ showAllMoves ? `Show latest ${MOVE_CAP}` : `Show all ${fd.recent_activity?.length}` }}</button>
 				</div>
 				<ScrollX class="mt-3" label="Latest fixed deposit movements">
 					<List v-if="fd.recent_activity?.length" :columns="['6rem', 'minmax(9rem,1fr)', '6rem', '10rem']"
 						class="list-row-px-3 w-full" style="min-width: 28rem" aria-label="Latest fixed deposit placements and releases">
-						<ListHeader>
+						<ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
 							<ListHeaderCell>Date</ListHeaderCell>
 							<ListHeaderCell>Receipt</ListHeaderCell>
 							<ListHeaderCell>Movement</ListHeaderCell>
@@ -185,14 +185,14 @@
 			that held the answer.
 		-->
 		<div v-if="sources.length || uses.length" class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-			<div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+			<div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
 				<SectionHeader variant="caption" title="Cash receipts by party type"
 					:hint="`${currency}; last 3 months`" :level="2" />
 				<WaterfallRows v-if="sources.length" class="mt-4" :rows="sources" :currency="currency"
 					total="Total receipts" :scale-max="flowScaleMax" />
 				<div v-else class="py-4 text-center text-sm text-ink-gray-6">No receipts in this window</div>
 			</div>
-			<div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+			<div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
 				<SectionHeader variant="caption" title="Cash payments by party type"
 					:hint="`${currency}; last 3 months`" :level="2" />
 				<WaterfallRows v-if="uses.length" class="mt-4" :rows="uses" :currency="currency"
@@ -202,21 +202,12 @@
 		</div>
 
 		<!-- Large Transactions -->
-		<div v-if="data.large_transactions?.length" class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-			<SectionHeader variant="caption" title="Large cash transactions" :hint="`${currency}; last 30 days, largest first`" :level="2">
-				<template #actions>
-					<button
-						v-if="(data.large_transactions?.length ?? 0) > TX_CAP"
-						type="button"
-						class="text-sm font-medium text-accent-strong underline underline-offset-2"
-						@click="showAllTx = !showAllTx"
-					>{{ showAllTx ? 'Show top 5' : `Show all ${data.large_transactions?.length}` }}</button>
-				</template>
-			</SectionHeader>
+		<div v-if="data.large_transactions?.length" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+			<SectionHeader variant="caption" title="Large cash transactions" :hint="rankingHint(`${currency}; last 30 days, largest first`, data.large_transactions?.length ?? 0, TX_CAP, showAllTx)" :level="2" />
 			<ScrollX class="mt-4" label="Large cash transactions">
 				<List :columns="['6rem', 'minmax(10rem,1fr)', '7rem', '9rem']"
 					class="list-row-px-3 w-full" style="min-width: 30rem" aria-label="Large cash transactions in the last 30 days">
-					<ListHeader>
+					<ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
 						<ListHeaderCell>Date</ListHeaderCell>
 						<ListHeaderCell>Party</ListHeaderCell>
 						<ListHeaderCell>Type</ListHeaderCell>
@@ -238,6 +229,7 @@
 					</ListRows>
 				</List>
 			</ScrollX>
+			<ShowAllRow v-model="showAllTx" :total="data.large_transactions?.length ?? 0" :limit="TX_CAP" />
 		</div>
 		<p v-else class="text-sm text-ink-gray-7">No large cash transactions in the last 30 days.</p>
 
@@ -271,6 +263,8 @@ import {
 } from '../../utils/format'
 import type { Severity } from '../../utils/status'
 import { formatPeriod, hasPriorYear, withPriorYear } from './format'
+import ShowAllRow from '../ShowAllRow.vue'
+import { capRows, rankingHint } from './ranking'
 import type { CashFlowData } from './types'
 
 const props = defineProps<{
@@ -290,7 +284,7 @@ const visibleMoves = computed(() => (fd.value?.recent_activity ?? []).slice(0, s
 
 const TX_CAP = 5
 const showAllTx = ref(false)
-const visibleTx = computed(() => (props.data.large_transactions ?? []).slice(0, showAllTx.value ? 15 : TX_CAP))
+const visibleTx = computed(() => capRows(props.data.large_transactions ?? [], showAllTx.value, TX_CAP))
 
 const toneOf = (s: Severity | string | undefined): StatItem['tone'] =>
 	s === 'critical' || s === 'high' ? 'neg' : s === 'medium' ? 'warn' : undefined

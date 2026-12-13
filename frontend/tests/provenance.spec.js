@@ -15,13 +15,13 @@ test("the receipt renders unconditionally with the answer", async ({ page }) => 
 	await askQuestion(page);
 	const card = page.locator(".answer").first();
 
-	// The receipt - tier, model, operation count, query time, run id - is
-	// visible with the answer, before any "Inspect" click.
+	// The receipt - model, operation count, query time - is visible with the
+	// answer, before any "Inspect" click.
 	const receipt = card.locator(".receipt");
 	await expect(receipt).toBeVisible();
 	await expect(receipt).toContainText("operations");
-	await expect(receipt).toContainText("standard");
-	await expect(receipt).toContainText("NAK-RUN-0001");
+	await expect(receipt).toContainText("anthropic/claude-3-5-haiku");
+	await expect(receipt).toContainText("412ms");
 });
 
 test("the realised SQL is one labelled action away, not an unlabelled disclosure triangle", async ({ page }) => {
@@ -41,8 +41,9 @@ test("the realised SQL is one labelled action away, not an unlabelled disclosure
 	// Every operation the run recorded is listed, numbered, with its origin.
 	await expect(inspector.locator(".op")).toHaveCount(3);
 	await expect(inspector.locator(".op-origin").first()).toBeVisible();
-	// Cost and scope, read off the audit record rather than recomputed here.
-	await expect(inspector.locator(".kv")).toHaveCount(6);
+	// Cost and scope, read off the answer payload rather than recomputed here.
+	await expect(inspector.locator(".kv")).toHaveCount(3);
+	await expect(inspector).toContainText("FLOW-RUN-0001");
 	await expect(inspector).toContainText("412ms");
 });
 
@@ -62,24 +63,24 @@ test("the permission notice renders, without a count, when the result was narrow
 
 test("an answer without SQL has no Inspector to open", async ({ page }) => {
 	// Insights compiles the SQL internally, so the pipeline returns `sql: null`
-	// (`agent.js` reads it off the audit row); no SQL, no inspector.
-	await askQuestion(page, undefined, { sql: null }, { sql: null });
+	// (`agent.js:buildInspector` needs it); no SQL, no inspector.
+	await askQuestion(page, undefined, { sql: null });
 	await expect(page.getByRole("button", { name: /Inspect \d+ steps/ })).toHaveCount(0);
 });
 
 test("assumptions and the ambiguity prompt render with the answer", async ({ page }) => {
 	/**
-	 * `manager.ask()` validates the model's `ops_annotated` envelope through
-	 * `driver._valid_assumptions` and threads the result onto the response
-	 * (`nakhoda/agent/manager.py`); `src/agent.js`'s `buildAssumptions` reshapes
-	 * the flat list into what `AssumptionsBlock.vue`/`AssumptionRow.vue` render,
-	 * and the first `needs_you` entry carrying a counterfactual earns the one
-	 * `AmbiguityPrompt.vue` slot the component design allows (§1: two visual
-	 * states, "applied" grey vs "needs you" amber + inline prompt).
+	 * `nakhoda/ai/ask.py` returns the model's closing `text`; the model states its assumptions
+	 * there, and `src/agent.js` hands that text to the answer card unchanged. There is no
+	 * structured `assumptions` list any more, so `AssumptionsBlock.vue` and
+	 * `AmbiguityPrompt.vue` are not rendered from an answer.
 	 */
 	await askAssumptionsQuestion(page);
 	const card = page.locator(".answer").first();
-	await expect(card.locator(".assumption-list")).toBeVisible();
-	await expect(card.locator(".assumption-list .assumption")).toHaveCount(2);
-	await expect(card.locator(".ambiguity").getByRole("button")).toHaveCount(2);
+	// The model's assumptions arrive inside the answer text, so they render as that text.
+	await expect(card).toContainText("Assumed this fiscal year.");
+	await expect(card).toContainText("Assumed returns are netted against revenue");
+	// No structured assumption list or ambiguity prompt is invented from prose.
+	await expect(card.locator(".assumption-list")).toHaveCount(0);
+	await expect(card.locator(".ambiguity")).toHaveCount(0);
 });

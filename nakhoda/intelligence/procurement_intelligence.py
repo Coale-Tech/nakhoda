@@ -39,6 +39,8 @@ if TYPE_CHECKING:
 # Supplier score weights (on-time / quality / lead time / PO volume). A missing
 # component (supplier has no data for it) is dropped and the rest renormalised.
 _SCORE_WEIGHTS = {"on_time": 0.40, "quality": 0.30, "lead": 0.20, "volume": 0.10}
+# A supplier needs this many purchase orders in the window to be scored.
+MIN_SUPPLIER_POS = 2
 
 
 def _to_records(df) -> list[dict[str, Any]]:
@@ -341,6 +343,8 @@ class ProcurementIntelligence:
             "top_performers": [],
             "bottom_performers": [],
             "all_suppliers": [],
+            "excluded_suppliers": 0,
+            "eligible_suppliers": 0,
         }
 
         po_win = PO.filter(self._win(PO.transaction_date)).select(
@@ -358,10 +362,12 @@ class ProcurementIntelligence:
             )
             .execute()
         )
-        # Filter to suppliers with >= 2 POs (matches old HAVING).
-        suppliers = suppliers[suppliers["po_count"] >= 2]
+        # Filter to suppliers with >= 2 POs (matches old HAVING); the page states how many were left out.
+        excluded_suppliers = int((suppliers["po_count"] < MIN_SUPPLIER_POS).sum())
+        suppliers = suppliers[suppliers["po_count"] >= MIN_SUPPLIER_POS]
         if len(suppliers) == 0:
-            return empty
+            return {**empty, "excluded_suppliers": excluded_suppliers}
+        eligible_suppliers = len(suppliers)
         suppliers = suppliers.sort_values(["total_value", "supplier"], ascending=[False, True]).head(50)
 
         # Supplier-per-PO lookup, used below to map (PO, PR) rows to
@@ -529,6 +535,8 @@ class ProcurementIntelligence:
             "top_performers": all_rows[:10],
             "bottom_performers": sorted(all_rows, key=lambda x: (x["overall_score"], x["supplier"]))[:5],
             "all_suppliers": all_rows[:50],
+            "excluded_suppliers": excluded_suppliers,
+            "eligible_suppliers": eligible_suppliers,
         }
 
     def _purchase_cycles(self) -> dict[str, Any]:
@@ -555,7 +563,8 @@ class ProcurementIntelligence:
         # Pending POs: current open-order state, not windowed. ``pending`` below
         # is capped to the 20 oldest for display; pending_count/pending_value
         # come from a separate full aggregate over the same filter.
-        pending_filtered = PO.filter(~PO.status.isin(["Completed", "Closed", "Cancelled"]))
+        # Open commitment = submitted, not closed, not fully received ("To Bill" is received, so it is no longer owed by the supplier).
+        pending_filtered = PO.filter(~PO.status.isin(["Completed", "Closed", "Cancelled"]) & (PO.per_received.fill_null(0) < 100))
         pending_agg = pending_filtered.aggregate(
             pending_count=pending_filtered.name.count(),
             pending_value=pending_filtered.base_grand_total.sum(),
@@ -712,17 +721,37 @@ class ProcurementIntelligence:
         )
         ranked = base.mutate(rn=ibis.row_number().over(newest_first))
         last = ranked.filter(ranked.rn == 0).select(last_item=ranked.item_code, last_rate=ranked.unit)
+        # Previous purchase: the newest line of an earlier invoice for the same item (the same stock UOM basis as the last rate).
+        newest_parent = base.mutate(lp=base.parent.first().over(newest_first))
+        older = newest_parent.filter(newest_parent.parent != newest_parent.lp)
+        older_ranked = older.mutate(
+            rn=ibis.row_number().over(
+                ibis.window(group_by=older.item_code, order_by=[ibis.desc(older.posting_date), ibis.desc(older.parent), ibis.desc(older.idx)])
+            )
+        )
+        prev = older_ranked.filter(older_ranked.rn == 0).select(prev_item=older_ranked.item_code, prev_rate=older_ranked.unit)
+        with_last = per_item.left_join(last, per_item.item_code == last.last_item).select(
+            per_item.item_code,
+            per_item.purchase_count,
+            per_item.avg_rate,
+            per_item.min_rate,
+            per_item.max_rate,
+            per_item.total_cost,
+            per_item.total_qty,
+            last.last_rate,
+        )
         rows = (
-            per_item.left_join(last, per_item.item_code == last.last_item)
+            with_last.left_join(prev, with_last.item_code == prev.prev_item)
             .select(
-                per_item.item_code,
-                per_item.purchase_count,
-                per_item.avg_rate,
-                per_item.min_rate,
-                per_item.max_rate,
-                per_item.total_cost,
-                per_item.total_qty,
-                last.last_rate,
+                with_last.item_code,
+                with_last.purchase_count,
+                with_last.avg_rate,
+                with_last.min_rate,
+                with_last.max_rate,
+                with_last.total_cost,
+                with_last.total_qty,
+                with_last.last_rate,
+                prev.prev_rate,
             )
             .execute()
             .pipe(_to_records)
@@ -741,6 +770,7 @@ class ProcurementIntelligence:
         for r in rows:
             avg, mn, mx = _num(r["avg_rate"]), _num(r["min_rate"]), _num(r["max_rate"])
             last_rate = _num(r["last_rate"])
+            prev_rate = _num(r["prev_rate"])
             meta = item_meta.get(r["item_code"], {})
             records.append(
                 {
@@ -752,6 +782,9 @@ class ProcurementIntelligence:
                     "min_rate": mn,
                     "max_rate": mx,
                     "last_rate": last_rate,
+                    "previous_rate": prev_rate,
+                    # Last purchase against the purchase before it, same item, same stock UOM.
+                    "change_vs_previous_pct": _pct(last_rate - prev_rate, prev_rate) if prev_rate and last_rate is not None else None,
                     "price_variance_pct": _pct(last_rate - avg, avg) if avg and last_rate is not None else None,
                     "price_range_pct": _pct(mx - mn, avg) if avg and mx is not None and mn is not None else None,
                     # sum((unit_price_i - min_unit_price) * stock_qty_i)

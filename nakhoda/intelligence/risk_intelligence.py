@@ -110,7 +110,7 @@ def _risk_color(category: str) -> str:
 def _risk_verdict(
     credit_score: float,
     cashflow_score: float,
-    operational_score: float,
+    operational_score: float | None,
     compliance_score: float,
     aggregate_score: float,
     alerts: list[dict],
@@ -124,11 +124,11 @@ def _risk_verdict(
     """
     components = [
         ("Credit", credit_score, WEIGHTS["credit"]),
-        ("Cash Flow", cashflow_score, WEIGHTS["cashflow"]),
+        ("Cash flow", cashflow_score, WEIGHTS["cashflow"]),
         ("Operational", operational_score, WEIGHTS["operational"]),
         ("Compliance", compliance_score, WEIGHTS["compliance"]),
     ]
-    top_name, top_score, _ = max(components, key=lambda c: c[1] * c[2])
+    top_name, top_score, _ = max((c for c in components if c[1] is not None), key=lambda c: c[1] * c[2])
     category = _risk_category(aggregate_score)
     critical = sum(1 for a in alerts if a.get("severity") == "critical")
     verdict = (
@@ -209,7 +209,7 @@ def _overview(
     company: str | None,
     credit_score: float,
     cashflow_score: float,
-    operational_score: float,
+    operational_score: float | None,
     compliance_score: float,
     customer_scores: list[dict],
 ) -> dict:
@@ -219,12 +219,17 @@ def _overview(
     total_suppliers = _scalar_count("Supplier")
     total_items = _active_sku_count()
 
-    aggregate_score = (
-        credit_score * WEIGHTS["credit"]
-        + cashflow_score * WEIGHTS["cashflow"]
-        + operational_score * WEIGHTS["operational"]
-        + compliance_score * WEIGHTS["compliance"]
+    # A component that could not be measured (None) is left out and the others carry its weight, so the
+    # overall score is the weighted average of what was measured, not a total pulled down by a zero.
+    components = (
+        ("credit_risk", credit_score, "credit"),
+        ("cashflow_risk", cashflow_score, "cashflow"),
+        ("operational_risk", operational_score, "operational"),
+        ("compliance_risk", compliance_score, "compliance"),
     )
+    measured_weight = sum(WEIGHTS[w] for _, score, w in components if score is not None)
+    share = 1.0 if all(score is not None for _, score, _ in components) else measured_weight
+    aggregate_score = sum(score * WEIGHTS[w] for _, score, w in components if score is not None) / share
 
     alerts = _top_alerts(company, customer_scores)
     risk_matrix = _risk_matrix(credit_score, cashflow_score, operational_score, compliance_score)
@@ -239,16 +244,13 @@ def _overview(
         "risk_components": {
             key: {
                 "score": score,
-                "category": _risk_category(score),
-                "weight_pct": round(WEIGHTS[weight_key] * 100),
-                "contribution": round(float(score) * WEIGHTS[weight_key], 1),
+                "category": None if score is None else _risk_category(score),
+                "weight_pct": None if score is None else round(WEIGHTS[weight_key] / share * 100),
+                "contribution": None if score is None else round(float(score) * WEIGHTS[weight_key] / share, 1),
+                # Why a component has no score: only operational can be unmeasured (no active stock items).
+                "unmeasured_reason": "No active stock items" if score is None else None,
             }
-            for key, score, weight_key in (
-                ("credit_risk", credit_score, "credit"),
-                ("cashflow_risk", cashflow_score, "cashflow"),
-                ("operational_risk", operational_score, "operational"),
-                ("compliance_risk", compliance_score, "compliance"),
-            )
+            for key, score, weight_key in components
         },
         # Score bands (0-100): the page draws the same limits the verdict uses.
         "risk_bands": {k: {"min": lo, "max": hi} for k, (lo, hi) in RISK_THRESHOLDS.items()},
@@ -357,8 +359,8 @@ def _top_alerts(company: str | None, customer_scores: list[dict]) -> list[dict]:
             {
                 "type": "operational_risk",
                 "severity": "medium",
-                "title": f"Stock Outs: {stockouts} Items",
-                "description": "Multiple items out of stock",
+                "title": f"{stockouts} items have no projected stock",
+                "description": "Active stock items with projected quantity at or below zero",
                 "action": "Review inventory reorder levels",
                 # A stock-out count is not money. No amount rather than 0.
                 "amount": None,
@@ -369,7 +371,7 @@ def _top_alerts(company: str | None, customer_scores: list[dict]) -> list[dict]:
 
 
 def _risk_matrix(
-    credit_score: float, cashflow_score: float, operational_score: float, compliance_score: float
+    credit_score: float, cashflow_score: float, operational_score: float | None, compliance_score: float
 ) -> list[dict]:
     """Risk register for the heatmap.
 
@@ -385,21 +387,24 @@ def _risk_matrix(
     fabricated -- see TODOS.md.
     """
     total_items = _active_sku_count()
-    stockout_ratio = (_stockout_count() / total_items * 100.0) if total_items else 0.0
+    # No active stock items: the stockout likelihood is unmeasured, not zero.
+    stockout_ratio = _stockout_count() / total_items * 100.0 if total_items else None
     supplier_share = _top_supplier_share()
 
     risks = [
-        {"name": "Major Customer Default", "probability": credit_score, "impact": 90, "category": "Credit"},
-        {"name": "Cash Flow Shortage", "probability": cashflow_score, "impact": 70, "category": "Financial"},
-        {"name": "Key Supplier Failure", "probability": round(supplier_share, 1), "impact": 80, "category": "Operational"},
-        {"name": "GST Compliance Issue", "probability": compliance_score, "impact": 60, "category": "Compliance"},
-        {"name": "Inventory Stockout", "probability": round(stockout_ratio, 1), "impact": 40, "category": "Operational"},
-        {"name": "Payment Delays", "probability": credit_score, "impact": 60, "category": "Credit"},
+        {"name": "Major customer default", "probability": credit_score, "impact": 90, "category": "Credit"},
+        {"name": "Cash flow shortage", "probability": cashflow_score, "impact": 70, "category": "Financial"},
+        {"name": "Key supplier failure", "probability": round(supplier_share, 1), "impact": 80, "category": "Operational"},
+        {"name": "GST compliance issue", "probability": compliance_score, "impact": 60, "category": "Compliance"},
+        {"name": "Inventory stockout", "probability": None if stockout_ratio is None else round(stockout_ratio, 1), "impact": 40, "category": "Operational"},
+        {"name": "Payment delays", "probability": credit_score, "impact": 60, "category": "Credit"},
     ]
     for r in risks:
-        r["risk_score"] = round((r["probability"] * r["impact"]) / 100.0, 1)
-        r["risk_category"] = _risk_category(r["risk_score"])
-    return sorted(risks, key=lambda x: x["risk_score"], reverse=True)
+        measured = r["probability"] is not None
+        r["risk_score"] = round((r["probability"] * r["impact"]) / 100.0, 1) if measured else None
+        r["risk_category"] = _risk_category(r["risk_score"]) if measured else None
+    # Unmeasured entries sort last.
+    return sorted(risks, key=lambda x: -1 if x["risk_score"] is None else x["risk_score"], reverse=True)
 
 
 def _aggregate_credit_risk(company: str | None) -> float:
@@ -450,10 +455,11 @@ def _aggregate_cashflow_risk(company: str | None) -> float:
     return round(runway_risk * 0.7 + dso_risk * 0.3, 1)
 
 
-def _aggregate_operational_risk() -> float:
+def _aggregate_operational_risk() -> float | None:
+    """Operational risk score; None (not measured) when there are no active stock items to rate."""
     total_items = _active_sku_count()
     if not total_items:
-        return 0.0
+        return None
     stockout_items = _stockout_count()
     stockout_ratio = stockout_items / total_items * 100.0
 
@@ -724,6 +730,9 @@ def _analyze_payables_risk(company: str | None) -> dict:
     # Customer join in _analyze_credit_risk.
     supplier_names = _display_names("Supplier", "supplier_name", per_supplier["supplier"].dropna().tolist())
 
+    # The table lists the top 50 by amount owed; the true count lets the page say "Top 50 of M".
+    suppliers_total = int(base.aggregate(n=pi.supplier.nunique()).execute().iloc[0]["n"] or 0)
+
     supplier_scores: list[dict] = []
     for r in per_supplier.to_dict(orient="records"):
         sup = r.get("supplier")
@@ -759,9 +768,10 @@ def _analyze_payables_risk(company: str | None) -> dict:
 
     return {
         "supplier_risk_scores": supplier_scores,
+        "supplier_risk_scores_total": suppliers_total,
         "aging_analysis": aging,
         "total_outstanding": ap["total"],
-        "high_risk_suppliers": sum(1 for s in supplier_scores if s["risk_score"] > 70),
+        "high_risk_suppliers": sum(1 for s in supplier_scores if s["risk_category"] in ("High", "Critical")),
         "avg_days_overdue": ap["avg_days_overdue"],
         "avg_days_overdue_basis": AVG_OVERDUE_BASIS,
     }
@@ -866,6 +876,7 @@ def _analyze_cashflow_risk(
             **_liquid_cash_change(company),
         },
         "customer_concentration": concentration,
+        "customer_concentration_total": _customers_billed(company),
         "top_customer_share": top_customer_share,
         "concentration_limit_pct": CONCENTRATION_LIMIT_PCT,
         "cash_forecast": _forecast_cash_flow(company),
@@ -969,16 +980,24 @@ def _overdue_days_trend(company: str | None) -> list[dict]:
     return out
 
 
+def _customers_billed(company: str | None) -> int:
+    """Customers with an invoice in the history window: the M of the concentration table's "top 10 of M"."""
+    si = t("Sales Invoice")
+    q = company_filter(si.filter(si.docstatus == 1, si.posting_date >= _months_ago(HISTORY_MONTHS)), company)
+    return int(q.aggregate(n=si.customer.nunique()).execute().iloc[0]["n"] or 0)
+
+
 def _customer_concentration(company: str | None) -> list[dict]:
     si = t("Sales Invoice")
     cutoff = _months_ago(HISTORY_MONTHS)
     q = company_filter(
         si.filter(si.docstatus == 1, si.posting_date >= cutoff), company
     )
-    total = q.aggregate(v=si.grand_total.sum()).execute().iloc[0]["v"] or 0
+    # Net of tax and credit notes in base currency, as every revenue figure on the other dashboards.
+    total = q.aggregate(v=si.base_net_total.sum()).execute().iloc[0]["v"] or 0
     by_customer = (
         q.group_by(si.customer, si.customer_name)
-        .aggregate(revenue=si.grand_total.sum())
+        .aggregate(revenue=si.base_net_total.sum())
         .order_by([ibis.desc("revenue"), "customer"])
         .limit(10)
         .execute()
@@ -1098,9 +1117,9 @@ def _inventory_risks() -> list[dict]:
     items = item.filter(item.is_stock_item == 1).select(item.name, item.item_group)
     bins = _active_bins()
     joined = items.join(bins, items.name == bins.item_code).select(
-        items.name, items.item_group, bins.actual_qty, bins.stock_value
+        items.name, items.item_group, bins.projected_qty, bins.stock_value
     )
-    mutated = joined.mutate(stockout=joined.actual_qty.fill_null(0) <= 0)
+    mutated = joined.mutate(stockout=joined.projected_qty.fill_null(0) <= 0)
     df = (
         mutated.group_by(mutated.item_group)
         .aggregate(
@@ -1358,7 +1377,7 @@ def _generate_predictive_analytics(company: str | None) -> dict:
         "payment_risk_forecast": payment_risk_forecast,
         "anomalies": anomalies,
         "anomalies_label": "Invoice-day anomalies",
-        "anomalies_basis": "Daily scan: sales and purchase invoice days in the last 7 days more than 2 standard deviations from the last month's daily average. Not the ledger-entry ranking on the ML tab",
+        "anomalies_basis": "Daily scan: sales and purchase invoice days among the last 7 invoicing days more than 2 standard deviations from the last month's daily average. Not the ledger-entry ranking",
         "early_warnings": early_warnings,
         "forecast_confidence": None,  # No model performance tracking exists.
         "last_model_training": datetime.now().isoformat(),
@@ -1720,13 +1739,14 @@ def _liquid_cash_change(company: str | None) -> dict:
 
 def _active_bins():
     """Per-item Bin totals over *active* SKUs only -- the Inventory dashboard's
-    definition (any non-zero actual/reserved/ordered qty). The item master
+    definition (any non-zero actual/reserved/ordered qty), with its projected-stock
+    stockout rule (projected_qty summed over warehouses). The item master
     holds hundreds of catalogue items that never carried stock; counting those
     as "stockouts" read 96.7% here against 56.2% on Inventory."""
     bin_ = t("Bin")
     active = bin_.filter((bin_.actual_qty != 0) | (bin_.reserved_qty != 0) | (bin_.ordered_qty != 0))
     return active.group_by(active.item_code).aggregate(
-        actual_qty=active.actual_qty.sum(), stock_value=active.stock_value.sum()
+        actual_qty=active.actual_qty.sum(), projected_qty=active.projected_qty.sum(), stock_value=active.stock_value.sum()
     )
 
 
@@ -1738,12 +1758,12 @@ def _active_sku_count() -> int:
 
 
 def _stockout_count() -> int:
-    """Active SKUs whose total quantity across every warehouse is <= 0. Bin is
+    """Active SKUs whose total projected quantity across every warehouse is <= 0. Bin is
     pre-aggregated per item, so each SKU is counted once."""
     item = t("Item")
     bins = _active_bins()
     joined = item.filter(item.is_stock_item == 1).join(bins, item.name == bins.item_code)
-    return int(joined.filter(joined.actual_qty <= 0).count().execute())
+    return int(joined.filter(joined.projected_qty <= 0).count().execute())
 
 
 def _top_supplier_share() -> float:
@@ -1759,12 +1779,12 @@ def _top_supplier_share() -> float:
     pi = t("Purchase Invoice")
     cutoff = _months_ago(HISTORY_MONTHS)
     q = pi.filter(pi.docstatus == 1, pi.posting_date >= cutoff)
-    total = q.aggregate(v=pi.grand_total.sum()).execute().iloc[0]["v"] or 0
+    total = q.aggregate(v=pi.base_grand_total.sum()).execute().iloc[0]["v"] or 0
     if not total:
         return 0.0
     df = (
         q.group_by(pi.supplier)
-        .aggregate(v=pi.grand_total.sum())
+        .aggregate(v=pi.base_grand_total.sum())
         .order_by([ibis.desc("v"), "supplier"])
         .limit(1)
         .execute()

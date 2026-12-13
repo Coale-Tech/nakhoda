@@ -10,7 +10,7 @@
       <div class="space-y-4">
         <div class="relative">
           <div
-            class="relative flex items-center bg-surface-white border rounded-lg"
+            class="relative flex items-center bg-card border rounded-lg"
             :class="searchFocused ? 'border-outline-gray-3 ring-1 ring-outline-gray-3' : 'border-outline-gray-2'"
           >
             <Search class="absolute left-3 w-5 h-5 text-ink-gray-5" aria-hidden="true" />
@@ -36,7 +36,7 @@
 
           <div
             v-show="showSuggestions && suggestions.length > 0"
-            class="absolute top-full mt-1 w-full bg-surface-white border border-outline-gray-1 rounded-lg z-50 max-h-64 overflow-y-auto"
+            class="absolute top-full mt-1 w-full bg-card border border-outline-gray-1 rounded-lg z-50 max-h-64 overflow-y-auto"
           >
             <div
               v-for="(suggestion, index) in suggestions"
@@ -109,7 +109,7 @@
           <SkeletonBlock class="h-24 w-full rounded-lg" />
         </div>
 
-        <div v-else-if="searchError" class="rounded-lg border border-outline-gray-1 bg-surface-white p-4 space-y-3">
+        <div v-else-if="searchError" class="rounded-lg border border-outline-gray-1 bg-card p-4 space-y-3">
           <p class="text-sm text-ink-gray-7">{{ searchError }}</p>
           <Button variant="subtle" size="sm" @click="performSearch">Try again</Button>
         </div>
@@ -131,7 +131,7 @@
             </Button>
           </div>
 
-          <div v-if="searchResults?.summary" class="space-y-4 rounded-lg border border-outline-gray-1 bg-surface-white p-4">
+          <div v-if="searchResults?.summary" class="space-y-4 rounded-lg border border-outline-gray-1 bg-card p-4">
             <div class="flex flex-wrap items-center gap-x-6 gap-y-3">
               <div class="flex flex-col">
                 <span class="tnum text-lg font-semibold text-ink-gray-9">{{ searchResults.summary.domains_searched }}</span>
@@ -146,7 +146,7 @@
               <span class="text-sm font-medium text-ink-gray-7">Search assistant</span>
               <p class="text-ink-gray-7 text-sm leading-relaxed">{{ agentResponse }}</p>
             </div>
-            <p class="text-xs text-ink-gray-7">
+            <p class="text-sm text-ink-gray-7">
               <template v-if="searchResults.search_time">Retrieved {{ formatDateTime(searchResults.search_time) }}. </template>
               Match is the share of your search words found in the record: 100% when all appear as whole words, partial words count half. Relevant is how closely your words match a dashboard's topic keywords.
             </p>
@@ -174,14 +174,14 @@
                   <div
                     v-for="rec in navigationRecommendations.suggestions"
                     :key="rec.dashboard_name"
-                    class="rounded-lg border border-outline-gray-1 bg-surface-white p-3 hover:bg-surface-gray-1 cursor-pointer transition-colors duration-150 motion-reduce:transition-none"
+                    class="rounded-lg border border-outline-gray-1 bg-card p-3 hover:bg-surface-gray-1 cursor-pointer transition-colors duration-150 motion-reduce:transition-none"
                     @click="navigateToDashboard(rec.url)"
                   >
                     <div class="flex items-center gap-3">
                       <ArrowRight class="w-4 h-4 text-ink-gray-6 flex-shrink-0" aria-hidden="true" />
                       <div class="flex flex-col">
                         <span class="text-sm font-medium text-ink-gray-9">{{ rec.dashboard_name }}</span>
-                        <span class="text-xs text-ink-gray-6">{{ rec.reason }}</span>
+                        <span class="text-sm text-ink-gray-6">{{ rec.reason }}</span>
                       </div>
                     </div>
                   </div>
@@ -202,7 +202,7 @@
                 @click="navigateToResult(result)"
                 @keydown.enter="navigateToResult(result)"
               >
-                <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-4 hover:bg-surface-gray-1">
+                <div class="rounded-lg border border-outline-gray-1 bg-card p-4 hover:bg-surface-gray-1">
                   <div class="space-y-3">
                     <div class="flex items-start justify-between gap-3">
                       <div class="flex-1 min-w-0 space-y-2">
@@ -220,7 +220,7 @@
                       </div>
                     </div>
                     <p class="text-ink-gray-6 text-sm leading-relaxed">{{ result.preview }}</p>
-                    <div class="flex items-center justify-between text-xs text-ink-gray-6">
+                    <div class="flex items-center justify-between text-sm text-ink-gray-6">
                       <div class="flex items-center gap-1">
                         <span class="truncate max-w-xs">{{ result.source_path }}</span>
                       </div>
@@ -244,7 +244,7 @@
             :key="dashboard.id"
             role="button"
             tabindex="0"
-            class="rounded-lg border border-outline-gray-1 bg-surface-white p-4 hover:bg-surface-gray-1 cursor-pointer"
+            class="rounded-lg border border-outline-gray-1 bg-card p-4 hover:bg-surface-gray-1 cursor-pointer"
             @click="navigateToDashboard(dashboard.url, dashboard.id)"
             @keydown.enter="navigateToDashboard(dashboard.url, dashboard.id)"
           >
@@ -263,7 +263,7 @@
                     :style="{ width: `${dashboard.relevance * 100}%` }"
                   ></div>
                 </div>
-                <span class="text-xs text-ink-gray-6">{{ Math.round(dashboard.relevance * 100) }}% relevant</span>
+                <span class="text-sm text-ink-gray-6">{{ Math.round(dashboard.relevance * 100) }}% relevant</span>
               </div>
             </div>
           </div>
@@ -274,9 +274,9 @@
 
     <div
       v-show="showSearchHistory"
-      class="fixed right-0 top-0 h-full w-full bg-surface-white border-l border-outline-gray-1 z-50 p-4 overflow-y-auto sm:w-80"
+      class="fixed right-0 top-0 h-full w-full bg-card border-l border-outline-gray-1 z-50 p-4 overflow-y-auto sm:w-80"
     >
-      <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-4">
+      <div class="rounded-lg border border-outline-gray-1 bg-card p-4">
         <div class="flex items-center justify-between mb-4">
           <p class="flex items-center gap-2 text-base font-semibold text-ink-gray-9">
             Search history
@@ -294,7 +294,7 @@
             @keydown.enter="searchQuery = item.query; performSearch()"
           >
             <div class="text-sm font-medium text-ink-gray-9">{{ item.query }}</div>
-            <div class="flex items-center justify-between text-xs text-ink-gray-6 mt-1">
+            <div class="flex items-center justify-between text-sm text-ink-gray-6 mt-1">
               <span>{{ item.results_count }} results</span>
               <span>{{ formatDateTime(item.timestamp) }}</span>
             </div>

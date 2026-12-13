@@ -314,7 +314,13 @@ def default_company() -> str | None:
     company = frappe.defaults.get_user_default("Company") or frappe.db.get_single_value(
         "Global Defaults", "default_company"
     )
-    return cstr(company) or None
+    company = cstr(company) or None
+    # The site default may be a company this user may not report on: use theirs, or None
+    # (every company they may see) when they have several.
+    allowed = frappe.get_list("Company", pluck="name")
+    if company and company not in allowed:
+        return allowed[0] if len(allowed) == 1 else None
+    return company
 
 
 def base_currency(company: str | None, default: str = "USD") -> str:

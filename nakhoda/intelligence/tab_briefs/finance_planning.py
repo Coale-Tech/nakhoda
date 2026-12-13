@@ -75,7 +75,8 @@ def _scenarios(p: dict):
     prob = mc.get("probability_of_loss")
     if prob is None:
         return None
-    text = f"{_f(prob):g}% of {mc.get('simulations'):,} simulated outcomes end in a loss"
+    sims = mc.get("simulations")
+    text = f"{_f(prob):g}% of {f'{sims:,} ' if sims is not None else 'the '}simulated outcomes end in a loss"
     if be.get("revenue") is not None and be.get("margin_of_safety") is not None:
         text += f"; break-even revenue is {money(be['revenue'], cur)}, a {_f(be['margin_of_safety']):g}% margin of safety"
     sev = "low" if prob <= LOSS_GOOD else "medium" if prob <= LOSS_WARN else "high"
@@ -120,12 +121,13 @@ def _lower(name: str) -> str:
 
 
 def _ratios(p: dict):
-    cards = [c for c in (p.get("ratio_trends") or {}).get("ratio_cards") or [] if c.get("value") is not None]
+    # A card with no status was never compared with a benchmark: it neither passes nor falls short.
+    cards = [c for c in (p.get("ratio_trends") or {}).get("ratio_cards") or [] if c.get("value") is not None and c.get("status")]
     if not cards:
         return None
     off = [c for c in cards if c.get("status") != "good"]
     text = f"{len(off)} of {plural(len(cards), 'measurable ratio')} fall short of the generic benchmark"
-    pick = [c for c in off if c["name"] in ("Gross Margin", "Net Margin", "Asset Turnover")]
+    pick = [c for c in off if c["name"] in ("Gross Margin", "Net Margin", "Asset Turnover") and c.get("benchmark") is not None]
     if pick:
         text += ": " + ", ".join(f"{c['name'].lower()} {c['value']:g}{u} against {c['benchmark']:g}{u}" for c in pick for u in ["%" if "Margin" in c["name"] else ""])
     sev = "high" if any(c.get("status") == "critical" for c in off) else "medium" if off else "low"
@@ -161,7 +163,7 @@ def _cost(p: dict):
         text += ". No cost ratio can be graded for this period"
     if ungraded:
         text += "; no data for " + ", ".join(c["name"].lower() for c in ungraded)
-    sev = {"risky": "high", "moderate": "medium"}.get(cs.get("overall_status"), "low")
+    sev = {"good": "low", "moderate": "medium", "risky": "high"}.get(cs.get("overall_status"), "none")
 
     def val(c: dict, key: str) -> str:
         return f"{c[key]:g}{c.get('unit') or ''}"
@@ -255,7 +257,9 @@ def lazy_budget(p: dict):
     s = p.get("summary") or {}
     if s.get("total_budget") is None or s.get("variance_percentage") is None:
         return None
-    v = abs(_f(s["variance_percentage"]))
+    # Income above plan or spend below plan is favourable and must not read as a warning: judge the overspent lines only.
+    adverse, budget = s.get("adverse_variance"), _f(s["total_budget"])
+    v = _f(adverse) * 100 / abs(budget) if adverse is not None and budget else abs(_f(s["variance_percentage"]))
     sev = "high" if v > BUDGET_HIGH else "medium" if v > BUDGET_MED else "low"
     # The strip carries the actual, the budget to date and the utilisation.
     return brief(

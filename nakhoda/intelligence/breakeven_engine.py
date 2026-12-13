@@ -200,7 +200,7 @@ class BreakevenEngine:
             .select(
                 SalesInvoiceItem.item_code,
                 Sum(SalesInvoiceItem.base_net_amount).as_("period_revenue"),
-                Sum(SalesInvoiceItem.qty).as_("period_qty"),
+                Sum(SalesInvoiceItem.stock_qty).as_("period_qty"),  # stock UOM, like Bin.valuation_rate
             )
             .where(SalesInvoice.docstatus == 1)
             .where(SalesInvoice.company.isin(self.companies))
@@ -212,8 +212,8 @@ class BreakevenEngine:
         for sp in sales_prices:
             revenue = float(sp.period_revenue or 0)
             qty = float(sp.period_qty or 0)
-            # net_amount / qty -- handles discount-inclusive pricing correctly
-            # (qty is in the same UOM as net_amount, so the ratio is unit price)
+            # net_amount / stock_qty: unit price per stock UOM, the unit Bin.valuation_rate and
+            # Item.standard_rate use, so price, cost and quantity share one unit (discount-inclusive).
             # Bug: this loop computed revenue/qty but never wrote it into
             # sales_price_map, so every item's selling_price fell through to
             # the master-price fallback (usually 0) -- contribution_margin
@@ -256,7 +256,7 @@ class BreakevenEngine:
             .on(SalesInvoiceItem.parent == SalesInvoice.name)
             .select(
                 SalesInvoiceItem.item_code,
-                Coalesce(Sum(SalesInvoiceItem.qty), 0).as_("total_qty"),
+                Coalesce(Sum(SalesInvoiceItem.stock_qty), 0).as_("total_qty"),
                 Coalesce(Sum(SalesInvoiceItem.base_net_amount), 0).as_("total_revenue"),
             )
             .where(SalesInvoice.docstatus == 1)

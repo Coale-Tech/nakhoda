@@ -43,6 +43,9 @@ export function returnStatus(status: string | null | undefined): MarkStatus {
     case 'pending':
     case 'due':
       return { severity: 'medium', label: 'Pending' }
+    // The server's "Unknown" means no return is logged: unconfirmed filing is never read as low risk (map T1).
+    case 'unknown':
+      return { severity: 'medium', label: NOT_MEASURED }
     default:
       return { severity: 'none', label: NOT_MEASURED }
   }

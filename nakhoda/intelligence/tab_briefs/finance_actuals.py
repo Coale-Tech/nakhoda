@@ -116,7 +116,9 @@ def _payables(p: dict):
     if overdue and overdue.get("amount"):
         actions.append(action("Agree a plan for overdue payables", f"{plural(overdue['count'], 'invoice')} are past their due date.", impact=money(overdue["amount"], cur)))
     if not soon:
-        return brief("none", f"{money(pay['total_outstanding'], cur)} is outstanding across {plural(pay.get('invoice_count') or 0, 'invoice')}; none falls due in the next {DUE_SOON_DAYS} days.", details, actions)
+        # Overdue bills are the larger exposure; "none due soon" alone would read as a clean payables book.
+        late = f" {money(overdue['amount'], cur)} is already overdue." if overdue and overdue.get("amount") else ""
+        return brief("medium" if late else "none", f"{money(pay['total_outstanding'], cur)} is outstanding across {plural(pay.get('invoice_count') or 0, 'invoice')}; none falls due in the next {DUE_SOON_DAYS} days.{late}", details, actions)
     due = sum(_f(u["outstanding_amount"]) for u in soon)
     first = min(soon, key=lambda u: u["days_until_due"])
     first_due = day(first["due_date"])

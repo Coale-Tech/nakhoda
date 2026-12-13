@@ -44,6 +44,8 @@ def _now_iso() -> str:
 # Below this many active employees a single person moves a rate by several points,
 # so attrition and attendance are indicative only.
 MIN_RELIABLE_HEADCOUNT = 30
+# A department with fewer staff than this shows no pay figure: with one or two people the average is a person's salary.
+MIN_DEPARTMENT_STAFF = 3
 # The headcount chart keeps the latest 25 points (two years of month ends plus the opening).
 MAX_TREND_POINTS = 25
 
@@ -107,6 +109,19 @@ ATTRITION_CRITICAL_PCT = 20
 QUARTER_DAYS = 91.25
 
 
+def _no_payroll(note: str) -> Dict[str, Any]:
+    """Payroll with no Salary Slips: every figure is unmeasured (None), never a 0 that reads as a real cost."""
+    return {
+        "total_payroll_cost": None,
+        "average_salary": None,
+        "cost_per_employee": None,
+        "employees_on_payroll": None,
+        "deduction_rate_pct": None,
+        "payroll_efficiency": "no_data",
+        "payroll_data_note": note,
+    }
+
+
 def _median(values: List[float]) -> float:
     """Plain-Python median. Operates on a list of at most a few hundred
     per-department averages, so no numpy needed."""
@@ -139,6 +154,48 @@ def _shannon_normalised(counts: List[int]) -> float:
     diversity = -sum(p * math.log2(p) for p in proportions)
     max_div = math.log2(len(counts))
     return round((diversity / max_div * 100), 1) if max_div > 0 else 0
+
+
+def _text_or_none(value) -> str | None:
+    """A text cell from whatever the driver returned: None, NaN and "" are all "not set"."""
+    return None if value is None or value != value or value == "" else str(value)
+
+
+def workforce_gaps(positions: List[Dict[str, Any]], staff: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Gap per approved position: approved minus filled, summed over duplicate rows.
+
+    ``positions`` are ``{department, designation, positions}``, one per Staffing Plan Detail row
+    (department is None when the plan names none, which speaks for the whole company).
+    ``staff`` are active-employee counts ``{department, designation, count}``. Two rows with the
+    same department and designation are one position pool: their approved numbers add, and the
+    people filled are counted once. The gap is signed (negative is over-filled).
+    """
+    approved: Dict[tuple, int] = {}
+    for p in positions:
+        key = (p["department"], p["designation"])
+        approved[key] = approved.get(key, 0) + int(p["positions"])
+
+    def filled(department, designation) -> int:
+        return sum(
+            int(s["count"]) for s in staff
+            if s["designation"] == designation and (department is None or s["department"] == department)
+        )
+
+    rows = []
+    for (department, designation), n in approved.items():
+        f = filled(department, designation)
+        rows.append({
+            "department": department, "designation": designation,
+            "approved": n, "filled": f, "gap": n - f, "over_by": max(f - n, 0),
+        })
+    rows.sort(key=lambda r: (-r["gap"], r["designation"], r["department"] or ""))
+    return {
+        "rows": rows,
+        "approved_positions": sum(r["approved"] for r in rows),
+        "filled_positions": sum(r["filled"] for r in rows),
+        "open_positions": sum(max(r["gap"], 0) for r in rows),
+        "over_filled": sum(r["over_by"] for r in rows),
+    }
 
 
 class HRIntelligence:
@@ -175,6 +232,7 @@ class HRIntelligence:
             "engagement_indicators": self._analyze_engagement(),
             "attrition_risk": self._predict_attrition_risk(),
             "hiring_forecast": self._forecast_hiring_needs(),
+            "workforce_plan": self._workforce_plan(),
             "recommendations": self._generate_hr_recommendations(),
         }
 
@@ -470,15 +528,9 @@ class HRIntelligence:
         net_change = closing - opening
 
         growth_rate = (net_change / opening * 100) if opening else 0
-        # Note: `turnover_rate_pct` here uses the *active* headcount
-        # denominator (snapshot of currently-employed). `attrition_metrics
-        # .attrition_rate_pct` uses the *all* Employee denominator. Both
-        # formulas are legitimate (one is a snapshot, the other is a
-        # full-population rate) but the dashboard surfaces both side-by-
-        # side, so the difference can look like a bug. The Headcount tab
-        # does not display this field today; it's only here for callers
-        # that asked for a "headcount turnover" specifically.
-        turnover_rate = (exits / total_active * 100) if total_active else 0
+        # One exit rate everywhere: `attrition_metrics.attrition_rate_pct` (exits over average headcount).
+        # A second "turnover" rate over active headcount used to ride along here and disagreed with it.
+        attrition_rate = self._analyze_attrition()["attrition_rate_pct"]
         hire_rate = (new_hires / total_active * 100) if total_active else 0
 
         dept = c["department_breakdown"]
@@ -491,7 +543,6 @@ class HRIntelligence:
             "exits": exits,
             "net_growth": net_change,
             "growth_rate_pct": round(growth_rate, 2),
-            "turnover_rate_pct": round(turnover_rate, 2),
             "hire_rate_pct": round(hire_rate, 2),
             "opening_headcount": opening,
             "closing_headcount": closing,
@@ -507,7 +558,7 @@ class HRIntelligence:
             "largest_department": largest_dept.get("department") or "N/A",
             "smallest_department": smallest_dept.get("department") or "N/A",
             "department_count": len(dept),
-            "headcount_health": "healthy" if growth_rate >= 0 and turnover_rate < ATTRITION_HIGH_PCT else "needs_attention",
+            "headcount_health": "healthy" if growth_rate >= 0 and attrition_rate < ATTRITION_HIGH_PCT else "needs_attention",
         }
 
     def _analyze_attrition(self) -> Dict[str, Any]:
@@ -542,6 +593,8 @@ class HRIntelligence:
             "total_exits": total_exits,
             "voluntary_exits": voluntary_exits,
             "involuntary_exits": involuntary_exits,
+            # Exits with no recorded reason, so voluntary + involuntary + unspecified = total_exits.
+            "unspecified_exits": max(total_exits - voluntary_exits - involuntary_exits, 0),
             "voluntary_rate_pct": round(voluntary_rate, 2),
             "involuntary_rate_pct": round(involuntary_rate, 2),
             "attrition_risk_level": attrition_risk,
@@ -555,15 +608,7 @@ class HRIntelligence:
             return self._payroll_cache  # type: ignore[attr-defined]
 
         if not frappe.db.table_exists("Salary Slip"):
-            return {
-                "total_payroll_cost": 0,
-                "average_salary": 0,
-                "cost_per_employee": 0,
-                "employees_on_payroll": 0,
-                "deduction_rate_pct": 0,
-                "payroll_efficiency": "no_data",
-                "payroll_data_note": "Salary Slip table not available on this site",
-            }
+            return _no_payroll("Salary Slip table not available on this site")
 
         ss = t("Salary Slip")
         ss_period = ss.filter(
@@ -585,15 +630,7 @@ class HRIntelligence:
         )
 
         if totals_df is None or not len(totals_df):
-            return {
-                "total_payroll_cost": 0,
-                "average_salary": 0,
-                "cost_per_employee": 0,
-                "employees_on_payroll": 0,
-                "deduction_rate_pct": 0,
-                "payroll_efficiency": "no_data",
-                "payroll_data_note": "No Salary Slip records in this period",
-            }
+            return _no_payroll("No Salary Slip records in this period")
 
         r = totals_df.iloc[0]
         total_gross = float(r.get("total_gross") or 0)
@@ -612,15 +649,7 @@ class HRIntelligence:
         # `payroll_efficiency: "optimal"` for a company with no payroll
         # cycle at all instead of the honest no_data branch.
         if employees_paid == 0:
-            return {
-                "total_payroll_cost": 0,
-                "average_salary": 0,
-                "cost_per_employee": 0,
-                "employees_on_payroll": 0,
-                "deduction_rate_pct": 0,
-                "payroll_efficiency": "no_data",
-                "payroll_data_note": "No Salary Slip records in this period",
-            }
+            return _no_payroll("No Salary Slip records in this period")
 
         # Department breakdown via Employee join
         dept_payroll_df = (
@@ -880,7 +909,8 @@ class HRIntelligence:
         c = self._compressed_corpora()
         dept_hc = {d["department"]: d["count"] for d in c["department_breakdown"]}
 
-        # Department payroll (zeroed on sites with no payroll data)
+        # Department payroll. A pay figure is None (not measured) when the department has no slips
+        # or fewer than MIN_DEPARTMENT_STAFF people: with so few, the average is an individual's salary.
         payroll = self._analyze_payroll()
         dept_pr = {
             d["department"]: d
@@ -888,44 +918,32 @@ class HRIntelligence:
         }
 
         merged = {}
-        for dept_name, headcount in dept_hc.items():
-            pr = dept_pr.get(dept_name, {})
+        for dept_name in {**dept_hc, **dept_pr}:
+            headcount = dept_hc.get(dept_name, 0)
+            pr = dept_pr.get(dept_name) if headcount >= MIN_DEPARTMENT_STAFF else None
             merged[dept_name] = {
                 "headcount": headcount,
-                "payroll_cost": float(pr.get("total_cost") or 0),
-                "cost_per_employee": float(pr.get("avg_cost") or 0),
+                "payroll_cost": float(pr["total_cost"]) if pr else None,
+                "cost_per_employee": float(pr["avg_cost"]) if pr else None,
             }
-        # Include any payroll-only departments (no employees in current list)
-        for dept_name, pr in dept_pr.items():
-            if dept_name not in merged:
-                merged[dept_name] = {
-                    "headcount": 0,
-                    "payroll_cost": float(pr.get("total_cost") or 0),
-                    "cost_per_employee": float(pr.get("avg_cost") or 0),
-                }
 
-        if merged:
-            highest_cost_dept = max(
-                merged.items(), key=lambda kv: kv[1]["payroll_cost"]
-            )[0]
-            largest_dept = max(
-                merged.items(), key=lambda kv: kv[1]["headcount"]
-            )[0]
-        else:
-            highest_cost_dept = "N/A"
-            largest_dept = "N/A"
+        costed = {k: v for k, v in merged.items() if v["payroll_cost"] is not None}
+        highest_cost_dept = max(costed.items(), key=lambda kv: kv[1]["payroll_cost"])[0] if costed else "N/A"
+        largest_dept = max(merged.items(), key=lambda kv: kv[1]["headcount"])[0] if merged else "N/A"
 
         return {
             "department_metrics": merged,
             "highest_cost_department": highest_cost_dept,
             "largest_department": largest_dept,
             "total_departments": len(merged),
+            "min_department_staff": MIN_DEPARTMENT_STAFF,
         }
 
     def _analyze_compensation(self) -> Dict[str, Any]:
         payroll = self._analyze_payroll()
         dept_payroll = payroll.get("department_breakdown", [])
 
+        dept_payroll = [d for d in dept_payroll if d.get("employee_count", 0) >= MIN_DEPARTMENT_STAFF]
         if not dept_payroll:
             return {
                 "median_salary": 0,
@@ -1161,6 +1179,99 @@ class HRIntelligence:
             "exits_in_period": attr.get("total_exits", 0),
             "projection_basis": _("Forecast: the {0} rate ({1} days) scaled to one quarter").format(attr.get("period_label"), days),
         }
+
+    def _workforce_plan(self) -> Dict[str, Any]:
+        """Approved positions against the people filled, from the Staffing Plans in force today.
+
+        Approved is ``number_of_positions`` on each row of every submitted Staffing Plan whose
+        window holds today (the doctype has no status field: submitted is its active state).
+        A plan with a department speaks for that department; a plan without one speaks for the
+        designation across the company. Filled is active Employees with the same designation
+        (and department when the plan names one). The gap is approved minus filled, so a
+        negative gap is an over-filled position. Every figure is None, never 0, when no plan
+        is in force, and ``note`` says why.
+        """
+        none = {
+            "available": False, "plans": [], "rows": [],
+            "approved_positions": None, "filled_positions": None,
+            "open_positions": None, "over_filled": None,
+        }
+        if not (frappe.db.table_exists("Staffing Plan") and frappe.db.table_exists("Staffing Plan Detail")):
+            return {**none, "note": _("Staffing Plan is not available on this site (HRMS is not installed or not migrated).")}
+        if not frappe.has_permission("Staffing Plan", "read"):
+            return {**none, "note": _("You do not have access to Staffing Plans.")}
+
+        today = date.today()
+        sp = t("Staffing Plan")
+        if self.company:
+            sp = sp.filter(sp["company"] == self.company)
+        submitted = sp.filter(sp["docstatus"] == 1)
+        in_force = submitted.filter(
+            (submitted["from_date"] <= str(today)) & (submitted["to_date"] >= str(today))
+        )
+        plans_df = in_force.select(
+            "name", "department", "from_date", "to_date"
+        ).order_by("from_date").execute()
+
+        if plans_df is None or not len(plans_df):
+            ends = submitted.aggregate(
+                last_end=submitted["to_date"].max(), next_start=submitted["from_date"].min(),
+                n=submitted.count(),
+            ).execute()
+            r = ends.iloc[0]
+            if not int(r.get("n") or 0):
+                note = _("No submitted Staffing Plan exists. Create and submit one in HR, under Staffing Plan.")
+            else:
+                past = _as_date(r.get("last_end"))
+                note = (
+                    _("No submitted Staffing Plan covers today; the latest ended on {0}.").format(past)
+                    if past and past < today
+                    else _("No submitted Staffing Plan covers today; the next starts on {0}.").format(_as_date(r.get("next_start")))
+                )
+            return {**none, "note": note}
+
+        plans = [
+            {
+                "name": p["name"],
+                "department": _text_or_none(p.get("department")),
+                "from_date": _as_date(p["from_date"]).isoformat(),
+                "to_date": _as_date(p["to_date"]).isoformat(),
+            }
+            for p in plans_df.to_dict("records")
+        ]
+        by_plan = {p["name"]: p for p in plans}
+
+        spd = t("Staffing Plan Detail")
+        spd = spd.filter(spd["parent"].isin(list(by_plan)))
+        detail_df = spd.select("parent", "designation", "number_of_positions").execute()
+        positions = [
+            {
+                "department": by_plan[d["parent"]]["department"],
+                "designation": _text_or_none(d.get("designation")),
+                "positions": int(d.get("number_of_positions") or 0),
+            }
+            for d in (detail_df.to_dict("records") if detail_df is not None else [])
+            if d.get("designation") not in (None, "") and d["parent"] in by_plan
+        ]
+
+        employee = t("Employee")
+        active = employee.filter(employee["status"] == "Active")
+        if self.company:
+            active = active.filter(active["company"] == self.company)
+        staff_df = (
+            active.group_by([active["department"].name("department"), active["designation"].name("designation")])
+            .aggregate(count=active.count())
+            .execute()
+        )
+        staff = [
+            {"department": _text_or_none(s.get("department")), "designation": _text_or_none(s.get("designation")), "count": int(s.get("count") or 0)}
+            for s in (staff_df.to_dict("records") if staff_df is not None else [])
+        ]
+
+        gaps = workforce_gaps(positions, staff)
+        if not gaps["rows"]:
+            return {**none, "plans": plans, "note": _("The Staffing Plan in force has no designation rows.")}
+        return {"available": True, "plans": plans, "note": None, **gaps}
 
     def _generate_hr_recommendations(self) -> List[Dict[str, Any]]:
         attr = self._analyze_attrition()

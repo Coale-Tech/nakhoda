@@ -7,18 +7,18 @@
 			<p>No open foreign currency invoice, so there is no exposure or at-risk invoice to show.</p>
 			<button
 				type="button"
-				class="font-medium text-accent-strong underline underline-offset-2"
+				class="rounded font-medium text-accent-strong underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-outline-gray-4"
 				@click="drillDown.open(finEndpoint, 'Foreign currency accounts', { metric: 'forex_exposure' })"
 			>View foreign currency accounts</button>
 		</div>
 
 		<!-- Exposure by Currency -->
-		<div v-if="data.exposure_summary?.length" class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
+		<div v-if="data.exposure_summary?.length" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
 			<SectionHeader variant="caption" title="Forex exposure by currency" hint="Foreign currency per row; value in base currency" :level="2">
 				<template #actions>
 					<button
 						type="button"
-						class="text-sm font-medium text-accent-strong underline underline-offset-2"
+						class="rounded text-sm font-medium text-accent-strong underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-outline-gray-4"
 						@click="drillDown.open(finEndpoint, 'Foreign currency accounts', { metric: 'forex_exposure' })"
 					>View foreign currency accounts</button>
 				</template>
@@ -27,7 +27,7 @@
 				<List v-if="data.exposure_summary?.length"
 					:columns="['6rem', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', '6rem', 'minmax(0,1fr)', '6rem']"
 					class="list-row-px-3 w-full min-w-[52rem]" aria-label="Forex exposure by currency">
-					<ListHeader>
+					<ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
 						<ListHeaderCell>Currency</ListHeaderCell>
 						<ListHeaderCell class="justify-end">Receivable</ListHeaderCell>
 						<ListHeaderCell class="justify-end">Payable</ListHeaderCell>
@@ -49,9 +49,9 @@
 								<ListCell class="justify-end text-sm font-medium tabular-nums text-ink-gray-9">
 									{{ formatCurrency(exp.net_exposure, exp.currency, { compact: true }) }}
 								</ListCell>
-								<ListCell class="justify-end text-sm tabular-nums text-ink-gray-7">{{ exp.current_rate }}</ListCell>
+								<ListCell class="justify-end text-sm tabular-nums text-ink-gray-7">{{ rateText(exp) }}</ListCell>
 								<ListCell class="justify-end text-sm font-bold tabular-nums text-ink-gray-9">
-									{{ formatCurrency(exp.net_exposure_base, currency, { compact: true }) }}
+									{{ exp.net_exposure_base == null ? NO_VALUE : formatCurrency(exp.net_exposure_base, currency, { compact: true }) }}
 								</ListCell>
 								<ListCell class="justify-center">
 									<span class="text-ink-gray-7">{{ exp.position }}</span>
@@ -65,22 +65,13 @@
 		</div>
 
 		<!-- At-Risk Invoices -->
-		<div v-if="data.at_risk_invoices?.length" class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-			<SectionHeader variant="caption" :title="`At-risk foreign currency invoices (${data.at_risk_invoices?.length || 0})`" :level="2">
-				<template #actions>
-					<button
-						v-if="(data.at_risk_invoices?.length || 0) > INVOICE_CAP"
-						type="button"
-						class="text-sm font-medium text-accent-strong underline underline-offset-2"
-						@click="showAllInvoices = !showAllInvoices"
-					>{{ showAllInvoices ? 'Show top 5' : `Show all ${data.at_risk_invoices?.length}` }}</button>
-				</template>
-			</SectionHeader>
+		<div v-if="data.at_risk_invoices?.length" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+			<SectionHeader variant="caption" title="At-risk foreign currency invoices" :hint="rankingHint('Largest outstanding first', data.at_risk_invoices?.length ?? 0, INVOICE_CAP, showAllInvoices)" :level="2" />
 			<ScrollX class="mt-4" label="At-risk foreign currency invoices">
 				<List v-if="data.at_risk_invoices?.length"
 					:columns="['4rem', '10rem', 'minmax(0,1fr)', '5rem', 'minmax(0,1fr)', '5rem', '6.5rem', '9rem']"
 					class="list-row-px-3 w-full min-w-[60rem]" aria-label="At-risk foreign currency invoices">
-					<ListHeader>
+					<ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
 						<ListHeaderCell>Type</ListHeaderCell>
 						<ListHeaderCell>Invoice</ListHeaderCell>
 						<ListHeaderCell>Party</ListHeaderCell>
@@ -115,15 +106,16 @@
 					</ListRows>
 				</List>
 			</ScrollX>
+			<ShowAllRow v-model="showAllInvoices" :total="data.at_risk_invoices?.length ?? 0" :limit="INVOICE_CAP" />
 		</div>
 
 		<!-- Realised forex gain / loss, from settled foreign currency entries -->
-		<div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
+		<div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
 			<SectionHeader variant="caption" title="Realised forex gain and loss by month" :hint="`${currency}; last 12 months`" :level="2" />
 			<ScrollX class="mt-4" label="Realised forex gain and loss">
 				<List v-if="data.realized_forex_trend?.length" :columns="['8rem', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)']"
 					class="list-row-px-3 w-full" aria-label="Realised forex gain and loss, last 12 months">
-					<ListHeader>
+					<ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
 						<ListHeaderCell>Period</ListHeaderCell>
 						<ListHeaderCell class="justify-end">Gain</ListHeaderCell>
 						<ListHeaderCell class="justify-end">Loss</ListHeaderCell>
@@ -163,8 +155,11 @@ import StatStrip, { type StatItem } from '../StatStrip.vue'
 import type { useDrillDown } from '../../composables/useDrillDown'
 import { severityBadge } from '../../utils/status'
 import { formatDate, formatPeriod } from './format'
-import { formatMoney as formatCurrency, fmtDays } from '../../utils/format'
+import { formatMoney as formatCurrency, fmtDays, NO_VALUE } from '../../utils/format'
 import type { ForexData } from './types'
+import { rateText, unrealisedItem } from './forexFigures'
+import ShowAllRow from '../ShowAllRow.vue'
+import { capRows, rankingHint } from './ranking'
 
 const props = defineProps<{
 	data: ForexData
@@ -175,31 +170,22 @@ const props = defineProps<{
 
 const stripItems = computed<StatItem[]>(() => {
 	const net = props.data.net_exposure_base
-	const unrealised = props.data.net_unrealized
 	return [
 		{
 			label: 'Net forex exposure',
-			amount: Math.abs(net || 0),
-			sublabel: !net ? 'No open position' : net > 0 ? 'Long (net receivable)' : 'Short (net payable)',
+			amount: net == null ? null : Math.abs(net),
+			sublabel: net == null ? 'Not measured' : !net ? 'No open position' : net > 0 ? 'Long (net receivable)' : 'Short (net payable)',
 			tone: net && net < 0 ? 'neg' : undefined,
 		},
-		{ label: 'Foreign receivables', amount: props.data.total_receivable_base || 0, sublabel: `In base currency (${props.currency})` },
-		{ label: 'Foreign payables', amount: props.data.total_payable_base || 0, sublabel: `In base currency (${props.currency})` },
-		{
-			label: 'Unrealised gain or loss',
-			amount: unrealised || 0,
-			sublabel: 'From rate changes',
-			tone: unrealised && unrealised < 0 ? 'neg' : undefined,
-		},
+		{ label: 'Foreign receivables', amount: props.data.total_receivable_base ?? null, sublabel: `In base currency (${props.currency})` },
+		{ label: 'Foreign payables', amount: props.data.total_payable_base ?? null, sublabel: `In base currency (${props.currency})` },
+		unrealisedItem(props.data),
 	]
 })
 
 const INVOICE_CAP = 5
 const showAllInvoices = ref(false)
-const visibleInvoices = computed(() => {
-	const rows = props.data.at_risk_invoices ?? []
-	return showAllInvoices.value ? rows : rows.slice(0, INVOICE_CAP)
-})
+const visibleInvoices = computed(() => capRows(props.data.at_risk_invoices ?? [], showAllInvoices.value, INVOICE_CAP))
 
 const openDocument = (doctype: string, name: string) => {
 	window.open(`/app/${doctype.toLowerCase().replace(/ /g, '-')}/${name}`, '_blank')

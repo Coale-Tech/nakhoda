@@ -33,6 +33,8 @@ from pathlib import Path
 import frappe
 import frappe.share
 from frappe import _
+from frappe.query_builder import Order
+from frappe.query_builder.functions import IfNull
 from frappe.utils import cint
 from frappe.utils.synchronization import filelock
 
@@ -196,11 +198,13 @@ def get_imported_templates() -> dict[str, str]:
 	"""Map of template id -> the record this site already imported from it. One
 	shared copy per site, derived from a live query rather than a stored flag,
 	so deleting the record re-enables its template in the library on its own."""
-	rows = frappe.get_all(
-		DOCTYPE,
-		filters={"from_template": ["!=", ""]},
-		fields=["from_template", "name"],
-		order_by="creation asc",
+	tpl = frappe.qb.DocType(DOCTYPE)
+	rows = (
+		frappe.qb.from_(tpl)
+		.select(tpl.from_template, tpl.name)
+		.where(IfNull(tpl.from_template, "") != "")
+		.orderby(tpl.creation)
+		.run(as_dict=True)
 	)
 	imported: dict[str, str] = {}
 	for row in rows:
@@ -251,12 +255,13 @@ def list_dashboards() -> list[dict]:
 	`from_template` set, newest-modified first. The shipped-but-not-yet-
 	imported entries `get_intelligence_templates` also returns never appear
 	here; this list is only what a user can actually open."""
-	fields = ["name", "key", "title", "icon", "color", "from_template", "modified"]
-	return frappe.get_all(
-		DOCTYPE,
-		fields=fields,
-		filters={"from_template": ["is", "set"]},
-		order_by="modified desc",
+	tpl = frappe.qb.DocType(DOCTYPE)
+	return (
+		frappe.qb.from_(tpl)
+		.select(*(tpl[f] for f in ["name", "key", "title", "icon", "color", "from_template", "modified"]))
+		.where(IfNull(tpl.from_template, "") != "")
+		.orderby(tpl.modified, order=Order.desc)
+		.run(as_dict=True)
 	)
 
 

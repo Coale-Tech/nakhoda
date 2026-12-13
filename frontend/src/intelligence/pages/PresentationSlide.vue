@@ -1,6 +1,6 @@
 <template>
   <section
-    class="presentation-slide flex flex-col bg-surface-white text-ink-gray-9"
+    class="presentation-slide flex flex-col bg-card text-ink-gray-9"
     :class="fullscreen ? 'min-h-screen p-8' : 'min-h-[25rem] rounded-lg border border-outline-gray-1 p-6'"
   >
     <header :class="slide.type === 'title' ? 'pt-12' : ''">
@@ -55,7 +55,7 @@
       <p v-else-if="slide.type === 'chart'" class="text-sm text-ink-gray-7">No figures for this period.</p>
 
       <div v-else-if="slide.type === 'table' && slide.content.table_data" class="overflow-hidden rounded-lg border border-outline-gray-1">
-        <List class="list-row-px-6" :columns="tableColumns">
+        <List :aria-label="slide.content.title || 'Table'" class="list-row-px-6" :columns="tableColumns">
           <ListHeader class="h-12 bg-surface-gray-1 text-sm font-medium">
             <ListHeaderCell
               v-for="(header, i) in slide.content.table_data.headers"
@@ -85,7 +85,7 @@
 
       <div v-else-if="slide.type === 'decisions'">
         <p v-if="!slide.content.decisions?.length" class="text-ink-gray-8">{{ slide.content.empty_text }}</p>
-        <List v-else class="list-row-px-6" :columns="decisionColumns">
+        <List v-else :aria-label="slide.content.title || 'Decisions'" class="list-row-px-6" :columns="decisionColumns">
           <ListHeader class="h-12 bg-surface-gray-1 text-sm font-medium">
             <ListHeaderCell v-for="header in decisionHeaders" :key="header" class="text-ink-gray-9">{{ header }}</ListHeaderCell>
           </ListHeader>
@@ -103,7 +103,7 @@
       </div>
     </div>
 
-    <footer class="slide-footer mt-8 space-y-1 text-xs text-ink-gray-7">
+    <footer class="slide-footer mt-8 space-y-1 text-sm text-ink-gray-7">
       <p v-if="slide.content.footnote">{{ slide.content.footnote }}</p>
       <p v-if="slide.sources?.length" class="tnum">
         Source: {{ slide.sources.join('; ') }}.<template v-if="slide.retrieved"> Retrieved {{ formatDateTime(slide.retrieved) }}.</template>

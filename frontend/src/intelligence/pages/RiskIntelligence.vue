@@ -23,7 +23,8 @@ import ShowAllRow from '../components/ShowAllRow.vue'
 import OverviewTemplate from '../components/OverviewTemplate.vue'
 import OverviewEmptyState from '../components/OverviewEmptyState.vue'
 import { themeColor } from '../utils/chartTheme'
-import { severityAria, scoreSeverity, normaliseSeverity, type Severity } from '../utils/status'
+import { severityAria, scoreSeverity, normaliseSeverity, severityTint, type Severity } from '../utils/status'
+import { bandIndexOf, buildHeat, heatBandsFrom } from '../utils/riskHeat'
 import {
   cashRunwayLabel, fmtDays, fmtInt, fmtMoney, fmtPct, formatCount, formatDate, formatMonth, NO_VALUE,
 } from '../utils/format'
@@ -62,7 +63,7 @@ interface RiskAlert {
    */
   amount?: number | null
 }
-interface RiskComponent { score: number; category: string; weight_pct?: number; contribution?: number }
+interface RiskComponent { score: number | null; category: string | null; weight_pct?: number | null; contribution?: number | null; unmeasured_reason?: string | null }
 interface RiskComponents { credit_risk?: RiskComponent; cashflow_risk?: RiskComponent; operational_risk?: RiskComponent; compliance_risk?: RiskComponent }
 
 /** Receivables aging bucket. */
@@ -96,6 +97,15 @@ interface EarlyWarningRow { title?: string; description?: string; timeframe?: st
 /** High-risk payment customer row. */
 interface PaymentRiskCustomer { customer: string; customer_name?: string; avg_delay_days: number; risk_category?: string; risk_score?: number }
 
+/** One row of the server's risk register: likelihood is a live score, impact a fixed severity weight. */
+interface RiskRegisterEntry {
+  name: string
+  probability: number | null
+  impact: number
+  risk_score: number | null
+  risk_category: string | null
+}
+
 /** Typed overview sub-section. */
 interface OverviewSection {
   alerts?: RiskAlert[]
@@ -108,6 +118,7 @@ interface OverviewSection {
   total_customers?: number
   total_suppliers?: number
   total_items?: number
+  risk_matrix?: RiskRegisterEntry[]
 }
 /** Typed credit risk sub-section. */
 interface CreditSection {
@@ -132,6 +143,8 @@ interface PayablesSection {
   avg_days_overdue_basis?: string
   aging_analysis?: AgingBucket[]
   supplier_risk_scores?: SupplierRiskScore[]
+  /** True number of scored suppliers; the list above is cut to the largest balances. */
+  supplier_risk_scores_total?: number
 }
 /** One month-end GL balance pair from `_exposure_trend`, with the pair 12 months earlier (null when the ledger starts later). */
 interface ExposurePeriod {
@@ -161,6 +174,8 @@ interface CashflowSection {
   top_customer_share?: number
   concentration_limit_pct?: number
   customer_concentration?: ConcentrationCustomer[]
+  /** True number of customers with revenue in the window; the list above is the top of it. */
+  customer_concentration_total?: number
   overdue_days_trend?: DSOPeriod[]
   exposure_trend?: ExposurePeriod[]
   cash_risk?: CashRisk
@@ -266,13 +281,13 @@ const scoreText = (n: number | null | undefined) =>
 // Tabs - numeric index for frappe-ui Tabs component
 const tabDefs = [
   { label: 'Overview', value: 'overview' },
-  { label: 'Credit Risk', value: 'credit' },
-  { label: 'Payables Risk', value: 'payables' },
-  { label: 'Cash Flow Risk', value: 'cashflow' },
-  { label: 'Operational Risk', value: 'operational' },
-  { label: 'Compliance Risk', value: 'compliance' },
-  { label: 'Predictive Analytics', value: 'predictive' },
-  { label: 'Ledger Anomalies', value: 'ledger' },
+  { label: 'Credit risk', value: 'credit' },
+  { label: 'Payables risk', value: 'payables' },
+  { label: 'Cash flow risk', value: 'cashflow' },
+  { label: 'Operational risk', value: 'operational' },
+  { label: 'Compliance risk', value: 'compliance' },
+  { label: 'Predictive analytics', value: 'predictive' },
+  { label: 'Ledger anomalies', value: 'ledger' },
 ]
 const activeTabIndex = ref(0)
 const activeTab = computed(() => tabDefs[activeTabIndex.value]?.value ?? 'overview')
@@ -328,10 +343,9 @@ const payablesStrip = computed<StatItem[]>(() => {
   const buckets = p.aging_analysis ?? []
   const bills = buckets.reduce((n, b) => n + (Number(b.invoice_count) || 0), 0)
   const oldest = buckets.find((b) => b.aging_bucket === '90+ Days')
-  const totalSuppliers = overviewData.value.total_suppliers
   return [
     { label: 'Total payables', amount: p.total_outstanding == null ? null : Number(p.total_outstanding), sublabel: buckets.length ? plural(bills, 'bill') : undefined },
-    { label: 'High-risk suppliers', value: p.high_risk_suppliers ?? null, tone: (p.high_risk_suppliers ?? 0) > 0 ? 'neg' : undefined, sublabel: totalSuppliers == null ? undefined : `of ${fmtInt(totalSuppliers)} total` },
+    { label: 'High-risk suppliers', value: p.high_risk_suppliers ?? null, tone: (p.high_risk_suppliers ?? 0) > 0 ? 'neg' : undefined, sublabel: `High and critical, of ${fmtInt(supplierTotal(p))} scored` },
     { label: 'Average days overdue', value: fmtDays(p.avg_days_overdue), sublabel: p.avg_days_overdue_basis },
     { label: 'Overdue 90+ days', amount: oldest?.outstanding_amount == null ? null : Number(oldest.outstanding_amount), tone: Number(oldest?.outstanding_amount) > 0 ? 'neg' : undefined, sublabel: oldest ? plural(oldest.invoice_count ?? null, 'bill') : undefined },
   ]
@@ -344,7 +358,8 @@ const cashflowStrip = computed<StatItem[]>(() => {
     { label: 'Liquid cash', amount: cr?.liquid_cash ?? null, tone, sublabel: cr?.basis },
     { label: 'Cash runway', value: cr?.runway_months == null ? null : `${formatCount(cr.runway_months, { decimals: 1 })} months`, tone, sublabel: cr?.runway_basis },
     { label: 'Working capital ratio', value: c.working_capital_ratio == null ? null : `${formatCount(c.working_capital_ratio, { decimals: 2 })}x`, sublabel: c.current_working_capital == null ? undefined : `${fmtMoney(c.current_working_capital, baseCurrency.value, { compact: true })} working capital` },
-    { label: 'Top customer share', percent: c.top_customer_share ?? null },
+    // No customers in the window means no share to report; the server's 0.0 is not a measurement.
+    { label: 'Top customer share', percent: c.customer_concentration?.length ? (c.top_customer_share ?? null) : null },
   ]
 })
 const operationalStrip = computed<StatItem[]>(() => {
@@ -355,7 +370,7 @@ const operationalStrip = computed<StatItem[]>(() => {
   const out = groups.reduce((s, g) => s + g.stockout_items, 0)
   const suppliers = o.supplier_performance ?? []
   return [
-    { label: 'Stockout rate', percent: items ? (out / items) * 100 : null, sublabel: items ? `${fmtInt(out)} of ${fmtInt(items)} items` : undefined },
+    { label: 'Stockout rate', percent: items ? (out / items) * 100 : null, sublabel: items ? `${fmtInt(out)} of ${fmtInt(items)} active stock items` : undefined },
     { label: 'Remaining stock value', amount: items ? groups.reduce((s, g) => s + (g.stock_value ?? 0), 0) : null },
     // Same rule as the banner (tab_briefs/risk.py): late means an average delay above zero.
     { label: 'Suppliers delivering late', value: suppliers.filter(s => s.avg_delay_days != null && s.avg_delay_days > 0).length, sublabel: `of ${fmtInt(suppliers.filter(s => s.avg_delay_days != null).length)} tracked` },
@@ -394,7 +409,7 @@ const predictiveStrip = computed<StatItem[]>(() => {
   const delay = p.payment_risk_forecast?.average_market_delay
   const cur = baseCurrency.value
   return [
-    { label: `${fc.length}-day cash forecast`, amount: last?.yhat ?? null, sublabel: last ? `${formatDate(last.ds)}${last.yhat_lower == null ? '' : `, lower bound ${fmtMoney(last.yhat_lower, cur)}`}` : undefined },
+    { label: fc.length ? `${fc.length}-day cash forecast` : 'Cash forecast', amount: last?.yhat ?? null, sublabel: last ? `${formatDate(last.ds)}${last.yhat_lower == null ? '' : `, lower bound ${fmtMoney(last.yhat_lower, cur)}`}` : undefined },
     { label: 'Forecast change', value: fc.length > 1 && fc[0].yhat ? fmtPct(((fc[fc.length - 1].yhat - fc[0].yhat) / Math.abs(fc[0].yhat)) * 100) : null, sublabel: fc.length > 1 ? `${fmtMoney(fc[0].yhat, cur)} to ${fmtMoney(fc[fc.length - 1].yhat, cur)}` : undefined },
     { label: 'High-risk customers', value: risky.length, sublabel: delay == null ? undefined : `Average market delay ${fmtDays(delay)}` },
     { label: 'Invoice-day anomalies', value: (p.anomalies ?? []).length, sublabel: 'Days whose invoicing is out of pattern' },
@@ -465,6 +480,7 @@ const riskComponentRows = computed(() => [
   // Weight and contribution come from the payload (WEIGHTS in risk_intelligence.py); never restated here.
   weight: comp?.weight_pct ?? null,
   contribution: comp?.contribution ?? null,
+  unmeasuredReason: comp?.unmeasured_reason ?? null,
   severity: r.category ? normaliseSeverity(r.category) : ('none' as Severity),
   // A missing score draws no bar at all rather than a zero-length one that
   // reads as "measured, and fine".
@@ -480,7 +496,7 @@ const exposureTrend = computed(() => cashflowData.value.exposure_trend ?? [])
  * crossover that never happened (IBCS unified scaling).
  *
  * Receivables are the primary series (accent) and carry the peak and latest
- * labels; payables are the comparison (muted). The third series ("Net
+ * labels; payables are the comparison (dark neutral). The third series ("Net
  * exposure" = receivables minus payables) fills as a faint muted area so the
  * crossover is spatially obvious. Every series names its own colour: leaning on
  * the `colors` array gave the area the ink token, which is black in light mode
@@ -505,11 +521,11 @@ const exposureTrendConfig = computed<AxisChartConfig>(() => {
     yAxis: { title: baseCurrency.value },
     // Numbered, not free text under the chart: the move is a finding about one point.
     annotations: last && move
-      ? [{ x: shortMonth(last.period), series: 'Receivables', text: `Receivables ${move > 0 ? 'up' : 'down'} ${fmtMoney(Math.abs(move), baseCurrency.value)} since ${shortMonth(first.period)}. No percentage: a balance that starts near zero makes it meaningless.` }]
+      ? [{ x: shortMonth(last.period), series: 'Receivables', text: `Receivables ${move > 0 ? 'up' : 'down'} ${fmtMoney(Math.abs(move), baseCurrency.value)} since ${shortMonth(first.period)}.` }]
       : [],
     series: [
       { name: 'Receivables', type: 'line' as const, scenario: 'AC' as const, showDataPoints: false, annotate: ['peak' as const, 'latest' as const] },
-      { name: 'Payables', type: 'line' as const, color: themeColor('--app-warn-fill'), showDataPoints: false, annotate: ['latest' as const] },
+      { name: 'Payables', type: 'line' as const, color: themeColor('--ink-gray-9'), showDataPoints: false, annotate: ['latest' as const] },
       ...(hasPy
         ? [
             { name: 'Receivables, prior year', type: 'line' as const, scenario: 'PY' as const, showDataPoints: false },
@@ -542,11 +558,11 @@ const overdueTrendConfig = computed(() => ({
   title: '',
   data: (cashflowData.value?.overdue_days_trend ?? []).map(p => ({
     period: shortMonth(p.period),
-    'Avg days overdue': p.avg_days_overdue == null ? null : Number(p.avg_days_overdue),
+    'Average days overdue': p.avg_days_overdue == null ? null : Number(p.avg_days_overdue),
   })),
   xAxis: { key: 'period', type: 'category' as const },
   yAxis: { title: 'Days' },
-  series: [{ name: 'Avg days overdue', type: 'line' as const, scenario: 'AC' as const, showDataPoints: false }],
+  series: [{ name: 'Average days overdue', type: 'line' as const, scenario: 'AC' as const, showDataPoints: false }],
 }))
 
 /**
@@ -699,7 +715,7 @@ const agingRows = computed(() => {
   return buckets.map(b => ({
     ...b,
     title: b.aging_bucket === 'Current' ? 'Current, not yet due' : `${b.aging_bucket} overdue`,
-    width: max ? `${((Number(b.outstanding_amount) || 0) / max) * 100}%` : null,
+    width: max && b.outstanding_amount != null ? `${(Number(b.outstanding_amount) / max) * 100}%` : null,
   }))
 })
 const agingHint = computed(() => {
@@ -732,8 +748,8 @@ function humanizeType(t: string) {
  * Grid tracks per List table (`columns` = CSS track sizes shared by header and
  * rows). `minmax(0, …)` lets cells truncate instead of widening a track.
  */
-const CUSTOMER_RISK_COLS = ['minmax(0,2fr)', 'minmax(0,1.2fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', '7rem', 'minmax(0,1fr)', 'minmax(0,1.2fr)']
-const SUPPLIER_RISK_COLS = ['minmax(0,2fr)', 'minmax(0,1.2fr)', 'minmax(0,1fr)', '7rem', 'minmax(0,1fr)', 'minmax(0,1.2fr)']
+const CUSTOMER_RISK_COLS = ['minmax(0,2fr)', 'minmax(0,1.2fr)', 'minmax(0,1.5fr)', 'minmax(0,1.5fr)', '7rem', 'minmax(0,1fr)', 'minmax(0,1.2fr)']
+const SUPPLIER_RISK_COLS = ['minmax(0,2fr)', 'minmax(0,1.2fr)', 'minmax(0,1.5fr)', '7rem', 'minmax(0,1fr)', 'minmax(0,1.2fr)']
 const SUPPLIER_DELIVERY_COLS = ['minmax(0,2fr)', 'minmax(0,1fr)', 'minmax(0,1.2fr)', 'minmax(0,1.2fr)', 'minmax(0,1fr)', '7rem']
 const WEEKLY_FORECAST_COLS = ['minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,2fr)']
 const INVENTORY_COLS = ['minmax(0,2fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,1.2fr)', '7rem']
@@ -758,6 +774,25 @@ function commonCategory(rows: { risk_category?: string }[]): string | null {
 }
 const unmarkedNote = (common: string | null) => (common ? `Rows without a dot are ${common}` : undefined)
 const joinHint = (...parts: (string | undefined | null)[]) => parts.filter(Boolean).join('. ') || undefined
+/** The supplier list is the server's largest balances first; the heading says how much of it is on screen. */
+/** The server's count of scored suppliers when it sent one, else the length of the list it sent. */
+const supplierTotal = (p: { supplier_risk_scores?: unknown[]; supplier_risk_scores_total?: number }): number =>
+  typeof p.supplier_risk_scores_total === 'number' ? p.supplier_risk_scores_total : (p.supplier_risk_scores?.length ?? 0)
+const supplierBasis = computed(() => {
+  const total = supplierTotal(payablesData.value)
+  const shown = capRows('suppliers', payablesData.value.supplier_risk_scores).length
+  if (!total) return undefined
+  return shown < total ? `Top ${fmtInt(shown)} of ${fmtInt(total)} suppliers, by amount owed` : `${plural(total, 'supplier')}, by amount owed`
+})
+const NO_BRIEF_WHY: Record<string, string> = {
+  credit: 'No receivables to rate yet. Customers are scored once sales invoices carry an outstanding balance.',
+  payables: 'No payables to rate yet. Suppliers are scored once purchase invoices carry an outstanding balance.',
+  cashflow: 'No cash position to rate yet. It appears once bank or cash accounts hold ledger entries.',
+  operational: 'No stock or purchase activity to rate yet. It appears once items and purchase orders exist.',
+  compliance: 'No GST filing status to rate yet. It appears once GST returns are logged.',
+  predictive: 'Not enough invoice history to forecast yet. Forecasts appear once the ledger holds enough sales.',
+  ledger: 'No invoices to scan yet.',
+}
 const customerCommon = computed(() => commonCategory(creditData.value.customer_risk_scores ?? []))
 const supplierCommon = computed(() => commonCategory(payablesData.value.supplier_risk_scores ?? []))
 const deliveryCommon = computed(() => commonCategory(operationalData.value.supplier_performance ?? []))
@@ -824,6 +859,11 @@ const delayText = (days?: number | null) =>
   days == null ? NO_VALUE : days === 0 ? 'On time' : `${fmtDays(Math.abs(days))} ${days < 0 ? 'early' : 'late'}`
 
 /** Customer revenue share above which a customer is flagged; the server's limit, never a number restated here. */
+const topN = computed(() => {
+  const shown = cashflowData.value.customer_concentration?.length ?? 0
+  const total = cashflowData.value.customer_concentration_total
+  return typeof total === 'number' && total > shown ? `${fmtInt(shown)} of ${fmtInt(total)}` : fmtInt(shown)
+})
 const concentrationLimit = computed(() => cashflowData.value.concentration_limit_pct ?? null)
 
 /** The overall score and its bands, defined in words from the payload. */
@@ -837,6 +877,22 @@ const riskScoreRule = computed(() => {
   return `${weights}${rule}`.trim()
 })
 
+/** Band scale shared by the score strip and the heat map; limits come from the payload. */
+const BAND_FILL: Record<string, string> = { low: 'bg-pos-fill', medium: 'bg-warn-fill', high: 'bg-neg-fill', critical: 'bg-neg-fill' }
+const heatBands = computed(() => heatBandsFrom(overviewData.value.risk_bands))
+const bandIndex = (v: number) => bandIndexOf(heatBands.value, v)
+const scoreBandLabel = computed(() => {
+  const s = summary.value.overallScore
+  return s === null || !heatBands.value.length ? '' : heatBands.value[bandIndex(s)].label
+})
+const heat = computed(() => buildHeat(heatBands.value, overviewData.value.risk_matrix ?? []))
+const riskRegister = computed(() => heat.value.register)
+const heatRows = computed(() => heat.value.rows)
+const drillCustomer = (c: { customer: string; customer_name?: string | null }) =>
+  drillDown.open(RISK_ENDPOINT, `${c.customer_name ?? c.customer}: overdue invoices`, { metric: 'overdue_invoices', customer: c.customer })
+const drillSupplier = (s: { supplier: string; supplier_name?: string | null }) =>
+  drillDown.open(RISK_ENDPOINT, `${s.supplier_name ?? s.supplier}: overdue bills`, { metric: 'overdue_payables', supplier: s.supplier })
+
 /** IBCS page descriptor and per-tab source line. */
 const shellUnit = 'Company ledger, all customers and suppliers'
 const RISK_SOURCES: Record<string, string[]> = {
@@ -847,7 +903,7 @@ const RISK_SOURCES: Record<string, string[]> = {
   operational: ['ERPNext Purchase Order', 'Purchase Invoice', 'Bin (stock)'],
   compliance: ['GST Return Log', 'ERPNext Sales Invoice', 'Document records'],
   predictive: ['ERPNext General Ledger', 'Sales Invoice', 'Forecast model'],
-  ledger: ['ERPNext General Ledger'],
+  ledger: ['ERPNext Sales Invoice', 'Purchase Invoice'],
 }
 const shellMeasure = computed(() => {
   const cur = baseCurrency.value
@@ -856,7 +912,7 @@ const shellMeasure = computed(() => {
     credit: `Receivables in ${cur}`,
     payables: `Payables in ${cur}`,
     cashflow: `Cash balance and exposure in ${cur}`,
-    operational: 'Supplier delay in days, stock-outs in items',
+    operational: 'Supplier delay in days; stockout counts active stock items with projected quantity at or below zero',
     compliance: 'Compliance coverage in % of eligible items',
     predictive: `Forecast cash and revenue in ${cur}`,
     ledger: `Net amount in ${cur}, anomaly score in standard deviations`,
@@ -868,19 +924,33 @@ const shellPeriod = computed(() => {
   const asOf = asOfDate.value ? formatDate(asOfDate.value) : ''
   const n = (cashflowData.value.cash_forecast?.forecast ?? []).length
   if (activeTab.value === 'cashflow' || activeTab.value === 'predictive') {
-    return asOf ? `To ${asOf} AC${n ? `, next ${n} days FC` : ''}` : undefined
+    return asOf ? `To ${asOf}, actual${n ? `; next ${n} days, forecast` : ''}` : undefined
   }
-  return asOf ? `Last 12 months to ${asOf} AC` : 'Last 12 months AC'
+  if (activeTab.value === 'compliance') return asOf ? `As of ${asOf}` : undefined
+  if (activeTab.value === 'operational') return asOf ? `As of ${asOf}, delivery and approvals over the last 12 months` : undefined
+  return asOf ? `Last 12 months to ${asOf}, actual` : 'Last 12 months, actual'
+})
+/** Every risk dot on the page uses the same score bands, taken from the payload. */
+const bandRule = computed(() => {
+  const bands = overviewData.value.risk_bands
+  return bands ? `Risk dots use the overall score bands: ${Object.entries(bands).map(([k, v]) => `${k} ${v.min} to ${v.max}`).join(', ')}.` : ''
 })
 const TAB_NOTES = computed<Record<string, string>>(() => ({
   overview: riskScoreRule.value,
+  credit: `The overdue headline is low up to an average of 30 days past terms, medium up to 60 and high above 60, or the credit component band of the overall score if that is higher. ${bandRule.value}`.trim(),
+  payables: `The overdue headline is low up to an average of 30 days past terms, medium up to 60 and high above 60, or the worst rating among the three largest balances if that is higher. ${bandRule.value}`.trim(),
   cashflow: concentrationLimit.value != null ? `A customer above ${concentrationLimit.value}% of revenue is flagged. The forecast lines are the model's lower and upper bound.` : '',
-  operational: 'Approval time is the mean wait on completed workflow actions. Downtime is not measured: nothing on this site records an outage.',
-  compliance: [complianceData.value.score_rule, `E-invoice coverage target is ${einvoiceTarget.value}%.`].filter(Boolean).join(' '),
+  operational: `Approval time is the mean wait on completed workflow actions. Downtime is not measured: nothing on this site records an outage. ${bandRule.value}`.trim(),
+  compliance: [complianceData.value.score_rule, `E-invoice coverage target is ${einvoiceTarget.value}%.`, 'A document type is low risk at 95% complete or more, medium from 80% and high below that.'].filter(Boolean).map((s) => s!.replace(/\.?$/, '.')).join(' '),
+  predictive: `${bandRule.value} The invoice-day scan flags days more than 2 standard deviations from the last month's daily average, among the last 7 invoicing days.`.trim(),
+  ledger: "The invoice-day scan flags days more than 2 standard deviations from the last month's daily average, among the last 7 invoicing days.",
 }))
 const sourceLine = computed(() =>
   `Source: ${(RISK_SOURCES[activeTab.value] ?? []).join('; ')}.${asOfDate.value ? ` Retrieved ${formatDate(asOfDate.value)}.` : ''}`,
 )
+
+/** "2026-10-09" as "9 Oct": the long form collides on a daily axis. */
+const dayLabel = (d: string) => new Date(`${d.slice(0, 10)}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
 
 /** Cash balance: book cash for the last 30 days (actual, solid) then the forecast and its bounds (dotted). */
 const cashForecastConfig = computed<AxisChartConfig | null>(() => {
@@ -888,17 +958,17 @@ const cashForecastConfig = computed<AxisChartConfig | null>(() => {
   const fc = cf?.forecast ?? []
   if (!fc.length) return null
   const hist = cf?.history ?? []
-  const rows: Record<string, unknown>[] = hist.map(h => ({ ds: formatDate(h.ds), Actual: h.balance, Forecast: null, 'Lower bound': null, 'Upper bound': null }))
+  const rows: Record<string, unknown>[] = hist.map(h => ({ ds: dayLabel(h.ds), Actual: h.balance, Forecast: null, 'Lower bound': null, 'Upper bound': null }))
   if (hist.length) rows[rows.length - 1].Forecast = hist[hist.length - 1].balance
-  for (const p of fc) rows.push({ ds: formatDate(p.ds), Actual: null, Forecast: p.yhat, 'Lower bound': p.yhat_lower, 'Upper bound': p.yhat_upper })
+  for (const p of fc) rows.push({ ds: dayLabel(p.ds), Actual: null, Forecast: p.yhat, 'Lower bound': p.yhat_lower, 'Upper bound': p.yhat_upper })
   const low = Math.min(...fc.map(p => p.yhat_lower ?? p.yhat), ...hist.map(h => h.balance))
   // Numbered notes on the dates the lines cross zero, instead of words under the chart.
   const firstBelow = (pick: (p: (typeof fc)[number]) => number | null | undefined) => fc.find(p => (pick(p) ?? 0) < 0)
   const mid = firstBelow(p => p.yhat)
   const lower = firstBelow(p => p.yhat_lower)
   const annotations = [
-    ...(mid ? [{ x: formatDate(mid.ds), series: 'Forecast', text: `The forecast is below zero from ${formatDate(mid.ds)}.` }] : []),
-    ...(lower ? [{ x: formatDate(lower.ds), series: 'Lower bound', text: `The lower bound is below zero from ${formatDate(lower.ds)}.` }] : []),
+    ...(mid ? [{ x: dayLabel(mid.ds), series: 'Forecast', text: `The forecast is below zero from ${formatDate(mid.ds)}.` }] : []),
+    ...(lower ? [{ x: dayLabel(lower.ds), series: 'Lower bound', text: `The lower bound is below zero from ${formatDate(lower.ds)}.` }] : []),
   ]
   return {
     data: rows,
@@ -922,9 +992,9 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
   const fc = r?.forecast ?? []
   if (!r || r.status !== 'success' || !fc.length) return null
   const hist = r.history ?? []
-  const rows: Record<string, unknown>[] = hist.map(h => ({ ds: formatDate(h.ds), Actual: h.actual, Forecast: null, 'Lower bound': null, 'Upper bound': null }))
+  const rows: Record<string, unknown>[] = hist.map(h => ({ ds: dayLabel(h.ds), Actual: h.actual, Forecast: null, 'Lower bound': null, 'Upper bound': null }))
   if (hist.length) rows[rows.length - 1].Forecast = hist[hist.length - 1].actual
-  for (const p of fc) rows.push({ ds: formatDate(p.ds), Actual: null, Forecast: p.yhat ?? null, 'Lower bound': p.yhat_lower ?? null, 'Upper bound': p.yhat_upper ?? null })
+  for (const p of fc) rows.push({ ds: dayLabel(p.ds), Actual: null, Forecast: p.yhat ?? null, 'Lower bound': p.yhat_lower ?? null, 'Upper bound': p.yhat_upper ?? null })
   return {
     data: rows,
     title: '',
@@ -978,6 +1048,9 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
           <Tabs v-model="activeTabIndex" :tabs="tabsForComponent" />
         </div>
 
+        <!-- The server sends no brief for a tab it has nothing to judge; say why the tab is bare. -->
+        <p v-if="activeTab !== 'overview' && !tabBriefs[activeTab]" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 text-base text-ink-gray-8 md:p-6">{{ NO_BRIEF_WHY[activeTab] }}</p>
+
         <!-- Overview -->
         <OverviewTemplate
           v-if="activeTab === 'overview'"
@@ -997,7 +1070,14 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
           <template #figure>
             <div class="flex flex-col gap-1 sm:items-end">
               <p class="text-sm text-ink-gray-7">Overall risk score</p>
-              <p class="tnum text-4xl font-semibold text-ink-gray-9">{{ scoreText(summary.overallScore) }}</p>
+              <p class="tnum text-2xl font-semibold text-ink-gray-9">{{ scoreText(summary.overallScore) }}</p>
+              <div v-if="heatBands.length && scoreBandLabel" class="mt-1 w-56" role="img" :aria-label="`${scoreText(summary.overallScore)}, ${scoreBandLabel} band`">
+                <div class="relative flex h-2 gap-px">
+                  <div v-for="b in heatBands" :key="b.key" class="h-2 flex-1 first:rounded-l-full last:rounded-r-full" :class="BAND_FILL[b.key]" />
+                  <span class="absolute -top-1 h-4 w-0.5 rounded bg-ink-gray-9" :style="{ left: `${Math.min(100, Math.max(0, summary.overallScore ?? 0))}%` }" />
+                </div>
+                <div class="mt-1 flex justify-between text-sm text-ink-gray-7"><span>Low</span><span>Critical</span></div>
+              </div>
             </div>
           </template>
 
@@ -1005,7 +1085,7 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
             <OverviewEmptyState
               title="No risk scores yet"
               text="Scores appear once the last 12 months hold invoices and ledger entries."
-              :steps="['Receivables aging', 'Cash runway', 'Stock-outs', 'GST filing']"
+              :steps="['Receivables aging', 'Cash runway', 'Stockouts', 'GST filing']"
             />
           </template>
 
@@ -1015,16 +1095,17 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
               :value-format="(v) => fmtMoney(v, baseCurrency)"
               class="h-64 md:h-80"
             />
+            <p v-if="receivablesVsPyConfig" class="mt-4 text-sm text-ink-gray-7">Change against the same month a year earlier. Red is more owed than a year ago.</p>
             <IntelligenceChart
               v-if="receivablesVsPyConfig"
               :config="receivablesVsPyConfig"
               :value-format="(v) => fmtMoney(v, baseCurrency)"
-              class="mt-4 h-32 md:h-40"
+              class="mt-2 h-32 md:h-40"
             />
           </template>
 
           <template #panels>
-            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-5">
+            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <SectionHeader title="Risk components" hint="Weighted into the overall score" variant="caption" :level="3" />
               <ul class="mt-4 grid grid-cols-2 gap-4">
                 <li v-for="row in riskComponentRows" :key="row.label" class="min-w-0">
@@ -1038,18 +1119,19 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
                   >
                     <div
                       v-if="row.width"
-                      class="h-1.5 rounded-full bg-muted-fill"
+                      class="h-1.5 rounded-full bg-accent"
                       :style="{ width: row.width }"
                     />
                   </div>
                   <p class="tnum text-sm font-semibold text-ink-gray-9">{{ row.display }}</p>
+                  <p v-if="row.score === null && row.unmeasuredReason" class="text-sm text-ink-gray-7">{{ row.unmeasuredReason }}</p>
                   <p v-if="row.contribution != null" class="tnum text-sm text-ink-gray-7">Adds {{ formatCount(row.contribution, { decimals: 1 }) }} points</p>
                   <StatusDot v-if="row.category" :severity="row.severity" class="mt-0.5 text-sm" />
                 </li>
               </ul>
             </section>
 
-            <section class="flex min-w-0 flex-col rounded-lg border border-outline-gray-1 bg-card p-5">
+            <section class="flex min-w-0 flex-col rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <SectionHeader title="Receivables by age" :hint="agingHint" variant="caption" :level="3" />
               <ul v-if="agingRows.length" class="mt-4 flex flex-col gap-3">
                 <li v-for="b in agingRows" :key="b.aging_bucket">
@@ -1063,7 +1145,7 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
                       <span class="tnum text-ink-gray-9"><span class="font-semibold">{{ formatCurrency(b.outstanding_amount) }}</span>, {{ plural(b.invoice_count, 'invoice') }}</span>
                     </span>
                     <span class="h-1.5 rounded-full bg-surface-gray-3" aria-hidden="true">
-                      <span v-if="b.width" class="block h-1.5 rounded-full bg-muted-fill" :style="{ width: b.width }" />
+                      <span v-if="b.width" class="block h-1.5 rounded-full bg-accent" :style="{ width: b.width }" />
                     </span>
                   </button>
                 </li>
@@ -1073,11 +1155,53 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
                 v-if="overduePayables.amount != null"
                 type="button"
                 class="mt-auto flex w-full items-baseline justify-between gap-3 border-t border-outline-gray-1 pt-3 text-left text-sm hover:bg-surface-gray-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-outline-gray-4"
-                @click="drillDown.open(RISK_ENDPOINT, 'Overdue Payables', { metric: 'overdue_payables' })"
+                @click="drillDown.open(RISK_ENDPOINT, 'Overdue payables', { metric: 'overdue_payables' })"
               >
                 <span class="text-ink-gray-8">Overdue payables</span>
                 <span class="tnum text-ink-gray-9"><span class="font-semibold">{{ formatCurrency(overduePayables.amount) }}</span>, {{ plural(overduePayables.count, 'bill') }}</span>
               </button>
+            </section>
+
+            <section v-if="riskRegister.length && heatRows.length" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6 lg:col-span-2">
+              <SectionHeader title="Risk heat map" hint="Likelihood is each risk's current score; impact is a fixed severity weight" variant="caption" :level="3" />
+              <div class="mt-4 flex flex-col gap-6 lg:flex-row">
+                <div class="min-w-0 lg:w-1/2" aria-hidden="true">
+                  <div class="grid gap-1" :style="{ gridTemplateColumns: `5rem repeat(${heatBands.length}, minmax(0, 1fr))` }">
+                    <template v-for="row in heatRows" :key="row.label">
+                      <span class="self-center pr-2 text-right text-sm text-ink-gray-7">{{ row.label }}</span>
+                      <div
+                        v-for="cell in row.cells"
+                        :key="cell.key"
+                        class="flex min-h-14 flex-wrap content-center items-center justify-center gap-1 rounded p-1"
+                        :class="cell.severity === 'critical' ? 'bg-surface-red-3' : severityTint(cell.severity)"
+                      >
+                        <span
+                          v-for="r in cell.risks"
+                          :key="r.n"
+                          class="tnum grid h-6 w-6 place-items-center rounded-full bg-ink-gray-9 text-sm font-medium text-canvas"
+                          :title="r.name"
+                        >{{ r.n }}</span>
+                      </div>
+                    </template>
+                    <span />
+                    <span v-for="b in heatBands" :key="b.key" class="pt-1 text-center text-sm text-ink-gray-7">{{ b.label }}</span>
+                  </div>
+                  <p class="mt-2 text-center text-sm text-ink-gray-7">Impact, left to right. Likelihood, bottom to top.</p>
+                </div>
+                <ol class="min-w-0 flex-1 divide-y divide-outline-gray-1">
+                  <li v-for="r in riskRegister" :key="r.n" class="flex items-center gap-3 py-2">
+                    <span class="tnum grid h-6 w-6 shrink-0 place-items-center rounded-full bg-ink-gray-9 text-sm font-medium text-canvas">{{ r.n }}</span>
+                    <div class="min-w-0 flex-1">
+                      <p class="truncate text-sm font-medium text-ink-gray-9">{{ r.name }}</p>
+                      <p class="tnum text-sm text-ink-gray-7">Likelihood {{ r.probability == null ? NO_VALUE : formatCount(Math.round(r.probability)) }}, impact {{ formatCount(Math.round(r.impact)) }}</p>
+                    </div>
+                    <div class="flex shrink-0 flex-col items-end">
+                      <span class="tnum text-sm font-semibold text-ink-gray-9">{{ scoreText(r.risk_score) }}</span>
+                      <StatusDot :severity="r.risk_category ?? 'none'" class="text-sm" />
+                    </div>
+                  </li>
+                </ol>
+              </div>
             </section>
           </template>
         </OverviewTemplate>
@@ -1090,7 +1214,7 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
 
           <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <SectionHeader variant="caption" title="Receivables aging" :level="2" />
-            <div class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-5 [&>:last-child]:col-span-2 sm:[&>:last-child]:col-span-1">
+            <div class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 [&>:last-child]:col-span-2 sm:[&>:last-child]:col-span-1">
               <KpiCard
                 v-for="bucket in creditData.aging_analysis"
                 :key="bucket.aging_bucket"
@@ -1100,7 +1224,7 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
                 :sublabel="plural(bucket.invoice_count, 'invoice')"
                 variant="tile"
                 clickable
-                @click="drillDown.open(RISK_ENDPOINT, bucket.aging_bucket === 'Current' ? 'Current, not yet due' : bucket.aging_bucket + ' Overdue', { metric: 'overdue_invoices', aging_bucket: bucket.aging_bucket })"
+                @click="drillDown.open(RISK_ENDPOINT, bucket.aging_bucket === 'Current' ? 'Current, not yet due' : bucket.aging_bucket + ' overdue', { metric: 'overdue_invoices', aging_bucket: bucket.aging_bucket })"
               />
             </div>
           </section>
@@ -1113,23 +1237,23 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
           <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <SectionHeader variant="caption" title="Customer risk scores" :hint="joinHint(creditData.customer_risk_scores_basis, unmarkedNote(customerCommon))" :level="2" />
             <div class="mt-4 overflow-x-auto">
-              <List class="min-w-[780px] text-sm text-ink-gray-8 tnum" aria-label="Customer risk scores" :columns="CUSTOMER_RISK_COLS" :row-height="48">
-                <ListHeader>
+              <List class="min-w-[780px] list-row-px-4 text-sm text-ink-gray-8 tnum" aria-label="Customer risk scores" :columns="CUSTOMER_RISK_COLS" :row-height="48">
+                <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                   <ListHeaderCell>Customer</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Outstanding</ListHeaderCell>
-                  <ListHeaderCell class="justify-end">Avg overdue days</ListHeaderCell>
-                  <ListHeaderCell class="justify-end">Max overdue days</ListHeaderCell>
-                  <ListHeaderCell>Risk</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Average overdue days</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Maximum overdue days</ListHeaderCell>
+                  <ListHeaderCell class="pl-4">Risk</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Risk score</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Weighted exposure</ListHeaderCell>
                 </ListHeader>
                 <ListRows :items="capRows('customers', creditData.customer_risk_scores)" row-key="customer" v-slot="{ item: customer }">
                   <ListRow>
-                    <ListCell><span class="line-clamp-2 break-words" :title="customer.customer_name ?? customer.customer">{{ customer.customer_name ?? customer.customer }}</span></ListCell>
+                    <ListCell><button type="button" class="line-clamp-2 break-words text-left hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-outline-gray-4" :title="`Open overdue invoices for ${customer.customer_name ?? customer.customer}`" @click="drillCustomer(customer)">{{ customer.customer_name ?? customer.customer }}</button></ListCell>
                     <ListCell class="justify-end">{{ formatCurrency(customer.outstanding) }}</ListCell>
                     <ListCell class="justify-end">{{ fmtInt(customer.avg_overdue_days) }}</ListCell>
                     <ListCell class="justify-end">{{ fmtInt(customer.max_overdue_days) }}</ListCell>
-                    <ListCell><StatusDot v-if="marked(customer.risk_category, customerCommon)" :severity="customer.risk_category" /></ListCell>
+                    <ListCell class="pl-4"><StatusDot v-if="marked(customer.risk_category, customerCommon)" :severity="customer.risk_category" /></ListCell>
                     <ListCell class="justify-end font-medium">{{ scoreText(customer.risk_score) }}</ListCell>
                     <ListCell class="justify-end">{{ formatCurrency(exposure(customer)) }}</ListCell>
                   </ListRow>
@@ -1148,7 +1272,7 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
 
           <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <SectionHeader variant="caption" title="Payables aging" :level="2" />
-            <div class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-5 [&>:last-child]:col-span-2 sm:[&>:last-child]:col-span-1">
+            <div class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 [&>:last-child]:col-span-2 sm:[&>:last-child]:col-span-1">
               <KpiCard
                 v-for="bucket in payablesData.aging_analysis"
                 :key="bucket.aging_bucket"
@@ -1158,29 +1282,29 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
                 :sublabel="plural(bucket.invoice_count, 'bill')"
                 variant="tile"
                 clickable
-                @click="drillDown.open(RISK_ENDPOINT, bucket.aging_bucket === 'Current' ? 'Payables, not yet due' : bucket.aging_bucket + ' Overdue Payables', { metric: 'overdue_payables', aging_bucket: bucket.aging_bucket })"
+                @click="drillDown.open(RISK_ENDPOINT, bucket.aging_bucket === 'Current' ? 'Payables, not yet due' : bucket.aging_bucket + ' overdue payables', { metric: 'overdue_payables', aging_bucket: bucket.aging_bucket })"
               />
             </div>
           </section>
 
           <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
-            <SectionHeader variant="caption" title="Supplier risk scores" :hint="joinHint('By amount owed', unmarkedNote(supplierCommon))" :level="2" />
+            <SectionHeader variant="caption" title="Supplier risk scores" :hint="joinHint(supplierBasis, unmarkedNote(supplierCommon))" :level="2" />
             <div class="mt-4 overflow-x-auto">
-              <List class="min-w-[680px] text-sm text-ink-gray-8 tnum" aria-label="Supplier risk scores" :columns="SUPPLIER_RISK_COLS" :row-height="48">
-                <ListHeader>
+              <List class="min-w-[680px] list-row-px-4 text-sm text-ink-gray-8 tnum" aria-label="Supplier risk scores" :columns="SUPPLIER_RISK_COLS" :row-height="48">
+                <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                   <ListHeaderCell>Supplier</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Outstanding</ListHeaderCell>
-                  <ListHeaderCell class="justify-end">Avg overdue days</ListHeaderCell>
-                  <ListHeaderCell>Risk</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Average overdue days</ListHeaderCell>
+                  <ListHeaderCell class="pl-4">Risk</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Risk score</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Weighted exposure</ListHeaderCell>
                 </ListHeader>
                 <ListRows :items="capRows('suppliers', payablesData.supplier_risk_scores)" row-key="supplier" v-slot="{ item: supplier }">
                   <ListRow>
-                    <ListCell><span class="line-clamp-2 break-words" :title="supplier.supplier_name ?? supplier.supplier">{{ supplier.supplier_name ?? supplier.supplier }}</span></ListCell>
+                    <ListCell><button type="button" class="line-clamp-2 break-words text-left hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-outline-gray-4" :title="`Open overdue bills for ${supplier.supplier_name ?? supplier.supplier}`" @click="drillSupplier(supplier)">{{ supplier.supplier_name ?? supplier.supplier }}</button></ListCell>
                     <ListCell class="justify-end">{{ formatCurrency(supplier.outstanding) }}</ListCell>
                     <ListCell class="justify-end">{{ fmtInt(supplier.avg_overdue_days) }}</ListCell>
-                    <ListCell><StatusDot v-if="marked(supplier.risk_category, supplierCommon)" :severity="supplier.risk_category" /></ListCell>
+                    <ListCell class="pl-4"><StatusDot v-if="marked(supplier.risk_category, supplierCommon)" :severity="supplier.risk_category" /></ListCell>
                     <ListCell class="justify-end font-medium">{{ scoreText(supplier.risk_score) }}</ListCell>
                     <ListCell class="justify-end">{{ formatCurrency(exposure(supplier)) }}</ListCell>
                   </ListRow>
@@ -1197,7 +1321,7 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
           <StatStrip :items="cashflowStrip" :currency="baseCurrency" />
           <AttentionList v-if="briefItems.cashflow.length" :items="briefItems.cashflow" :level="2" />
 
-          <div class="grid grid-cols-1 items-start gap-6" :class="cashForecastWeekly.length ? 'lg:grid-cols-2' : ''">
+          <div class="grid grid-cols-1 gap-6">
             <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <SectionHeader variant="caption" title="Overdue days trend" hint="Average days late per invoice, by month raised" :level="2" />
               <IntelligenceChart
@@ -1219,7 +1343,7 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
               <!-- The weekly table stays for screen readers; the chart carries the picture. -->
               <div class="sr-only">
                 <List class="min-w-[360px] text-sm text-ink-gray-8 tnum" aria-label="Forecast cash position by week with its range" :columns="WEEKLY_FORECAST_COLS" :row-height="40">
-                  <ListHeader>
+                  <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                     <ListHeaderCell>Date</ListHeaderCell>
                     <ListHeaderCell class="justify-end">Forecast</ListHeaderCell>
                     <ListHeaderCell class="justify-end">Range</ListHeaderCell>
@@ -1241,21 +1365,21 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
           </div>
 
           <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
-            <SectionHeader variant="caption" title="Revenue concentration" hint="Top customers by revenue share" :level="2" />
+            <SectionHeader variant="caption" title="Revenue concentration" :hint="concentrationLimit != null ? `Top ${topN} customers by revenue share. The line marks the ${concentrationLimit}% limit.` : `Top ${topN} customers by revenue share`" :level="2" />
             <ul class="mt-2 divide-y divide-outline-gray-1">
               <li v-for="customer in cashflowData.customer_concentration" :key="customer.customer" class="py-3">
                 <div class="flex items-baseline justify-between gap-3">
                   <div class="min-w-0">
-                    <p class="truncate font-medium text-ink-gray-9">{{ customer.customer_name ?? customer.customer }}</p>
+                    <p class="truncate text-sm font-medium text-ink-gray-9">{{ customer.customer_name ?? customer.customer }}</p>
                     <p class="tnum text-sm text-ink-gray-7">{{ formatCurrency(customer.revenue) }}</p>
                   </div>
                   <div class="flex shrink-0 items-center gap-3">
                     <StatusDot v-if="concentrationLimit != null && customer.revenue_share > concentrationLimit" severity="high" :label="`Above ${concentrationLimit}%`" class="text-sm" />
-                    <span class="tnum font-semibold text-ink-gray-9">{{ fmtPct(customer.revenue_share) }}</span>
+                    <span class="tnum text-sm font-semibold text-ink-gray-9">{{ fmtPct(customer.revenue_share) }}</span>
                   </div>
                 </div>
                 <div class="relative mt-2 h-1.5 rounded-full bg-surface-gray-3" aria-hidden="true">
-                  <div class="h-1.5 rounded-full bg-accent" :style="{ width: `${Math.min(100, Number(customer.revenue_share) || 0)}%` }" />
+                  <div v-if="customer.revenue_share != null" class="h-1.5 rounded-full bg-accent" :style="{ width: `${Math.min(100, Number(customer.revenue_share))}%` }" />
                   <div v-if="concentrationLimit != null" class="absolute -inset-y-0.5 w-px bg-ink-gray-9" :style="{ left: `${concentrationLimit}%` }" />
                 </div>
               </li>
@@ -1272,51 +1396,53 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
           <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <SectionHeader variant="caption" title="Inventory risk by item group" :level="2" />
             <div class="mt-4 overflow-x-auto">
-              <List class="min-w-[600px] text-sm text-ink-gray-8 tnum" aria-label="Inventory risk by item group" :columns="INVENTORY_COLS" :row-height="40">
-                <ListHeader>
+              <List class="min-w-[600px] list-row-px-4 text-sm text-ink-gray-8 tnum" aria-label="Inventory risk by item group" :columns="INVENTORY_COLS" :row-height="40">
+                <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                   <ListHeaderCell>Item group</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Total items</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Stockout items</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Stock value</ListHeaderCell>
-                  <ListHeaderCell>Risk</ListHeaderCell>
+                  <ListHeaderCell class="pl-4">Risk</ListHeaderCell>
                 </ListHeader>
-                <ListRows :items="operationalData.inventory_risks?.slice(0, 15) ?? []" row-key="item_group" v-slot="{ item: risk }">
+                <ListRows :items="capRows('inventory', operationalData.inventory_risks)" row-key="item_group" v-slot="{ item: risk }">
                   <ListRow>
                     <ListCell><span class="truncate">{{ risk.item_group }}</span></ListCell>
                     <ListCell class="justify-end">{{ fmtInt(risk.total_items) }}</ListCell>
                     <ListCell class="justify-end" :class="risk.stockout_items > 0 ? 'font-semibold text-ink-gray-9' : ''">{{ fmtInt(risk.stockout_items) }}</ListCell>
                     <ListCell class="justify-end">{{ formatCurrency(risk.stock_value) }}</ListCell>
-                    <ListCell><StatusDot :severity="risk.risk_category" /></ListCell>
+                    <ListCell class="pl-4"><StatusDot :severity="risk.risk_category" /></ListCell>
                   </ListRow>
                 </ListRows>
               </List>
             </div>
+            <ShowAllRow v-model="expanded.inventory" :total="operationalData.inventory_risks?.length ?? 0" />
           </section>
 
           <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <SectionHeader variant="caption" title="Supplier delivery reliability" :hint="unmarkedNote(deliveryCommon)" :level="2" />
             <div class="mt-4 overflow-x-auto">
-              <List class="min-w-[680px] text-sm text-ink-gray-8 tnum" aria-label="Supplier delivery reliability" :columns="SUPPLIER_DELIVERY_COLS" :row-height="40">
-                <ListHeader>
+              <List class="min-w-[680px] list-row-px-4 text-sm text-ink-gray-8 tnum" aria-label="Supplier delivery reliability" :columns="SUPPLIER_DELIVERY_COLS" :row-height="40">
+                <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                   <ListHeaderCell>Supplier</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Total orders</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Total value</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Average delay</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Cancelled</ListHeaderCell>
-                  <ListHeaderCell>Delivery risk</ListHeaderCell>
+                  <ListHeaderCell class="pl-4">Delivery risk</ListHeaderCell>
                 </ListHeader>
-                <ListRows :items="operationalData.supplier_performance ?? []" row-key="supplier" v-slot="{ item: supplier }">
+                <ListRows :items="capRows('delivery', operationalData.supplier_performance)" row-key="supplier" v-slot="{ item: supplier }">
                   <ListRow>
                     <ListCell><span class="truncate">{{ supplier.supplier_name ?? supplier.supplier }}</span></ListCell>
                     <ListCell class="justify-end">{{ fmtInt(supplier.total_orders) }}</ListCell>
                     <ListCell class="justify-end">{{ formatCurrency(supplier.total_value) }}</ListCell>
                     <ListCell class="justify-end">{{ delayText(supplier.avg_delay_days) }}</ListCell>
                     <ListCell class="justify-end">{{ fmtInt(supplier.cancelled_orders) }}</ListCell>
-                    <ListCell><StatusDot v-if="marked(supplier.risk_category, deliveryCommon)" :severity="supplier.risk_category" /></ListCell>
+                    <ListCell class="pl-4"><StatusDot v-if="marked(supplier.risk_category, deliveryCommon)" :severity="supplier.risk_category" /></ListCell>
                   </ListRow>
                 </ListRows>
               </List>
             </div>
+            <ShowAllRow v-model="expanded.delivery" :total="operationalData.supplier_performance?.length ?? 0" />
           </section>
 
           <!-- Approval time and downtime are null in the payload (not instrumented). -->
@@ -1363,7 +1489,7 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
                 </template>
               </KpiCard>
               <KpiCard
-                label="e-Invoice coverage"
+                label="E-invoice coverage"
                 :percent="complianceData.gst_status?.einvoice_coverage_pct ?? null"
                 variant="tile"
               >
@@ -1372,7 +1498,7 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
                 </template>
               </KpiCard>
               <KpiCard
-                label="e-Invoice pending value"
+                label="E-invoice pending value"
                 :amount="complianceData.gst_status?.einvoice_pending_value"
                 :currency="baseCurrency"
                 variant="tile"
@@ -1387,8 +1513,8 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
           <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <SectionHeader variant="caption" title="Document completeness audit" :level="2" />
             <div class="mt-4 overflow-x-auto">
-              <List class="min-w-[520px] text-sm text-ink-gray-8 tnum" aria-label="Document completeness audit" :columns="DOC_AUDIT_COLS" :row-height="40">
-                <ListHeader>
+              <List class="min-w-[520px] list-row-px-4 text-sm text-ink-gray-8 tnum" aria-label="Document completeness audit" :columns="DOC_AUDIT_COLS" :row-height="40">
+                <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                   <ListHeaderCell>Document type</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Total documents</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Incomplete</ListHeaderCell>
@@ -1398,7 +1524,7 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
                   <ListRow>
                     <ListCell><span class="truncate">{{ doc.document_type }}</span></ListCell>
                     <ListCell class="justify-end">{{ fmtInt(doc.total_docs) }}</ListCell>
-                    <ListCell class="justify-end" :class="doc.incomplete_docs > 0 ? 'text-neg font-medium' : ''">{{ fmtInt(doc.incomplete_docs) }}</ListCell>
+                    <ListCell class="justify-end" :class="doc.incomplete_docs > 0 ? 'font-semibold text-ink-gray-9' : ''">{{ fmtInt(doc.incomplete_docs) }}</ListCell>
                     <ListCell class="justify-end">
                       <StatusDot :severity="docSeverity(doc)" :label="fmtPct(docRate(doc))" />
                     </ListCell>
@@ -1417,8 +1543,8 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
                 class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-3"
               >
                 <div class="min-w-0">
-                  <p class="font-medium text-ink-gray-9">{{ license.license_type }}</p>
-                  <p class="break-words text-sm text-ink-gray-7">Reg No: {{ license.reference ?? NO_VALUE }}</p>
+                  <p class="text-sm font-medium text-ink-gray-9">{{ license.license_type }}</p>
+                  <p class="break-words text-sm text-ink-gray-7">Registration no.: {{ license.reference ?? NO_VALUE }}</p>
                 </div>
                 <div class="flex items-center gap-3 text-sm">
                   <span class="text-ink-gray-8">{{ license.status ?? NO_VALUE }}</span>
@@ -1438,18 +1564,18 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
           <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <SectionHeader variant="caption" title="Payment delay risk forecast" :hint="unmarkedNote(paymentCommon)" :level="2" />
             <div v-if="predictiveData.payment_risk_forecast?.high_risk_customers?.length" class="mt-4 overflow-x-auto">
-              <List class="min-w-[520px] text-sm text-ink-gray-8 tnum" aria-label="Payment delay risk forecast" :columns="PAYMENT_DELAY_COLS" :row-height="40">
-                <ListHeader>
+              <List class="min-w-[520px] list-row-px-4 text-sm text-ink-gray-8 tnum" aria-label="Payment delay risk forecast" :columns="PAYMENT_DELAY_COLS" :row-height="40">
+                <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                   <ListHeaderCell>Customer</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Average delay days</ListHeaderCell>
-                  <ListHeaderCell>Risk</ListHeaderCell>
+                  <ListHeaderCell class="pl-4">Risk</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Risk score</ListHeaderCell>
                 </ListHeader>
                 <ListRows :items="predictiveData.payment_risk_forecast?.high_risk_customers ?? []" row-key="customer" v-slot="{ item: customer }">
                   <ListRow>
-                    <ListCell><span class="truncate">{{ customer.customer_name ?? customerNames.get(customer.customer) ?? customer.customer }}</span></ListCell>
+                    <ListCell><button type="button" class="truncate text-left hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-outline-gray-4" :title="`Open overdue invoices for ${customer.customer_name ?? customerNames.get(customer.customer) ?? customer.customer}`" @click="drillCustomer({ customer: customer.customer, customer_name: customer.customer_name ?? customerNames.get(customer.customer) })">{{ customer.customer_name ?? customerNames.get(customer.customer) ?? customer.customer }}</button></ListCell>
                     <ListCell class="justify-end">{{ fmtInt(customer.avg_delay_days) }}</ListCell>
-                    <ListCell><StatusDot v-if="marked(customer.risk_category, paymentCommon)" :severity="customer.risk_category" /></ListCell>
+                    <ListCell class="pl-4"><StatusDot v-if="marked(customer.risk_category, paymentCommon)" :severity="customer.risk_category" /></ListCell>
                     <ListCell class="justify-end font-medium">{{ scoreText(customer.risk_score) }}</ListCell>
                   </ListRow>
                 </ListRows>
@@ -1483,10 +1609,10 @@ const revenueForecastConfig = computed<AxisChartConfig | null>(() => {
           <AttentionList :items="anomalyItems" title="Invoice-day anomalies" :level="2" empty-text="No anomalies detected in recent data." />
 
           <!-- The ledger scan is issued on mount, so it runs on request. -->
-          <section class="flex min-w-0 flex-col gap-3">
+          <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <SectionHeader variant="caption" title="Ledger entries ranked by anomaly score" hint="Scans the last 12 months of ledger entries when run" :level="2" />
-            <div v-if="!showLedger"><Button variant="outline" @click="showLedger = true">Run ledger scan</Button></div>
-            <LedgerAnomalies v-else />
+            <div v-if="!showLedger" class="mt-4"><Button variant="outline" @click="showLedger = true">Run ledger scan</Button></div>
+            <LedgerAnomalies v-else class="mt-4" />
           </section>
         </template>
 

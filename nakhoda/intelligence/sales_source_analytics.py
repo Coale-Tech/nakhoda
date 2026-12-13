@@ -52,7 +52,6 @@ def get_source_attributed_sales(period_start: str, period_end: str) -> List[Dict
     sii = t("Sales Invoice Item")
     base = (
         si.filter(si.docstatus == 1)
-        .filter(si.is_return == 0)
         .filter(si.posting_date.between(period_start, period_end))
     )
 
@@ -61,7 +60,11 @@ def get_source_attributed_sales(period_start: str, period_end: str) -> List[Dict
     # no join: joining to `Sales Invoice Item` first replicates the header row
     # once per line item and `.sum()` then multiplies every invoice's total by
     # its own line count.
-    revenue_df = base.select(name=si.name, net_total=si.base_net_total).execute()
+    # Credit notes stay in: they net against the source of the invoice they return, so the
+    # sources add up to net sales (the Revenue overview total) and to its gross profit.
+    revenue_df = base.select(
+        name=si.name, net_total=si.base_net_total, is_return=si.is_return, against=si.return_against
+    ).execute()
     if revenue_df.empty:
         return []
 
@@ -88,13 +91,13 @@ def get_source_attributed_sales(period_start: str, period_end: str) -> List[Dict
     source_data: Dict[str, Dict[str, float]] = {}
     for _, row in revenue_df.iterrows():
         name = str(row["name"])
-        source = attr_map.get(name, "Unattributed")
+        source = attr_map.get(str(row["against"]) if row["is_return"] else name, "Unattributed")
         bucket = source_data.setdefault(
             source, {"revenue": 0.0, "gross_profit": 0.0, "order_count": 0}
         )
         bucket["revenue"] += float(row.get("net_total") or 0)
         bucket["gross_profit"] += gp_map.get(name, 0.0)
-        bucket["order_count"] += 1
+        bucket["order_count"] += 0 if row["is_return"] else 1
 
     return [
         {"source": src, **vals}

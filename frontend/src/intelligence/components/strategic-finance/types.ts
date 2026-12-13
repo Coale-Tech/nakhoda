@@ -407,8 +407,12 @@ export interface BudgetVarianceAlert {
 export interface BudgetVarianceSummary {
 	total_budget?: number
 	total_actual?: number
+	/** Profit-and-loss sign: positive means income above and spend below plan, net. */
 	total_variance?: number
+	/** `total_variance` as a % of the gross `total_budget`. */
 	variance_percentage?: number
+	expense_budget?: number
+	expense_actual?: number
 	favorable_variance?: number
 	adverse_variance?: number
 	budget_utilization?: number

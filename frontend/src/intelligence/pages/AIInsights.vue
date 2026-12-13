@@ -241,7 +241,7 @@ onMounted(async () => {
 						>
 							<div v-if="message.type === 'ai'" class="prose prose-sm max-w-none">
 								<div v-html="formatContent(message.content)"></div>
-								<div v-if="message.metadata" class="tnum mt-3 space-y-0.5 border-t border-outline-gray-1 pt-2 text-xs text-ink-gray-7">
+								<div v-if="message.metadata" class="tnum mt-3 space-y-0.5 border-t border-outline-gray-1 pt-2 text-sm text-ink-gray-7">
 									<p v-if="message.metadata.source">Source: {{ message.metadata.source }}.</p>
 									<p>
 										Generated {{ formatDateTime(message.metadata.generated_at ?? message.timestamp.toISOString()) }}.
@@ -312,7 +312,7 @@ onMounted(async () => {
 						v-for="module in erpNextModules"
 						:key="module.name"
 						type="button"
-						class="flex w-full items-center gap-3 rounded border border-outline-gray-1 bg-surface-white p-3 text-left transition-colors hover:bg-surface-gray-1 motion-reduce:transition-none"
+						class="flex w-full items-center gap-3 rounded-lg border border-outline-gray-1 bg-card p-3 text-left transition-colors hover:bg-surface-gray-1 motion-reduce:transition-none"
 						@click="getBIInsights(module.name)"
 					>
 						<span class="min-w-0">
@@ -328,7 +328,7 @@ onMounted(async () => {
 						<div
 							v-for="insight in recentInsights"
 							:key="insight.id"
-							class="rounded border border-outline-gray-1 bg-surface-white p-3 text-sm"
+							class="rounded-lg border border-outline-gray-1 bg-card p-3 text-sm"
 						>
 							<p class="font-medium text-ink-gray-9">{{ insight.title }}</p>
 							<p class="tnum text-sm text-ink-gray-7">{{ insight.time }}</p>

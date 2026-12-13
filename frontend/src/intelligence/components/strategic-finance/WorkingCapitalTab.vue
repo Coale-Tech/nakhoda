@@ -9,16 +9,16 @@
       paying suppliers (DPO) takes away from it, and what is left is the cycle.
       Every bar sits on one shared scale that includes zero.
     -->
-    <div class="rounded-lg border border-outline-gray-1 bg-card p-6">
+    <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
       <SectionHeader
         variant="caption"
         title="Cash conversion cycle"
-        hint="Days; collect plus sell, less pay suppliers"
+        :hint="`Days; DSO plus DIO less DPO, measured over ${windowLabel}`"
         :level="2"
       />
       <div v-if="data" class="mt-4 grid gap-6 lg:grid-cols-[minmax(0,15rem)_minmax(0,1fr)]">
         <div class="min-w-0 space-y-2">
-          <p class="tnum text-3xl font-semibold text-ink-gray-9">{{ cycleBridge.headline }}</p>
+          <p class="tnum text-2xl font-semibold text-ink-gray-9">{{ cycleBridge.headline }}</p>
           <p class="text-sm text-ink-gray-8">{{ cycleBridge.verdict }}</p>
           <p v-if="cycleBridge.longest" class="text-sm text-ink-gray-6">{{ cycleBridge.longest }}</p>
         </div>
@@ -30,7 +30,7 @@
           >
             <dt class="min-w-0">
               <span class="block truncate" :class="row.total ? 'font-semibold text-ink-gray-9' : 'text-ink-gray-8'">{{ row.label }}</span>
-              <span v-if="row.hint" class="block truncate text-xs text-ink-gray-6">{{ row.hint }}</span>
+              <span v-if="row.hint" class="block truncate text-sm text-ink-gray-6">{{ row.hint }}</span>
             </dt>
             <div
               class="relative h-4 bg-surface-gray-2"
@@ -52,12 +52,12 @@
       <StatStrip class="mt-3" :items="liquidityItems" :currency="currency" />
     </div>
 
-    <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+    <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
       <SectionHeader variant="caption" title="Current assets" :level="2">
         <template #actions>
           <button
             type="button"
-            class="text-sm font-medium text-accent-strong underline underline-offset-2"
+            class="rounded text-sm font-medium text-accent-strong underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-outline-gray-4"
             @click="drillDown.open(finEndpoint, 'Working capital accounts', { metric: 'working_capital_components' })"
           >View accounts</button>
         </template>
@@ -71,12 +71,12 @@
     </div>
 
     <div v-if="allMonths.length" class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-      <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+      <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <SectionHeader variant="caption" title="Working capital by month" :hint="`${currency}; trailing 12 months`" :level="2" />
         <IntelligenceChart class="mt-4 h-80" hide-legend :config="wcChartConfig" :value-format="formatCurrency" />
         <p v-if="wcSummary" class="mt-3 text-sm text-ink-gray-7">{{ wcSummary }}</p>
       </div>
-      <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+      <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <SectionHeader variant="caption" title="Current ratio by month" hint="x; trailing 12 months, 1.0 marked" :level="2" />
         <IntelligenceChart class="mt-4 h-80" hide-legend :config="ratioChartConfig" />
         <p v-if="ratioSummary" class="mt-3 text-sm text-ink-gray-7">{{ ratioSummary }}</p>
@@ -197,7 +197,7 @@ const allMonths = computed(() => (props.data?.trends as unknown as TrendRow[] | 
 
 const wcChartConfig = computed(() => ({
   title: '',
-  data: allMonths.value.map((m) => ({ period: formatPeriod(m.period), 'Working capital': Number(m.working_capital) })),
+  data: allMonths.value.map((m) => ({ period: formatPeriod(m.period), 'Working capital': m.working_capital == null ? undefined : Number(m.working_capital) })),
   xAxis: { key: 'period', type: 'category' as const },
   yAxis: { title: currency.value },
   // Working capital is an absolute amount: AC column, neutral. A negative month extends below zero.

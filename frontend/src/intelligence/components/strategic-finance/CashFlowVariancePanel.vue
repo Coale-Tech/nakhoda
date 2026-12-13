@@ -1,10 +1,7 @@
 <template>
   <div class="space-y-4">
     <div class="flex items-center justify-between">
-      <div>
-        <h3 class="font-semibold text-ink-gray-9">Variance review</h3>
-        <p class="text-sm text-ink-gray-7">ΔFC: actual less forecast, in {{ currency }}, compact</p>
-      </div>
+      <SectionHeader variant="caption" title="Variance review" :hint="`ΔFC: actual less forecast, in ${currency}, compact; forecast accuracy below 75% is flagged`" :level="3" />
       <Button
         variant="ghost"
         label="Toggle variance panel"
@@ -23,55 +20,55 @@
     </div>
 
     <div v-if="expanded">
-      <div v-if="!variance?.has_variance_data" class="p-6 text-center bg-surface-gray-1 rounded-lg">
+      <div v-if="!variance?.has_variance_data" class="py-6 text-center">
         <p class="text-sm text-ink-gray-7">No variance data available yet</p>
         <p class="text-sm text-ink-gray-7">Variance data will appear after weeks with actual vs forecast comparisons</p>
       </div>
 
       <template v-else>
         <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
-          <div class="p-3 bg-surface-white rounded-lg border border-outline-gray-1">
+          <div class="min-w-0">
             <div class="flex items-center gap-2 mb-1">
               <span class="text-sm text-ink-gray-7">Inflow accuracy</span>
             </div>
             <p
-              class="text-xl font-bold"
-              :class="(variance.summary?.inflow_forecast_accuracy ?? 0) < 75 ? 'text-ink-red-4' : 'text-ink-gray-9'"
+              class="text-2xl font-semibold"
+              :class="variance.summary?.inflow_forecast_accuracy != null && variance.summary.inflow_forecast_accuracy < 75 ? 'text-neg' : 'text-ink-gray-9'"
             >
-              {{ variance.summary?.inflow_forecast_accuracy || 0 }}%
+              {{ variance.summary?.inflow_forecast_accuracy != null ? `${variance.summary.inflow_forecast_accuracy}%` : '-' }}
             </p>
           </div>
 
-          <div class="p-3 bg-surface-white rounded-lg border border-outline-gray-1">
+          <div class="min-w-0">
             <div class="flex items-center gap-2 mb-1">
               <span class="text-sm text-ink-gray-7">Outflow accuracy</span>
             </div>
             <p
-              class="text-xl font-bold"
-              :class="(variance.summary?.outflow_forecast_accuracy ?? 0) < 75 ? 'text-ink-red-4' : 'text-ink-gray-9'"
+              class="text-2xl font-semibold"
+              :class="variance.summary?.outflow_forecast_accuracy != null && variance.summary.outflow_forecast_accuracy < 75 ? 'text-neg' : 'text-ink-gray-9'"
             >
-              {{ variance.summary?.outflow_forecast_accuracy || 0 }}%
+              {{ variance.summary?.outflow_forecast_accuracy != null ? `${variance.summary.outflow_forecast_accuracy}%` : '-' }}
             </p>
           </div>
 
-          <div class="p-3 bg-surface-white rounded-lg border border-outline-gray-1">
+          <div class="min-w-0">
             <div class="flex items-center gap-2 mb-1">
               <span class="text-sm text-ink-gray-7">Net variance</span>
             </div>
             <p
-              class="text-xl font-bold"
+              class="text-2xl font-semibold"
               :class="deltaInk(variance.summary?.total_net_variance)"
             >
-              {{ (variance.summary?.total_net_variance || 0) >= 0 ? '+' : '' }}{{ fmtCompact(variance.summary?.total_net_variance || 0) }}
+              {{ variance.summary?.total_net_variance == null ? NO_VALUE : `${variance.summary.total_net_variance >= 0 ? '+' : ''}${fmtCompact(variance.summary.total_net_variance)}` }}
             </p>
           </div>
 
-          <div class="p-3 bg-surface-white rounded-lg border border-outline-gray-1">
+          <div class="min-w-0">
             <div class="flex items-center gap-2 mb-1">
               <span class="text-sm text-ink-gray-7">Weeks analyzed</span>
             </div>
-            <p class="text-xl font-bold text-ink-gray-9">
-              {{ variance.weeks_analyzed || 0 }}
+            <p class="text-2xl font-semibold text-ink-gray-9">
+              {{ variance.weeks_analyzed ?? NO_VALUE }}
             </p>
           </div>
         </div>
@@ -80,11 +77,11 @@
           <h4 class="font-medium text-sm text-ink-gray-8 flex items-center gap-2">
             Key insights
           </h4>
-          <div class="space-y-2">
+          <div class="divide-y divide-outline-gray-1">
             <div
               v-for="(insight, idx) in variance.insights"
               :key="idx"
-              class="p-3 rounded-lg border border-outline-gray-1 bg-surface-white"
+              class="py-3"
             >
               <div class="flex items-center gap-2 mb-1">
                 <span class="font-medium text-sm text-ink-gray-9">{{ insight.title }}</span>
@@ -112,7 +109,7 @@
             class="list-row-px-3 w-full min-w-[36rem] text-sm"
             aria-label="Weekly variance details"
           >
-            <ListHeader>
+            <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
               <ListHeaderCell>Week</ListHeaderCell>
               <ListHeaderCell class="justify-end">ΔFC inflows</ListHeaderCell>
               <ListHeaderCell class="justify-end">ΔFC %</ListHeaderCell>
@@ -148,21 +145,21 @@
             <ListRow class="min-h-10 bg-surface-gray-1 py-1.5 font-medium">
               <ListCell class="text-ink-gray-8">Total</ListCell>
               <ListCell class="justify-end tabular-nums" :class="deltaInk(variance.summary?.total_inflow_variance)">
-                {{ (variance.summary?.total_inflow_variance || 0) >= 0 ? '+' : '' }}{{ fmtCompact(variance.summary?.total_inflow_variance || 0) }}
+                {{ variance.summary?.total_inflow_variance == null ? NO_VALUE : `${variance.summary.total_inflow_variance >= 0 ? '+' : ''}${fmtCompact(variance.summary.total_inflow_variance)}` }}
               </ListCell>
               <ListCell />
               <ListCell class="justify-end tabular-nums" :class="deltaInk(-(variance.summary?.total_outflow_variance || 0))">
-                {{ (variance.summary?.total_outflow_variance || 0) >= 0 ? '+' : '' }}{{ fmtCompact(variance.summary?.total_outflow_variance || 0) }}
+                {{ variance.summary?.total_outflow_variance == null ? NO_VALUE : `${variance.summary.total_outflow_variance >= 0 ? '+' : ''}${fmtCompact(variance.summary.total_outflow_variance)}` }}
               </ListCell>
               <ListCell />
               <ListCell class="justify-end tabular-nums" :class="deltaInk(variance.summary?.total_net_variance)">
-                {{ (variance.summary?.total_net_variance || 0) >= 0 ? '+' : '' }}{{ fmtCompact(variance.summary?.total_net_variance || 0) }}
+                {{ variance.summary?.total_net_variance == null ? NO_VALUE : `${variance.summary.total_net_variance >= 0 ? '+' : ''}${fmtCompact(variance.summary.total_net_variance)}` }}
               </ListCell>
             </ListRow>
           </List>
         </div>
 
-        <div class="p-4 bg-surface-white rounded-lg border border-outline-gray-1">
+        <div class="min-w-0">
           <h4 class="font-medium text-sm text-ink-gray-8 mb-3">Net variance by week (ΔFC)</h4>
           <IntelligenceChart class="h-48" hide-legend :config="trendConfig" :value-format="fmtCompact" />
         </div>
@@ -172,12 +169,13 @@
 </template>
 
 <script setup lang="ts">
-import { fmtCompact } from '../../utils/format'
+import { fmtCompact, NO_VALUE } from '../../utils/format'
 import { ref, computed } from 'vue'
 import { Badge, Button } from 'frappe-ui'
 import { List, ListCell, ListHeader, ListHeaderCell, ListRow, ListRows } from 'frappe-ui/list'
 import { ChevronDown } from 'lucide-vue-next'
 import IntelligenceChart from '../IntelligenceChart.vue'
+import SectionHeader from '../SectionHeader.vue'
 import { useCurrency } from '../../composables/useCurrency'
 import { deltaInk } from '../../utils/status'
 

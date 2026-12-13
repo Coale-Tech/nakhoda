@@ -140,11 +140,12 @@ class ManufacturingIntelligence:
             completion_rate = (completed_orders / total_orders * 100) if total_orders else None
             quantity_achievement = (total_qty_produced / total_qty_planned * 100) if total_qty_planned else None
             
-            growth_rate = 0
+            # None, not 0: with under two months, or a zero previous month, there is no growth to state.
+            growth_rate = None
             if len(monthly_trend) >= 2:
                 latest_month = monthly_trend[-1].get("produced_qty", 0)
                 prev_month = monthly_trend[-2].get("produced_qty", 0)
-                growth_rate = ((latest_month - prev_month) / prev_month * 100) if prev_month else 0
+                growth_rate = ((latest_month - prev_month) / prev_month * 100) if prev_month else None
 
             # Pending Material Requests: same filter as get_manufacturing_detail's
             # `material_requests` drill-down (nakhoda/api/intelligence/manufacturing.py), so
@@ -210,7 +211,7 @@ class ManufacturingIntelligence:
                 "total_production_qty": total_qty_produced,
                 "planned_production_qty": total_qty_planned,
                 "quantity_achievement_pct": round(quantity_achievement, 2) if quantity_achievement is not None else None,
-                "monthly_growth_rate": round(growth_rate, 2),
+                "monthly_growth_rate": round(growth_rate, 2) if growth_rate is not None else None,
                 "pending_material_requests": pending_material_requests,
                 "production_health": ph,
                 "production_health_severity": ph_sev,
@@ -255,7 +256,8 @@ class ManufacturingIntelligence:
             # `_get_production_efficiency`, `_analyze_production`): a 0%
             # performance score on an unplanned period reads as "total
             # failure" on a severity-coloured KPI card instead of "unmeasured".
-            performance = (total_qty_produced / total_qty_planned * 100) if total_qty_planned else None
+            # An OEE factor lives on 0..100: over-production is capped here (quantity_achievement_pct keeps the raw ratio).
+            performance = min(total_qty_produced / total_qty_planned * 100, 100.0) if total_qty_planned else None
 
             return {
                 "oee_score_pct": None,

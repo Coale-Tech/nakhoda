@@ -30,7 +30,7 @@ interface AnomalyRow {
   score: number
 }
 
-const SHOWN = 25
+const SHOWN = 10
 /** Used only when a payload predates `z_threshold`. */
 const FALLBACK_THRESHOLD = 3
 
@@ -72,14 +72,14 @@ const COLUMNS = ['8rem', 'minmax(0,2fr)', 'minmax(0,1.5fr)', 'minmax(0,1fr)', 'm
         {{ months }} months by anomaly score. Unusual is not the same as wrong: a year-end adjustment
         is unusual by design.
       </p>
-      <div class="mt-3 bg-surface-white border border-outline-gray-1 rounded-lg overflow-x-auto">
+      <div class="mt-3 overflow-x-auto">
         <List
-          class="min-w-[640px] px-4 text-sm tabular-nums"
+          class="min-w-[640px] list-row-px-4 text-sm tabular-nums"
           aria-label="Ledger entries ranked by anomaly score"
           :columns="COLUMNS"
           :row-height="48"
         >
-          <ListHeader>
+          <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
             <ListHeaderCell>Date</ListHeaderCell>
             <ListHeaderCell>Account</ListHeaderCell>
             <ListHeaderCell>Voucher</ListHeaderCell>
@@ -95,7 +95,7 @@ const COLUMNS = ['8rem', 'minmax(0,2fr)', 'minmax(0,1.5fr)', 'minmax(0,1fr)', 'm
               <ListCell class="text-ink-gray-7">
                 <div class="min-w-0">
                   <div class="truncate">{{ row.voucher_type }}</div>
-                  <div class="truncate text-xs text-ink-gray-7">{{ row.voucher_no }}</div>
+                  <div class="truncate text-sm text-ink-gray-7">{{ row.voucher_no }}</div>
                 </div>
               </ListCell>
               <ListCell class="justify-end text-ink-gray-8">
@@ -122,7 +122,7 @@ const COLUMNS = ['8rem', 'minmax(0,2fr)', 'minmax(0,1.5fr)', 'minmax(0,1fr)', 'm
           </ListRows>
         </List>
       </div>
-      <p class="mt-2 text-xs text-ink-gray-6">
+      <p class="mt-2 text-sm text-ink-gray-7">
         Source: ERPNext General Ledger (GL Entry), last {{ months }} months, cancelled entries and
         period closing vouchers excluded.{{ retrieved ? ` Retrieved ${retrieved}.` : '' }}
       </p>

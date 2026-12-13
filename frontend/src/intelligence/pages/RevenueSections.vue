@@ -27,6 +27,7 @@ import StatStrip, { type StatItem } from '../components/StatStrip.vue'
 import ScrollX from '../components/financial/ScrollX.vue'
 import { scoreSeverity, deltaInk, type Severity } from '../utils/status'
 import { fmtMoney, fmtPct, fmtInt, fmtDays, fmtSigned, formatDate, asNumber, NO_VALUE } from '../utils/format'
+import { dailyCashShares, projectionSeries, showsDelta, type DailyMix } from './revenueLogic'
 import { DEFAULT_DATE_RANGES, FISCAL_PERIOD_RANGES, decodeCustomRange } from '../utils/dateRangePresets'
 import type { DrillDownParams } from '../composables/useDrillDown'
 
@@ -225,9 +226,7 @@ const ROOT_ITEM_GROUP = 'All Item Groups'
  * blended margin, so an absolute 30/15 scale paints every row red. Rate them
  * against the company's own blended margin instead.
  */
-const marginBaseline = computed(
-  () => asNumber(summary.value.overall_margin) ?? asNumber(margins.value.overall_margin) ?? null,
-)
+const marginBaseline = computed(() => blendedMargin.value)
 function groupMarginSeverity(v: number | null | undefined): Severity {
   const base = marginBaseline.value
   return base === null ? 'none' : scoreSeverity(v, { good: base * 1.2, warn: base * 0.8 })
@@ -290,6 +289,7 @@ const trainingOk = ref(true)
 const sourceAttribution = ref<Record<string, unknown>[]>([])
 const quotationAnalytics = ref<Record<string, unknown> | null>(null)
 const isLoadingSources = ref(false)
+const sourcesFetched = ref(false) // empty states stay hidden until the first fetch has settled
 
 // ── State: dimensional forecast (lazy) ────────────────────────────────────
 const dimensionalForecast = ref<Record<string, unknown>>({})
@@ -424,9 +424,9 @@ const marginGroups = computed(() => {
 // ── Train ML models ───────────────────────────────────────────────────────
 function trainForecasts(modelType: string) {
   confirmDialog({
-    title: 'Train Forecast Model',
+    title: 'Train forecast model',
     message: `This recomputes the ${modelType} forecast from the latest invoices, then refreshes the dashboard. It can take a minute.`,
-    primaryActionLabel: 'Train Model',
+    primaryActionLabel: 'Train model',
     onSuccess: async () => {
       isTraining.value = modelType
       trainingStatus.value = ''
@@ -441,7 +441,7 @@ function trainForecasts(modelType: string) {
         trainingStatus.value = message
         trainingOk.value = true
         createToast({
-          title: 'Forecast Recomputed',
+          title: 'Forecast recomputed',
           message,
           variant: 'success',
         })
@@ -449,7 +449,7 @@ function trainForecasts(modelType: string) {
         const msg = e instanceof Error ? e.message : 'Unknown error'
         trainingStatus.value = `Training error: ${msg}`
         trainingOk.value = false
-        createToast({ title: 'Training Error', message: msg, variant: 'error' })
+        createToast({ title: 'Training error', message: msg, variant: 'error' })
       } finally {
         isTraining.value = false
       }
@@ -505,7 +505,7 @@ async function loadSourceAttribution() {
   } catch (e: unknown) {
     console.error('Error loading source attribution:', e)
   } finally {
-    if (filter === props.dateFilter) isLoadingSources.value = false
+    if (filter === props.dateFilter) { isLoadingSources.value = false; sourcesFetched.value = true }
   }
 }
 
@@ -607,30 +607,7 @@ const territorySpark = computed(() => sparkRows(transposedTerritoryData.value, p
  * projection line; the last actual month is also written into `Forecast` so
  * the dashed line visually connects to where the solid one ends.
  */
-const monthlyTrend = computed(() => {
-  const rows = (dimensionalForecast.value.combined_product_group as DimItem[]) || []
-  if (!rows.length) return null
-  const byPeriod = new Map<string, { revenue: number; is_forecast: boolean }>()
-  for (const r of rows) {
-    const b = byPeriod.get(r.period) ?? { revenue: 0, is_forecast: false }
-    b.revenue += r.revenue ?? 0
-    if (r.is_forecast) b.is_forecast = true
-    byPeriod.set(r.period, b)
-  }
-  const periods = Array.from(byPeriod.keys()).sort()
-  const data = periods.map(p => {
-    const { revenue, is_forecast } = byPeriod.get(p)!
-    return {
-      period: formatPeriod(p),
-      AC: is_forecast ? null : revenue,
-      FC: is_forecast ? revenue : null,
-    } as Record<string, unknown>
-  })
-  // The last actual month is repeated in FC so the dotted line starts where the solid one ends.
-  const lastActual = data.map(d => d.AC !== null).lastIndexOf(true)
-  if (lastActual >= 0 && lastActual < data.length - 1) data[lastActual].FC = data[lastActual].AC
-  return data
-})
+const monthlyTrend = computed(() => projectionSeries((dimensionalForecast.value.combined_product_group as DimItem[]) || [], formatPeriod))
 // Scenarios are drawn by encoding (solid AC, dotted FC); the axis starts at zero.
 const revenueProjectionConfig = computed(() => {
   const d = monthlyTrend.value
@@ -657,23 +634,12 @@ interface TransposedRow {
 }
 
 // ── Daily cash ratio: share of each day's net sales, 100% columns ────────
-interface DailyMixItem {
-  sale_date: string
-  Cash?: number
-  Credit?: number
-  total?: number
-  cash_pct?: number
-}
 // Days without invoices have no share to draw and are left out.
 const dailyCashConfig = computed(() => {
-  const days = ((paymentMix.value.daily_mix as DailyMixItem[]) || []).filter(d => (d.total ?? 0) > 0)
-  if (!days.length) return null
+  const data = dailyCashShares((paymentMix.value.daily_mix as DailyMix[]) || [])
+  if (!data.length) return null
   return {
-    data: days.map(d => ({
-      day: d.sale_date,
-      Cash: ((d.Cash ?? 0) / (d.total as number)) * 100,
-      Credit: ((d.Credit ?? 0) / (d.total as number)) * 100,
-    })),
+    data,
     title: '',
     xAxis: { key: 'day', type: 'category' as const },
     yAxis: { title: '', yMin: 0, yMax: 100 },
@@ -773,7 +739,7 @@ const attributionSummary = computed(() => {
   const top = named[0] ?? null
   return {
     attributedRevenue: attributed,
-    attributedPct: total > 0 ? (attributed / total) * 100 : 0,
+    attributedPct: total > 0 ? (attributed / total) * 100 : null,
     sourceCount: named.length,
     topSource: top ? top.source : NO_VALUE,
     topSourceRevenue: top ? top.revenue : null,
@@ -954,6 +920,8 @@ const opsFigures = computed(() => {
   ]
 })
 
+// The server sends 0 for the margin of a window with no revenue; a margin over nothing is not measured.
+const blendedMargin = computed(() => ((asNumber(margins.value.total_revenue) ?? 0) > 0 ? (asNumber(margins.value.overall_margin) ?? null) : null))
 const repsStrip = computed<StatItem[]>(() => {
   const reps = (salesReps.value.reps ?? []) as Record<string, number | string>[]
   const team = asNumber(salesReps.value.total_team_revenue)
@@ -965,7 +933,7 @@ const repsStrip = computed<StatItem[]>(() => {
   return [
     { label: 'Team net sales', amount: team ?? null, sublabel: `${reps.length} reps` },
     { label: 'Top rep share of net sales', percent: top && team ? ((top.total_revenue as number) / team) * 100 : null, sublabel: nameOf(top) },
-    { label: 'Blended gross margin %', percent: asNumber(margins.value.overall_margin) ?? null },
+    { label: 'Blended gross margin %', percent: blendedMargin.value },
     { label: 'Best rep gross margin %', percent: best ? (best.margin_pct as number) : null, sublabel: nameOf(best) },
   ]
 })
@@ -991,7 +959,7 @@ const marginsStrip = computed<StatItem[]>(() => {
   const groups = (margins.value.by_product_group ?? []) as Record<string, unknown>[]
   const top = groups.reduce<Record<string, unknown> | null>((a, g) => (a === null || (g.margin_pct as number) > (a.margin_pct as number) ? g : a), null)
   return [
-    { label: 'Blended gross margin %', percent: asNumber(margins.value.overall_margin) ?? null, sublabel: `${money(margins.value.total_profit as number)} gross profit` },
+    { label: 'Blended gross margin %', percent: blendedMargin.value, sublabel: blendedMargin.value == null ? undefined : `${money(margins.value.total_profit as number)} gross profit` },
     { label: 'Peak month', percent: hi ? (hi.margin_pct as number) : null, sublabel: monthSub(hi) },
     { label: 'Trough month', percent: lo ? (lo.margin_pct as number) : null, sublabel: monthSub(lo) },
     { label: 'Top group gross margin %', percent: top ? (top.margin_pct as number) : null, sublabel: top ? String(top.item_group) : undefined },
@@ -1044,7 +1012,7 @@ const dailyForecastConfig = computed(() => {
 const sourcesStrip = computed<StatItem[]>(() => {
   const s = attributionSummary.value
   return [
-    { label: 'Attributed net sales', amount: s ? s.attributedRevenue : null, sublabel: s ? `${pct(s.attributedPct)} of total net sales` : undefined },
+    { label: 'Attributed net sales', amount: s ? s.attributedRevenue : null, sublabel: s && s.attributedPct != null ? `${pct(s.attributedPct)} of total net sales` : undefined },
     { label: 'Top lead source', value: s ? s.topSource : null, sublabel: s?.topSourceRevenue != null ? money(s.topSourceRevenue) : undefined },
     { label: 'Quote conversion', percent: quotationAnalytics.value ? (quotationAnalytics.value.conversion_rate as number) : null, sublabel: 'quotes won / total' },
     { label: 'Sources tracked', value: s ? String(s.sourceCount) : null, sublabel: 'excludes unattributed' },
@@ -1120,6 +1088,9 @@ const repShareConfig = computed(() => {
     series: [{ name: 'Share of team net sales', type: 'bar' as const, scenario: 'AC' as const, showDataLabels: true }],
   }
 })
+const repShareHint = computed(() =>
+  rankedReps.value.length > REP_BARS ? `${windowLabel.value}. Top ${REP_BARS} of ${rankedReps.value.length} sales people` : windowLabel.value,
+)
 
 // Quotation funnel: one bar per stage on one count scale.
 const quotationFunnelConfig = computed(() => {
@@ -1242,9 +1213,9 @@ const scenarioRows = computed(() => {
           class="mt-1 h-32"
         />
       </template>
-      <div v-else class="flex h-56 items-center justify-center text-sm text-ink-gray-6">No trend data</div>
+      <div v-else class="flex h-56 items-center justify-center text-sm text-ink-gray-6">No invoices in this period, so there is no monthly trend.</div>
       <List v-if="monthlyTrendConfig" class="sr-only" :columns="['minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)']" aria-label="Net sales per month">
-        <ListHeader>
+        <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
           <ListHeaderCell>Period</ListHeaderCell>
           <ListHeaderCell>Net sales</ListHeaderCell>
           <ListHeaderCell>PY</ListHeaderCell>
@@ -1261,55 +1232,55 @@ const scenarioRows = computed(() => {
 
     <template #panels>
       <!-- Period comparison: current | like-for-like prior | year-ago -->
-      <section class="flex min-w-0 flex-col overflow-hidden rounded-lg border border-outline-gray-1 bg-card">
-        <div class="flex items-center justify-between gap-2 border-b border-outline-gray-1 px-4 py-3">
-          <h3 class="subhead">Period comparison</h3>
-          <span class="text-xs text-ink-gray-7">{{ formatPeriod(currentMonth.period) }} vs prior periods</span>
+      <section class="flex min-w-0 flex-col rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+        <div class="flex items-center justify-between gap-2 border-b border-outline-gray-1 pb-3">
+          <SectionHeader variant="caption" title="Period comparison" :level="3" />
+          <span class="text-sm text-ink-gray-7">{{ formatPeriod(currentMonth.period) }} vs prior periods</span>
         </div>
         <div class="flex flex-1 flex-col divide-y divide-outline-gray-1">
-          <div class="flex-1 p-4">
-            <p class="mb-1 text-xs text-ink-gray-6">{{ formatPeriod(currentMonth.period) }} (AC{{ currentMonthPartial ? ', month in progress' : '' }})</p>
-            <p class="tnum text-xl font-bold text-ink-gray-9">{{ money(currentMonth.revenue) }}</p>
-            <p class="mt-1 text-xs text-ink-gray-6">
+          <div class="flex-1 py-4">
+            <p class="mb-1 text-sm text-ink-gray-6">{{ formatPeriod(currentMonth.period) }} (AC{{ currentMonthPartial ? ', month in progress' : '' }})</p>
+            <p class="tnum text-2xl font-semibold text-ink-gray-9">{{ money(currentMonth.revenue) }}</p>
+            <p class="mt-1 text-sm text-ink-gray-6">
               {{ num(currentMonth.transactions) }} orders
               <template v-if="currentMonth.aov"> · AOV {{ money(currentMonth.aov) }}</template>
             </p>
           </div>
-          <div class="flex-1 p-4">
+          <div class="flex-1 py-4">
             <div class="mb-1 flex items-baseline justify-between gap-2">
-              <p class="text-xs text-ink-gray-6">Prior month, same days</p>
-              <span v-if="momGrowth !== null && (lastMonth.revenue ?? 0) > 0" :class="['shrink-0 text-xs font-bold tnum', deltaInk(momGrowth)]">
+              <p class="text-sm text-ink-gray-6">Prior month, same days</p>
+              <span v-if="showsDelta(momGrowth, lastMonth.revenue)" :class="['shrink-0 text-sm font-bold tnum', deltaInk(momGrowth)]">
                 {{ fmtSigned(momGrowth, { unit: '%' }) }}
               </span>
             </div>
             <p class="tnum text-lg font-semibold text-ink-gray-9">{{ money(lastMonth.revenue) }}</p>
-            <p class="mt-1 text-xs text-ink-gray-6">{{ num(lastMonth.transactions) }} orders</p>
-            <p v-if="basisOf('mom_basis')" class="mt-1 text-xs text-ink-gray-7">{{ basisOf('mom_basis') }}</p>
+            <p class="mt-1 text-sm text-ink-gray-6">{{ num(lastMonth.transactions) }} orders</p>
+            <p v-if="basisOf('mom_basis')" class="mt-1 text-sm text-ink-gray-7">{{ basisOf('mom_basis') }}</p>
           </div>
-          <div class="flex-1 p-4">
+          <div class="flex-1 py-4">
             <div class="mb-1 flex items-baseline justify-between gap-2">
-              <p class="text-xs text-ink-gray-6">PY, same days</p>
-              <span v-if="yoyGrowth !== null && (lastYearMonth.revenue ?? 0) > 0" :class="['shrink-0 text-xs font-bold tnum', deltaInk(yoyGrowth)]">
-                ΔPY, month to date {{ fmtSigned(yoyGrowth, { unit: '%' }) }}
+              <p class="text-sm text-ink-gray-6">PY, same days</p>
+              <span v-if="showsDelta(yoyGrowth, lastYearMonth.revenue)" :class="['shrink-0 text-sm font-bold tnum', deltaInk(yoyGrowth)]">
+                Change on prior year, month to date {{ fmtSigned(yoyGrowth, { unit: '%' }) }}
               </span>
             </div>
             <p class="tnum text-lg font-semibold text-ink-gray-9">{{ money(lastYearMonth.revenue) }}</p>
-            <p class="mt-1 text-xs text-ink-gray-6">{{ num(lastYearMonth.transactions) }} orders</p>
-            <p v-if="basisOf('yoy_basis')" class="mt-1 text-xs text-ink-gray-7">{{ basisOf('yoy_basis') }}</p>
+            <p class="mt-1 text-sm text-ink-gray-6">{{ num(lastYearMonth.transactions) }} orders</p>
+            <p v-if="basisOf('yoy_basis')" class="mt-1 text-sm text-ink-gray-7">{{ basisOf('yoy_basis') }}</p>
           </div>
         </div>
       </section>
 
       <!-- Operations and cash: what the strip does not carry -->
-      <section class="flex min-w-0 flex-col overflow-hidden rounded-lg border border-outline-gray-1 bg-card">
-        <div class="border-b border-outline-gray-1 px-4 py-3">
-          <h3 class="subhead">Operations and cash</h3>
+      <section class="flex min-w-0 flex-col rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+        <div class="border-b border-outline-gray-1 pb-3">
+          <SectionHeader variant="caption" title="Operations and cash" :level="3" />
         </div>
         <dl class="flex flex-1 flex-col divide-y divide-outline-gray-1">
-          <div v-for="f in opsFigures" :key="f.label" class="flex-1 p-4">
-            <dt class="mb-1 text-xs text-ink-gray-6">{{ f.label }}</dt>
+          <div v-for="f in opsFigures" :key="f.label" class="flex-1 py-4">
+            <dt class="mb-1 text-sm text-ink-gray-6">{{ f.label }}</dt>
             <dd class="tnum text-lg font-semibold text-ink-gray-9">{{ f.value }}</dd>
-            <dd v-if="f.sublabel" class="mt-1 text-xs text-ink-gray-7">{{ f.sublabel }}</dd>
+            <dd v-if="f.sublabel" class="mt-1 text-sm text-ink-gray-7">{{ f.sublabel }}</dd>
           </div>
         </dl>
       </section>
@@ -1321,23 +1292,23 @@ const scenarioRows = computed(() => {
     <BriefBlock class="mb-6" :brief="paymentBrief">
       <StatStrip :items="paymentStrip" :currency="props.currency" />
     </BriefBlock>
-    <section v-if="bridge.length" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card">
-      <h3 class="border-b border-outline-gray-1 px-4 py-3 text-base font-semibold text-ink-gray-9">Working capital bridge: net sales per day, collection days and receivables in {{ props.currency }}</h3>
-      <p class="px-4 pt-3 text-xs text-ink-gray-7">Each group has its own scale: a bar is compared only with the bars in its group.</p>
-      <div class="space-y-5 p-4">
+    <section v-if="bridge.length" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+      <h3 class="border-b border-outline-gray-1 pb-3 text-base font-semibold text-ink-gray-9">Working capital bridge: net sales per day, collection days and receivables in {{ props.currency }}</h3>
+      <p class="pt-3 text-sm text-ink-gray-7">Each group has its own scale: a bar is compared only with the bars in its group.</p>
+      <div class="space-y-5 pt-4">
         <div v-for="group in bridge" :key="group.measure">
-          <p class="mb-2 text-xs font-semibold text-ink-gray-7">{{ group.measure }}</p>
+          <p class="mb-2 text-sm font-semibold text-ink-gray-7">{{ group.measure }}</p>
           <div class="space-y-2">
             <div v-for="row in group.rows" :key="row.label" class="grid grid-cols-1 gap-1 text-sm sm:grid-cols-[14rem_1fr] sm:items-center sm:gap-3">
               <span class="text-ink-gray-7">{{ row.label }}</span>
               <div class="relative min-w-0" :class="row.marker ? 'pb-4' : ''">
                 <div v-for="bar in row.bars" :key="bar.text" class="flex items-center gap-2">
                   <div class="h-4 shrink-0 rounded-sm" :class="bar.fill" :style="{ width: `${Math.max(0, Math.min(100, bar.width)) * 0.7}%` }" />
-                  <span class="tnum whitespace-nowrap text-xs text-ink-gray-9">{{ bar.text }}</span>
+                  <span class="tnum whitespace-nowrap text-sm text-ink-gray-9">{{ bar.text }}</span>
                 </div>
                 <template v-if="row.marker">
                   <div class="absolute top-0 h-4 w-px bg-surface-gray-7" :style="{ left: `${row.marker.at * 0.7}%` }" aria-hidden="true" />
-                  <span class="absolute top-4 -translate-x-1/2 whitespace-nowrap text-xs text-ink-gray-7" :style="{ left: `${row.marker.at * 0.7}%` }">{{ row.marker.text }}</span>
+                  <span class="absolute top-4 -translate-x-1/2 whitespace-nowrap text-sm text-ink-gray-7" :style="{ left: `${row.marker.at * 0.7}%` }">{{ row.marker.text }}</span>
                 </template>
               </div>
             </div>
@@ -1356,7 +1327,7 @@ const scenarioRows = computed(() => {
       <div v-if="dailyCashConfig" class="mt-4">
         <IntelligenceChart :config="dailyCashConfig" :value-format="(v) => pct(v)" class="h-64" />
       </div>
-      <div v-else class="mt-4 text-center py-8 text-ink-gray-6 bg-surface-gray-1 rounded-lg border border-outline-gray-1">No daily data available</div>
+      <div v-else class="mt-4 text-center py-8 text-ink-gray-6">No daily data available: no invoice in this period carries a cash or credit split.</div>
     </div>
 
   </div>
@@ -1369,8 +1340,8 @@ const scenarioRows = computed(() => {
         + {{ money(unattributedRevenue) }} ({{ pct(salesReps.unattributed_revenue_pct as number) }}) invoiced with no reconciling Sales Team allocation
       </p>
     </BriefBlock>
-    <section v-if="repShareConfig" class="mb-6 min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4">
-      <SectionHeader variant="caption" title="Share of team net sales by sales person, %" :hint="windowLabel" :level="3" />
+    <section v-if="repShareConfig" class="mb-6 min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+      <SectionHeader variant="caption" title="Share of team net sales by sales person, %" :hint="repShareHint" :level="3" />
       <IntelligenceChart
         :config="repShareConfig"
         :value-format="(v) => pct(v)"
@@ -1397,7 +1368,7 @@ const scenarioRows = computed(() => {
           <ListHeaderCell class="justify-end">Customers</ListHeaderCell>
           <ListHeaderCell class="justify-end">Incentives</ListHeaderCell>
         </ListHeader>
-        <ListRows :items="(salesReps.reps as Record<string, unknown>[])" row-key="sales_person" v-slot="{ item: rep }">
+        <ListRows :items="((salesReps.reps ?? []) as Record<string, unknown>[])" row-key="sales_person" v-slot="{ item: rep }">
           <ListRow class="py-2">
             <ListCell class="tnum text-ink-gray-7" :aria-label="`Rank ${rep.rank}`">{{ rep.rank }}</ListCell>
             <ListCell class="font-medium text-ink-gray-8" :title="rep.sales_person as string">
@@ -1420,6 +1391,7 @@ const scenarioRows = computed(() => {
         </ListRows>
       </List>
     </ScrollX>
+    <p v-if="!((salesReps.reps ?? []) as unknown[]).length" class="py-8 text-center text-ink-gray-6">No Sales Team allocation falls in this period, so there are no sales reps to rank.</p>
   </div>
 
   <!-- ═══ Margins ═══ -->
@@ -1433,7 +1405,7 @@ const scenarioRows = computed(() => {
 
 
     <!-- Margin trend chart -->
-    <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
+    <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
       <SectionHeader
         variant="caption"
         :title="`Net sales per month in ${props.currency} and gross margin %, AC`"
@@ -1443,7 +1415,7 @@ const scenarioRows = computed(() => {
       <div v-if="marginChartConfig" class="mt-4">
         <IntelligenceChart :config="marginChartConfig" :value-format="(v, s) => (s === 'Gross margin %' ? pct(v) : moneyCompact(v))" class="h-72 sm:h-80" />
       </div>
-      <p v-else class="mt-4 text-center py-12 text-ink-gray-6 text-sm">No margin history available.</p>
+      <p v-else class="mt-4 text-center py-12 text-ink-gray-6 text-sm">No margin history available: no invoiced month in this period has recorded cost.</p>
     </div>
 
     <div>
@@ -1517,29 +1489,29 @@ const scenarioRows = computed(() => {
       The latest invoice is {{ fmtDays(forecastStaleDays) }} old, so the projection starts today rather than the day after the last sale.
     </p>
     <div class="mb-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
-      <section v-if="modelHealth.length" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card">
-        <h3 class="border-b border-outline-gray-1 px-4 py-3 text-base font-semibold text-ink-gray-9">Model health</h3>
+      <section v-if="modelHealth.length" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+        <h3 class="border-b border-outline-gray-1 pb-3 text-base font-semibold text-ink-gray-9">Model health</h3>
         <dl class="tnum divide-y divide-outline-gray-1 text-sm">
-          <div v-for="row in modelHealth" :key="row.label" class="flex justify-between gap-3 px-4 py-2">
+          <div v-for="row in modelHealth" :key="row.label" class="flex justify-between gap-3 py-2">
             <dt class="text-ink-gray-7">{{ row.label }}</dt>
             <dd class="font-medium text-ink-gray-9">{{ row.value }}</dd>
           </div>
         </dl>
       </section>
-      <section v-if="dailyForecastConfig" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card">
-        <h3 class="border-b border-outline-gray-1 px-4 py-3 text-base font-semibold text-ink-gray-9">FC net sales per day in {{ props.currency }}, next {{ forecastDays }} days, with interval</h3>
-        <p class="px-4 pt-3 text-xs text-ink-gray-7">Dotted line: FC. Shaded band: lower to upper bound of the interval.</p>
-        <div class="p-4"><IntelligenceChart :config="dailyForecastConfig" :value-format="moneyCompact" hide-legend class="h-72" /></div>
+      <section v-if="dailyForecastConfig" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+        <h3 class="border-b border-outline-gray-1 pb-3 text-base font-semibold text-ink-gray-9">FC net sales per day in {{ props.currency }}, next {{ forecastDays }} days, with interval</h3>
+        <p class="pt-3 text-sm text-ink-gray-7">Dotted line: FC. Shaded band: lower to upper bound of the interval.</p>
+        <div class="pt-4"><IntelligenceChart :config="dailyForecastConfig" :value-format="moneyCompact" hide-legend class="h-72" /></div>
       </section>
     </div>
     <div class="mb-6">
-      <section v-if="scenarioRows.length" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card">
-        <h3 class="border-b border-outline-gray-1 px-4 py-3 text-base font-semibold text-ink-gray-9">FC net sales scenarios over {{ forecastDays }} days in {{ props.currency }}</h3>
+      <section v-if="scenarioRows.length" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+        <h3 class="border-b border-outline-gray-1 pb-3 text-base font-semibold text-ink-gray-9">FC net sales scenarios over {{ forecastDays }} days in {{ props.currency }}</h3>
         <ul class="divide-y divide-outline-gray-1">
-          <li v-for="s in scenarioRows" :key="s.name" class="flex items-center justify-between gap-3 px-4 py-3">
+          <li v-for="s in scenarioRows" :key="s.name" class="flex items-center justify-between gap-3 py-3">
             <div class="min-w-0">
               <p class="text-sm font-semibold text-ink-gray-9">{{ s.name }}</p>
-              <p class="text-xs text-ink-gray-7">{{ s.note }}</p>
+              <p class="text-sm text-ink-gray-7">{{ s.note }}</p>
             </div>
             <p class="tnum text-lg font-semibold text-ink-gray-9">{{ money(s.amount) }}</p>
           </li>
@@ -1548,7 +1520,7 @@ const scenarioRows = computed(() => {
     </div>
 
     <!-- Revenue trend & projection -->
-    <div class="mb-6 bg-surface-white rounded-lg border border-outline-gray-1 p-6">
+    <div class="mb-6 min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <SectionHeader variant="caption" :title="`Net sales per month in ${props.currency}, AC and FC`"
           :hint="`Solid line: AC. Dotted line: FC.${currentMonthPartial ? ` ${formatPeriod(currentMonth.period)} is a month in progress, so its AC point is a part month.` : ''}`" :level="3" />
@@ -1565,7 +1537,7 @@ const scenarioRows = computed(() => {
       </div>
       <div v-else class="mt-4 text-center py-12 text-ink-gray-6">
         <p class="font-medium text-ink-gray-7">No forecast available yet</p>
-        <p class="text-xs">Click “Retrain model” to generate projections</p>
+        <p class="text-sm">Click “Retrain model” to generate projections</p>
       </div>
     </div>
 
@@ -1574,7 +1546,7 @@ const scenarioRows = computed(() => {
     <div class="min-w-0">
       <SectionHeader variant="caption" :title="`Net sales by product group in ${props.currency}: AC total, FC total and monthly trend`"
         hint="Trend: months on a zero baseline, solid is AC and dotted is FC. Bars compare groups on the same scale." :level="3" />
-      <div v-if="productGroupSpark.rows.length" class="mt-4 overflow-hidden bg-surface-white rounded-lg border border-outline-gray-1">
+      <div v-if="productGroupSpark.rows.length" class="mt-4 min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <ScrollX label="Net sales by product group">
         <List class="list-row-px-3 min-w-[31rem] text-sm" :columns="['minmax(6rem,1fr)', '8.5rem', '8.5rem', '7.5rem']" aria-label="Net sales by product group, AC total, FC total and monthly trend">
           <ListHeader class="bg-surface-gray-1 text-ink-gray-7">
@@ -1604,7 +1576,7 @@ const scenarioRows = computed(() => {
           </ListRows>
         </List>
         </ScrollX>
-        <div class="flex justify-between items-center px-4 py-2 bg-surface-gray-1 border-t border-outline-gray-1">
+        <div class="mt-2 flex items-center justify-between border-t border-outline-gray-1 pt-3">
           <span class="text-sm text-ink-gray-6">
             Showing {{ productGroupPage * 15 + 1 }} - {{ Math.min((productGroupPage + 1) * 15, transposedProductGroupData.rows.length) }}
             of {{ transposedProductGroupData.rows.length }} product groups
@@ -1615,9 +1587,9 @@ const scenarioRows = computed(() => {
           </div>
         </div>
       </div>
-      <div v-else class="text-center py-8 text-ink-gray-6 bg-surface-gray-1 rounded-lg border border-outline-gray-1">
+      <div v-else class="text-center py-8 text-ink-gray-6">
         <p class="text-ink-gray-7">No product group data available</p>
-        <p class="text-xs text-ink-gray-6">The forecast returned no product group rows.</p>
+        <p class="text-sm text-ink-gray-6">The forecast found no product group with net sales history to project.</p>
       </div>
     </div>
 
@@ -1625,7 +1597,7 @@ const scenarioRows = computed(() => {
     <div class="min-w-0">
       <SectionHeader variant="caption" :title="`Net sales by territory in ${props.currency}: AC total, FC total and monthly trend`"
         hint="Trend: months on a zero baseline, solid is AC and dotted is FC. Bars compare territories on the same scale." :level="3" />
-      <div v-if="territorySpark.rows.length" class="mt-4 overflow-hidden bg-surface-white rounded-lg border border-outline-gray-1">
+      <div v-if="territorySpark.rows.length" class="mt-4 min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <ScrollX label="Net sales by territory">
         <List class="list-row-px-3 min-w-[31rem] text-sm" :columns="['minmax(6rem,1fr)', '8.5rem', '8.5rem', '7.5rem']" aria-label="Net sales by territory, AC total, FC total and monthly trend">
           <ListHeader class="bg-surface-gray-1 text-ink-gray-7">
@@ -1655,7 +1627,7 @@ const scenarioRows = computed(() => {
           </ListRows>
         </List>
         </ScrollX>
-        <div class="flex justify-between items-center px-4 py-2 bg-surface-gray-1 border-t border-outline-gray-1">
+        <div class="mt-2 flex items-center justify-between border-t border-outline-gray-1 pt-3">
           <span class="text-sm text-ink-gray-6">
             Showing {{ territoryPage * 15 + 1 }} - {{ Math.min((territoryPage + 1) * 15, transposedTerritoryData.rows.length) }}
             of {{ transposedTerritoryData.rows.length }} territories
@@ -1666,9 +1638,9 @@ const scenarioRows = computed(() => {
           </div>
         </div>
       </div>
-      <div v-else class="mt-4 text-center py-8 text-ink-gray-6 bg-surface-gray-1 rounded-lg border border-outline-gray-1">
+      <div v-else class="mt-4 text-center py-8 text-ink-gray-6">
         <p class="text-ink-gray-7">No territory data available</p>
-        <p class="text-xs text-ink-gray-6">The forecast returned no territory rows.</p>
+        <p class="text-sm text-ink-gray-6">The forecast found no territory with net sales history to project.</p>
       </div>
     </div>
     </div>
@@ -1682,9 +1654,9 @@ const scenarioRows = computed(() => {
     </BriefBlock>
 
     <!-- Revenue by lead source: chart + visible table -->
-    <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
+    <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
       <SectionHeader variant="caption" :title="`Net sales and gross profit by lead source in ${props.currency}, ${windowLabel}, AC`"
-        hint="Attributed through the lead → invoice chain. Wide bar: net sales. Narrow bar: gross profit." :level="3" />
+        :hint="`Attributed through the lead → invoice chain. Wide bar: net sales. Narrow bar: gross profit.${attributionRows.length > 10 ? ` The chart shows the top 10 of ${attributionRows.length} sources.` : ''}`" :level="3" />
       <div class="mt-4 grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
       <div v-if="attributionConfig" class="h-56 sm:h-72 lg:h-80">
         <IntelligenceChart :config="attributionConfig" :value-format="moneyCompact" class="h-56 sm:h-72 lg:h-80" />
@@ -1701,7 +1673,7 @@ const scenarioRows = computed(() => {
             <ListHeaderCell class="justify-end">AOV</ListHeaderCell>
           </ListHeader>
           <ListRows :items="attributionRows" row-key="source" v-slot="{ item: row }">
-            <ListRow class="py-2" :class="row.source === 'Unattributed' ? 'text-ink-gray-5 italic' : ''" tabindex="0" @click="drillSource(row.source)" @keydown.enter="drillSource(row.source)">
+            <ListRow class="py-2" :class="row.source === 'Unattributed' ? 'text-ink-gray-5 italic' : ''" role="link" tabindex="0" @click="drillSource(row.source)" @keydown.enter="drillSource(row.source)">
               <ListCell class="font-medium text-ink-gray-8"><span class="truncate">{{ row.source }}</span></ListCell>
               <ListCell class="justify-end gap-2 font-bold text-ink-gray-9 tnum">
                 <span class="h-2 w-6 shrink-0" aria-hidden="true"><span class="block h-full rounded-sm bg-accent" :style="{ width: barWidth(row.revenue, attributionMaxRevenue) }" /></span>
@@ -1719,14 +1691,14 @@ const scenarioRows = computed(() => {
           </ListRows>
         </List>
       </ScrollX>
-      <div v-else class="mt-4 text-center py-8 text-ink-gray-6">
+      <div v-else-if="sourcesFetched && !isLoadingSources" class="mt-4 text-center py-8 text-ink-gray-6">
         <p>No invoice in this period traces back to a lead, so there is nothing to attribute.</p>
       </div>
       </div>
     </div>
 
     <!-- Quotation funnel -->
-    <div class="bg-surface-white rounded-lg border border-outline-gray-1 p-6">
+    <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
       <SectionHeader variant="caption" title="Quotes by outcome, count"
         hint="Quote-to-order conversion and why deals are lost" :level="3" />
       <div v-if="quotationFunnelConfig && quotationAnalytics" class="mt-4 mb-6">
@@ -1746,12 +1718,12 @@ const scenarioRows = computed(() => {
           </Button>
         </div>
       </div>
-      <p v-if="!quotationAnalytics && !lostReasonsData.length" class="mt-4 text-sm text-ink-gray-7">No quotations in this period.</p>
+      <p v-if="sourcesFetched && !isLoadingSources && !quotationAnalytics && !lostReasonsData.length" class="mt-4 text-sm text-ink-gray-7">No quotations in this period.</p>
       <div v-if="lostReasonsData.length" class="mt-6 border-t border-outline-gray-1 pt-6">
         <SectionHeader variant="caption" title="Why quotes are lost, % of lost quotes"
           hint="Largest reason first; the cumulative column shows how few reasons explain most losses" :level="4" />
         <p class="mt-3 text-base font-medium text-ink-gray-9">{{ lostReasonsHeadline }}</p>
-        <div class="mt-4 overflow-hidden rounded-lg border border-outline-gray-1">
+        <div class="mt-4">
           <ScrollX label="Why quotes are lost">
             <List class="list-row-px-3 min-w-[34rem] text-sm" :columns="['2rem', 'minmax(8rem,1fr)', '6rem', 'minmax(10rem,1.5fr)', '6rem']" aria-label="Lost quotes by reason: count, share of lost quotes and cumulative share">
               <ListHeader class="bg-surface-gray-1 text-ink-gray-7">
@@ -1780,9 +1752,9 @@ const scenarioRows = computed(() => {
         </div>
       </div>
       <div v-else-if="quotationAnalytics" class="text-center py-8 text-ink-gray-6">
-        <p>No lost reason data available</p>
+        <p>No lost reason data available: no lost quote in this period has a reason recorded.</p>
       </div>
     </div>
   </div>
-  <p v-if="sourceNote" class="mt-6 text-xs text-ink-gray-7">{{ sourceNote }}</p>
+  <p v-if="sourceNote" class="mt-6 text-sm text-ink-gray-7">{{ sourceNote }}</p>
 </template>

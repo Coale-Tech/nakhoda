@@ -65,14 +65,14 @@
 			</template>
 
 			<template #panels>
-				<section class="min-w-0 space-y-5 rounded-lg border border-outline-gray-1 bg-card p-5">
+				<section class="min-w-0 space-y-5 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
 					<SectionHeader variant="caption" title="Receivables and payables outstanding by age" hint="Share of amount owed, %" :level="2" />
 					<div v-for="block in agingBlocks" :key="block.title" class="space-y-2">
 						<div class="flex items-baseline justify-between gap-3">
 							<h3 class="text-sm font-medium text-ink-gray-9">{{ block.title }}</h3>
 							<button
 								type="button"
-								class="text-sm font-medium text-accent-strong underline underline-offset-2"
+								class="rounded text-sm font-medium text-accent-strong underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-outline-gray-4"
 								@click="drillDown.open(finEndpoint, block.drillTitle, { metric: block.metric })"
 							>View invoices<span class="sr-only"> for {{ block.title.toLowerCase() }}</span></button>
 						</div>
@@ -104,7 +104,7 @@
 					</div>
 				</section>
 
-				<section class="min-w-0 space-y-6 rounded-lg border border-outline-gray-1 bg-card p-5">
+				<section class="min-w-0 space-y-6 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
 					<div class="space-y-3">
 						<SectionHeader
 							variant="caption"
@@ -368,8 +368,8 @@ const expenseSplit = computed(() => {
 	const total = p?.expenses ?? 0
 	if (!p || total <= 0) return []
 	return [
-		{ label: 'Direct expenses', amount: p.direct_expenses ?? 0 },
-		{ label: 'Indirect expenses', amount: p.indirect_expenses ?? 0 },
+		...(p.direct_expenses != null ? [{ label: 'Direct expenses', amount: p.direct_expenses }] : []),
+		...(p.indirect_expenses != null ? [{ label: 'Indirect expenses', amount: p.indirect_expenses }] : []),
 		...(p.other_expenses ? [{ label: 'Other expenses', amount: p.other_expenses }] : []),
 	].map(r => ({ ...r, pct: Math.round((r.amount / total) * 1000) / 10 }))
 })

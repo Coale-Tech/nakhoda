@@ -8,6 +8,8 @@ figures instead.
 
 from . import action, brief, detail, plural
 
+OEE_GOOD_PCT, OEE_WARN_PCT = 85, 65  # same cut-points as the OEE tile in ManufacturingIntelligence.vue
+
 
 def _sentence(note) -> str:
     note = (note or "").strip()
@@ -51,7 +53,7 @@ def _oee(p: dict):
     for label, key in (("availability", "availability_pct"), ("performance", "performance_pct"), ("quality", "quality_pct")):
         if o.get(key) is not None:
             parts.append(f"{label} {o[key]}%")
-    sev = "low" if score >= 85 else "medium" if score >= 60 else "high"
+    sev = "low" if score >= OEE_GOOD_PCT else "medium" if score >= OEE_WARN_PCT else "high"
     return brief(sev, ", ".join(parts) + ".", [], [])
 
 
@@ -102,6 +104,9 @@ def _recommendations(p: dict):
     recs = p.get("recommendations")
     if recs is None:
         return None
+    # The generator can answer with an `{"error": ...}` row instead of recommendations: not a finding.
+    if any(r.get("error") for r in recs):
+        return None
     if not recs:
         text = "The recommendations engine has nothing to evaluate: zero alerts is not an all clear."
         if _empty(p):
@@ -109,8 +114,9 @@ def _recommendations(p: dict):
         mrs = _mrs(p)
         if mrs:
             text += f" {plural(mrs, 'material request')} pending."
-        return brief("medium" if _empty(p) else "low", text, [], _mr_action(p))
-    high = [r for r in recs if r.get("priority") in ("critical", "high")]
+        # Nothing to evaluate is not "low": an unmeasured period has no verdict.
+        return brief("medium" if _empty(p) else "none", text, [], _mr_action(p))
+    high = [r for r in recs if str(r.get("priority") or "").lower() in ("critical", "high")]
     text = f"{plural(len(recs), 'recommendation')}, {len(high)} high priority."
     return brief("high" if high else "medium", text, [detail(r.get("title") or "Recommendation", r.get("description") or "") for r in recs[:3]], [])
 

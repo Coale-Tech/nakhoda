@@ -634,7 +634,8 @@ def build_index(doctypes: list[str] | None = None) -> Index:
 
 	from nakhoda.semantic import curation, profile
 
-	names = doctypes or frappe.get_all("DocType", filters={"issingle": 0}, pluck="name")
+	dt = frappe.qb.DocType("DocType")
+	names = doctypes or frappe.qb.from_(dt).select(dt.name).where(dt.issingle == 0).run(pluck="name")
 	empty = profile.empty_columns()
 	if not empty:
 		frappe.logger("nakhoda").warning(

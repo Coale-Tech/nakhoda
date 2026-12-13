@@ -83,7 +83,7 @@
       </div>
     </div>
 
-    <div v-if="isFullscreen" class="fullscreen-presentation fixed inset-0 z-50 overflow-auto bg-surface-white">
+    <div v-if="isFullscreen" class="fullscreen-presentation fixed inset-0 z-50 overflow-auto bg-card">
       <div class="flex items-center justify-between gap-4 border-b border-outline-gray-1 px-8 py-3">
         <nav aria-label="Sections" class="flex flex-wrap items-center gap-x-4 text-sm">
           <span

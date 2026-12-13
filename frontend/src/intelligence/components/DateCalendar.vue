@@ -34,7 +34,7 @@
 
       <div class="min-w-0 flex-1">
         <p class="truncate text-sm font-medium text-ink-gray-8">{{ row.title }}</p>
-        <p v-if="row.meta" class="truncate text-xs text-ink-gray-5">{{ row.meta }}</p>
+        <p v-if="row.meta" class="truncate text-sm text-ink-gray-5">{{ row.meta }}</p>
       </div>
 
       <StatusDot v-if="row.status" :severity="row.severity" :label="row.status" class="shrink-0 text-sm" />

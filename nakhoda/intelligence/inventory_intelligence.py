@@ -131,15 +131,7 @@ class InventoryIntelligence:
                 total_skus=Bin.item_code.nunique(),
                 total_qty=Bin.actual_qty.sum(),
                 total_value=(Bin.actual_qty * Bin.valuation_rate).sum(),
-                # Distinct OUT-OF-STOCK ITEMS, not Bin rows: `total_skus` above
-                # is `item_code.nunique()` (one item counted once no matter how
-                # many warehouses stock it). Summing `ifelse(actual_qty<=0, 1, 0)`
-                # counted one Bin ROW per item-warehouse pair, so an item out of
-                # stock in 2 warehouses added 2 to the numerator against a
-                # denominator that still counted it once -- inflating the
-                # stockout rate (measured 60.9% vs the true 56.2% on jkm: 39
-                # OOS Bin rows across only 36 distinct OOS items / 64 total).
-                out_of_stock_count=Bin.item_code.nunique(where=Bin.actual_qty <= 0),
+                # Out-of-stock items are counted below, on each item's total across warehouses.
                 warehouse_count=Bin.warehouse.nunique(),
             )
             .execute()
@@ -207,7 +199,13 @@ class InventoryIntelligence:
         total_qty = float(stock.get("total_qty") or 0)
         overstock_count = int(overstock or 0)
         low_stock_count = int(low_stock or 0)
-        out_of_stock_count = int(stock.get("out_of_stock_count") or 0)
+        # An item is out of stock when its projected quantity (actual + ordered - reserved ...) summed over every
+        # warehouse is zero or negative: stock in one warehouse and none in another is not a stockout, an open
+        # purchase order covers the gap, and stock already reserved does not. The pre-filter is the one behind
+        # `total_skus`, so an item with only ordered quantity is seen and the count never exceeds the SKUs counted.
+        live = Bin.filter((Bin.actual_qty != 0) | (Bin.reserved_qty != 0) | (Bin.ordered_qty != 0))
+        per_item_qty = live.group_by("item_code").aggregate(qty=live.projected_qty.sum())
+        out_of_stock_count = int(per_item_qty.filter(per_item_qty.qty <= 0).count().execute())
 
         health_score = _health_score(total_value, overstock_count, low_stock_count, out_of_stock_count)
 
@@ -642,33 +640,23 @@ class InventoryIntelligence:
                 )
             if len(warehouses) < 2:
                 continue
-            sorted_wh = sorted(warehouses, key=lambda w: (w["days_of_supply"], w["warehouse"]))
-            # Both sides need a real demand signal: no demand -> no days-of-supply
-            # to compare, so no fabricated source/destination.
-            low_stock_wh = [w for w in sorted_wh if w["daily_demand"] > 0.01 and w["days_of_supply"] < 14]
-            high_stock_wh = [w for w in sorted_wh if w["daily_demand"] > 0.01 and w["days_of_supply"] > 60]
-            for low in low_stock_wh:
-                for high in high_stock_wh:
-                    target_days = 30
-                    needed = (target_days * low["daily_demand"]) - low["qty"]
-                    available = high["qty"] - (30 * high["daily_demand"])
-                    transfer_qty = min(needed, available)
-                    if transfer_qty > 0:
-                        recommendations.append(
-                            {
-                                "item_code": item_code,
-                                "item_name": group.iloc[0]["item_name"],
-                                "from_warehouse": high["warehouse"],
-                                "to_warehouse": low["warehouse"],
-                                "recommended_qty": round(transfer_qty, 0),
-                                "reason": (
-                                    f"Low stock ({round(low['days_of_supply'], 0)} days) at "
-                                    f"destination, excess ({round(high['days_of_supply'], 0)} "
-                                    f"days) at source"
-                                ),
-                                "priority": "High" if low["days_of_supply"] < 7 else "Medium",
-                            }
-                        )
+            for move in plan_transfers(warehouses):
+                low, high = move["to"], move["from"]
+                recommendations.append(
+                    {
+                        "item_code": item_code,
+                        "item_name": group.iloc[0]["item_name"],
+                        "from_warehouse": high["warehouse"],
+                        "to_warehouse": low["warehouse"],
+                        "recommended_qty": round(move["qty"], 0),
+                        "reason": (
+                            f"Low stock ({round(low['days_of_supply'], 0)} days) at "
+                            f"destination, excess ({round(high['days_of_supply'], 0)} "
+                            f"days) at source"
+                        ),
+                        "priority": "High" if low["days_of_supply"] < 7 else "Medium",
+                    }
+                )
 
         recommendations.sort(
             key=lambda x: (0 if x["priority"] == "High" else 1, -x["recommended_qty"], x["item_code"], x["to_warehouse"], x["from_warehouse"])
@@ -832,10 +820,11 @@ class InventoryIntelligence:
         stock_per_item = (
             Bin.filter((Bin.actual_qty != 0) | (Bin.reserved_qty != 0) | (Bin.ordered_qty != 0))
             .group_by(Bin.item_code)
-            .aggregate(current_stock=Bin.actual_qty.sum())
+            .aggregate(current_stock=Bin.actual_qty.sum(), projected_stock=Bin.projected_qty.sum())
             .execute()
         )
         si_map = dict(zip(stock_per_item["item_code"], stock_per_item["current_stock"]))
+        projected_map = dict(zip(stock_per_item["item_code"], stock_per_item["projected_stock"]))
 
         candidates = []
         for _, r in sales_window.iterrows():
@@ -853,6 +842,8 @@ class InventoryIntelligence:
                     {
                         "item_code": item,
                         "current_stock": current,
+                        # the quantity the stockout count tests: actual + ordered - reserved ..., over every warehouse
+                        "projected_stock": float(projected_map[item]) if projected_map.get(item) is not None else None,
                         # effective trigger: configured level or 14 days of demand, whichever is higher
                         "reorder_level": round(threshold, 1),
                         "avg_daily_demand": round(avg_daily, 2),
@@ -1086,8 +1077,8 @@ class ABCXYZClassification:
         total_v = sum(r["total_value"] for r in rows) or 1
         cum = 0.0
         for r in rows:
+            r["abc_class"] = abc_class(cum)
             cum += r["total_value"] / total_v * 100
-            r["abc_class"] = "A" if cum <= ABC_CLASS_A_CUM_PCT else ("B" if cum <= ABC_CLASS_B_CUM_PCT else "C")
 
         for r in rows:
             cv = r["cv"]
@@ -1474,6 +1465,41 @@ def _fifo_replay_age(ledger: Iterable[tuple[float, Any]], today) -> float | None
         qty * (today - (d.date() if hasattr(d, "date") else d)).days for qty, d in queue
     )
     return round(weighted_days / layer_qty_total, 0)
+
+
+def abc_class(cum_before_pct: float) -> str:
+    """Class of an item from the share of value held by the items ranked above it.
+
+    Judged before the item is added: the item that carries the running share past
+    80% still belongs to A, so one dominant item is A, never B or C.
+    """
+    if cum_before_pct < ABC_CLASS_A_CUM_PCT:
+        return "A"
+    return "B" if cum_before_pct < ABC_CLASS_B_CUM_PCT else "C"
+
+
+def plan_transfers(warehouses: list[dict[str, Any]], target_days: int = 30) -> list[dict[str, Any]]:
+    """Moves of one item between its warehouses; no warehouse is drawn below `target_days` of its own demand.
+
+    `warehouses`: dicts with `qty`, `daily_demand`, `days_of_supply`. A destination (under 14 days) receives at
+    most its shortfall to `target_days`; a source (over 60 days) gives at most its surplus over `target_days`.
+    Both are spent as moves are planned, so one warehouse is never promised twice.
+    """
+    ranked = sorted(warehouses, key=lambda w: (w["days_of_supply"], w["warehouse"]))
+    low_wh = [w for w in ranked if w["daily_demand"] > 0.01 and w["days_of_supply"] < 14]
+    high_wh = [w for w in ranked if w["daily_demand"] > 0.01 and w["days_of_supply"] > 60]
+    surplus = {w["warehouse"]: w["qty"] - target_days * w["daily_demand"] for w in high_wh}
+    moves = []
+    for low in low_wh:
+        needed = target_days * low["daily_demand"] - low["qty"]
+        for high in high_wh:
+            qty = min(needed, surplus[high["warehouse"]])
+            if qty <= 0:
+                continue
+            surplus[high["warehouse"]] -= qty
+            needed -= qty
+            moves.append({"from": high, "to": low, "qty": qty})
+    return moves
 
 
 def _empty_age_buckets() -> dict[str, dict[str, int | float]]:

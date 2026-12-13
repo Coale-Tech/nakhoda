@@ -127,6 +127,22 @@ class TestDashboardStockRiskRepairs(unittest.TestCase):
         self.assertEqual(monthly[0]["avg_days_overdue"], 10.0)
         self.assertEqual(trend[0]["avg_days_overdue"], monthly[0]["avg_days_overdue"])
 
+    def test_capped_lists_carry_the_true_party_count(self):
+        # 3 suppliers / customers are on the books; the tables cap at 50 and 10, so the count is a separate key.
+        invoices = self.table("invoices", [dict(r, base_net_total=100.0, customer_name=r["customer"]) for r in self.invoice_rows()])
+        with (
+            patch.object(risk, "t", return_value=invoices),
+            patch.object(risk, "datetime", Clock),
+            patch.object(risk, "_months_ago", return_value=date(2025, 12, 9)),
+            patch.object(risk, "_display_names", return_value={}),
+            patch.object(risk, "open_balance_stats", return_value={"total": 300.0, "avg_days_overdue": 10.0}),
+            patch.object(risk, "_aging_buckets_payables", return_value=[]),
+        ):
+            payables = risk._analyze_payables_risk("Co")
+            billed = risk._customers_billed("Co")
+        self.assertEqual(payables["supplier_risk_scores_total"], 3)
+        self.assertEqual(billed, 3)
+
     def test_month_with_no_overdue_invoice_has_no_measured_lateness(self):
         invoices = self.table("invoices", [r for r in self.invoice_rows() if r["customer"] != "Open"])
         with (

@@ -62,7 +62,7 @@ def get_budget_variance_overview(company: str = None, fiscal_year: str = None) -
         authorize_dashboard("budget_variance")
         from nakhoda.intelligence.budget_variance_intelligence import BudgetVarianceIntelligence
     
-        model = BudgetVarianceIntelligence()
+        model = BudgetVarianceIntelligence(company=company, fiscal_year=fiscal_year)
         result = model.get_budget_variance_overview()
         return attach_lazy(success(result), lazy_budget, "budget")
     except frappe.PermissionError:

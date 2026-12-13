@@ -633,10 +633,11 @@ def analyze_working_capital(intelligence, start: str | None = None, end: str | N
 
     # None, not 0 or a capped 365, when the window has nothing to measure: an
     # empty period has no cycle, and "0 days" would read as a finding.
-    # On today's book DSO is the shared 12-month figure every page prints; a past
+    # On today's book DSO and DPO are the shared 12-month figures every page prints; a past
     # `as_of` has no shared twin and is measured over its own window.
-    dso = shared_dso(company)["days"] if as_of >= min(today_str, date.today().isoformat()) else days_outstanding(company, "Sales Invoice", start, as_of)
-    dpo = days_outstanding(company, "Purchase Invoice", start, as_of)
+    on_today = as_of >= min(today_str, date.today().isoformat())
+    dso = shared_dso(company)["days"] if on_today else days_outstanding(company, "Sales Invoice", start, as_of)
+    dpo = shared_dso(company, "Purchase Invoice")["days"] if on_today else days_outstanding(company, "Purchase Invoice", start, as_of)
     dio = inventory / float(avg_daily_cogs) if (avg_daily_cogs or 0) > 0 else None
     dso, dpo, dio = (None if v is None else min(v, 365) for v in (dso, dpo, dio))
     ccc = max(min(dso + dio - dpo, 365), -365) if None not in (dso, dpo, dio) else None

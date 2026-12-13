@@ -93,7 +93,10 @@ class TestPermissionTables(unittest.TestCase):
 			return queries.get((current["user"], doctype))
 
 		fake = mock.MagicMock()
-		fake.get_all.return_value = ["Administrator", "restricted@example.com"]
+		fake.qb.from_.return_value.select.return_value.where.return_value.run.return_value = [
+			"Administrator",
+			"restricted@example.com",
+		]
 		fake.session.user = "Administrator"
 		fake.set_user.side_effect = set_user
 		with (
@@ -116,7 +119,7 @@ class TestPermissionTables(unittest.TestCase):
 			}
 		)
 		self.assertEqual(tables, {"tabSales Invoice", "tabCompany Restriction"})
-		fake.get_all.assert_called_once()
+		fake.qb.from_.assert_called_once()
 
 	def test_unreadable_doctype_contributes_nothing(self):
 		tables, *_ = self._run({})

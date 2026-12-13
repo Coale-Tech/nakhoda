@@ -4,7 +4,7 @@
   the exact figure is the tooltip and what assistive tech reads. A missing
   figure is a dash, never a confident zero.
 
-  The figure is the largest thing in the cell (24px at most) and the label the
+  The figure is the largest thing in the cell (20px at most, the text-2xl size) and the label the
   smallest. A figure that carries a comparison shows it directly under the
   number: `delta` is a percentage change printed as coloured text, never
   a chip (`↑ 5.2% vs prior year`; the arrow carries direction, colour carries good or bad),
@@ -19,7 +19,7 @@
     class="grid min-w-0 grid-cols-2 gap-4"
     :class="items.length === 6 ? 'sm:grid-cols-3 wide:grid-cols-6' : items.length === 5 ? 'sm:grid-cols-3 lg:grid-cols-5' : items.length === 3 ? 'sm:grid-cols-3' : items.length === 2 ? 'sm:grid-cols-2' : 'sm:grid-cols-4'"
   >
-    <div v-for="item in items" :key="item.label" class="flex min-w-0 flex-col gap-2 rounded-lg border border-outline-gray-1 bg-card p-4 shadow-sm">
+    <div v-for="item in items" :key="item.label" class="flex min-w-0 flex-col gap-2 rounded-lg border border-outline-gray-1 bg-card p-4">
       <dt class="flex items-start justify-between gap-2 text-sm font-medium text-ink-gray-7" :class="items.length === 6 ? 'min-h-10' : ''">
         <span>{{ item.label }}<span v-if="item.tone" class="sr-only"> ({{ TONE_TEXT[item.tone] }})</span></span>
         <span v-if="item.tone" class="mt-1.5 size-2 shrink-0 rounded-full" :class="DOT[item.tone]" aria-hidden="true" />
@@ -28,15 +28,15 @@
         <span class="fit-text" :style="{ fontSize: figureSize(display(item)) }" aria-hidden="true">{{ display(item) }}</span>
         <span class="sr-only">{{ exact(item) }}</span>
       </dd>
-      <dd v-if="hasDelta(item) || item.target != null" class="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm">
+      <dd v-if="hasDelta(item) || item.target != null || (!hasFigure(item) && basisText(item))" class="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm">
         <span
           v-if="hasDelta(item)"
           class="tnum shrink-0 font-medium"
           :class="item.neutral ? 'text-accent-strong' : deltaInk(item.delta, { higherIsBetter: item.higherIsBetter ?? true })"
           :title="item.deltaBasis ? item.deltaLabel : undefined"
         >{{ fmtChange(item.delta, { unit: item.deltaUnit }) }}</span>
-        <span v-if="hasDelta(item) && (item.deltaBasis || item.deltaLabel)" class="min-w-0 text-ink-gray-6">{{ item.deltaBasis ? DELTA_BASIS_TEXT[item.deltaBasis] : item.deltaLabel }}</span>
-        <span v-if="item.target != null" class="tnum min-w-0 text-ink-gray-6" title="Target">PL {{ target(item) }}</span>
+        <span v-if="(hasDelta(item) || !hasFigure(item)) && basisText(item)" class="min-w-0 text-ink-gray-6">{{ basisText(item) }}</span>
+        <span v-if="item.target != null" class="tnum min-w-0 text-ink-gray-6" title="Target">Target {{ target(item) }}</span>
       </dd>
       <dd v-if="item.sublabel" class="break-words text-sm text-ink-gray-6">{{ item.sublabel }}</dd>
     </div>
@@ -45,6 +45,7 @@
 
 <script setup lang="ts">
 import { DELTA_BASIS_TEXT, NO_VALUE, fmtChange, fmtMoney, fmtPct } from '../utils/format'
+import { hasFigure } from '../utils/statItem'
 import { deltaInk } from '../utils/status'
 
 export interface StatItem {
@@ -88,9 +89,11 @@ const display = exact // the full figure in the currency's standard format; `fig
 
 // A muted figure is shown without a verdict, so its delta is never drawn.
 const hasDelta = (item: StatItem) => !item.muted && Number.isFinite(item.delta)
+/** What the change is measured against; also printed under a figure that was not measured, so the dash says what is missing. */
+const basisText = (item: StatItem) => (item.deltaBasis ? DELTA_BASIS_TEXT[item.deltaBasis] : item.deltaLabel)
 
-/** Shorter figures grow to the 24px ceiling; a long one shrinks to its cell (about 0.6em per character). */
-const figureSize = (text: string) => `clamp(1.125rem, ${(100 / (Math.max(text.length, 4) * 0.6)).toFixed(1)}cqi, 1.5rem)`
+/** Shorter figures grow to the 20px ceiling; a long one shrinks to its cell (about 0.6em per character). */
+const figureSize = (text: string) => `clamp(1.125rem, ${(100 / (Math.max(text.length, 4) * 0.6)).toFixed(1)}cqi, 1.25rem)`
 
 function target(item: StatItem): string {
   if ('amount' in item && typeof item.target === 'number') {

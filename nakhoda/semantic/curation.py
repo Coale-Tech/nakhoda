@@ -68,18 +68,33 @@ def _collect() -> dict[str, dict[str, str]]:
 	if not frappe.db.table_exists(MODEL):
 		return {"synonyms": {}, "descriptions": {}}
 
-	for row in frappe.get_all(MODEL, fields=["doctype_name", "synonyms", "description", "curated"]):
+	from frappe.query_builder.functions import IfNull
+
+	model, field, metric = frappe.qb.DocType(MODEL), frappe.qb.DocType(FIELD), frappe.qb.DocType(METRIC)
+	for row in (
+		frappe.qb.from_(model)
+		.select(model.doctype_name, model.synonyms, model.description, model.curated)
+		.run(as_dict=True)
+	):
 		if (row.synonyms or "").strip():
 			synonyms.setdefault(row.doctype_name, []).append(row.synonyms)
 		if row.curated and (row.description or "").strip():
 			descriptions[row.doctype_name] = row.description.strip()
 
-	for row in frappe.get_all(FIELD, filters={"synonyms": ["!=", ""]}, fields=["parent", "synonyms"]):
+	for row in (
+		frappe.qb.from_(field)
+		.select(field.parent, field.synonyms)
+		.where(IfNull(field.synonyms, "") != "")
+		.run(as_dict=True)
+	):
 		synonyms.setdefault(row.parent, []).append(row.synonyms)
 
 	if frappe.db.table_exists(METRIC):
-		metrics = frappe.get_all(
-			METRIC, filters={"certified": 1}, fields=["document", "metric_name", "synonyms"]
+		metrics = (
+			frappe.qb.from_(metric)
+			.select(metric.document, metric.metric_name, metric.synonyms)
+			.where(metric.certified == 1)
+			.run(as_dict=True)
 		)
 		for row in metrics:
 			# The name and its synonyms, never the definition: see the module docstring.
@@ -144,10 +159,15 @@ def _own_doctypes() -> set[str]:
 	"""
 	import frappe
 
-	modules = frappe.get_all("Module Def", filters={"app_name": "nakhoda"}, pluck="name")
+	module_def, doctype = frappe.qb.DocType("Module Def"), frappe.qb.DocType("DocType")
+	modules = (
+		frappe.qb.from_(module_def).select(module_def.name).where(module_def.app_name == "nakhoda").run(pluck="name")
+	)
 	if not modules:
 		return set()
-	return set(frappe.get_all("DocType", filters={"module": ["in", modules]}, pluck="name"))
+	return set(
+		frappe.qb.from_(doctype).select(doctype.name).where(doctype.module.isin(modules)).run(pluck="name")
+	)
 
 
 def used_doctypes() -> list[str]:
@@ -228,13 +248,17 @@ def _parents() -> dict[str, set[str]]:
 	"""
 	import frappe
 
+	from frappe.query_builder.functions import IfNull
+
 	out: dict[str, set[str]] = {}
 	table_types = ("Table", "Table MultiSelect")
 	for doctype in ("DocField", "Custom Field"):
-		rows = frappe.get_all(
-			doctype,
-			filters={"fieldtype": ["in", table_types], "options": ["!=", ""]},
-			fields=["parent" if doctype == "DocField" else "dt as parent", "options"],
+		table = frappe.qb.DocType(doctype)
+		rows = (
+			frappe.qb.from_(table)
+			.select(table["parent" if doctype == "DocField" else "dt"].as_("parent"), table.options)
+			.where(table.fieldtype.isin(table_types) & (IfNull(table.options, "") != ""))
+			.run(as_dict=True)
 		)
 		for row in rows:
 			out.setdefault(row.options, set()).add(row.parent)
@@ -257,7 +281,12 @@ def sync(doctypes: list[str] | None = None) -> dict[str, int]:
 
 	from nakhoda.nakhoda.doctype.nakhoda_semantic_model.nakhoda_semantic_model import checksum
 
-	names = doctypes if doctypes is not None else frappe.get_all(MODEL, pluck="doctype_name")
+	model = frappe.qb.DocType(MODEL)
+	names = (
+		doctypes
+		if doctypes is not None
+		else frappe.qb.from_(model).select(model.doctype_name).run(pluck="doctype_name")
+	)
 	counts = row_counts()
 	reports = reporting_counts()
 	unfilled = empty_columns()
@@ -341,8 +370,9 @@ def coverage() -> dict[str, Any]:
 	"""What the settings tab reports: how much of this site has been described."""
 	import frappe
 
-	modelled = frappe.get_all(MODEL, fields=["curated", "synonyms"])
-	metrics = frappe.get_all(METRIC, fields=["certified"])
+	model, metric = frappe.qb.DocType(MODEL), frappe.qb.DocType(METRIC)
+	modelled = frappe.qb.from_(model).select(model.curated, model.synonyms).run(as_dict=True)
+	metrics = frappe.qb.from_(metric).select(metric.certified).run(as_dict=True)
 	with_synonyms = sum(1 for row in modelled if (row.synonyms or "").strip())
 	return {
 		"used": len(used_doctypes()),

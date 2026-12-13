@@ -149,13 +149,15 @@ def fork_map(thunks: list[Callable[[], object]]) -> list:
 	child opens its own database connection and ibis connection and returns
 	its result pickled down a pipe. A child's exception is re-raised here.
 
-	Runs serially when there is nothing to overlap, under tests (a child cannot
-	see the test's uncommitted rows), or inside a web request.
+	Runs serially when there is nothing to overlap, inside a web request, or
+	under tests with uncommitted writes (a child cannot see the test's
+	uncommitted rows). A test that has written nothing forks like production:
+	run serially, the executive rollup took ~100-270 s, forked ~45 s.
 	"""
 	import os
 	import pickle
 
-	if len(thunks) < 2 or frappe.flags.in_test or _in_request():
+	if len(thunks) < 2 or (frappe.flags.in_test and frappe.db.transaction_writes) or _in_request():
 		return [fn() for fn in thunks]
 
 	# macOS aborts a forked child that first-imports a library touching
@@ -186,6 +188,8 @@ def fork_map(thunks: list[Callable[[], object]]) -> list:
 				frappe.set_user(user)
 				frappe.local.nakhoda_ml_ibis_conn = None
 				frappe.local.nakhoda_ml_executed = frappe.local.nakhoda_gl_ledger = None
+				# Table nodes are bound to the parent's ibis connection; reused here they share its socket.
+				frappe.local.nakhoda_ml_tables = frappe.local.nakhoda_gp_line_cache = None
 				try:
 					payload = ("ok", fn())
 				except Exception:
@@ -327,6 +331,17 @@ def _compute(fn: Callable[[], dict]) -> dict:
 		return fn()
 
 
+def _stamp(result):
+	"""Give a successful payload the time it was computed, unless it already carries one.
+
+	The page's "Retrieved" date must be the server's compute time: the browser clock says when the page
+	was opened, not how old the figures are."""
+	if isinstance(result, dict) and result.get("status") == "success":
+		payload = result["data"] if isinstance(result.get("data"), dict) else result
+		payload.setdefault("generated_at", datetime.now().isoformat(timespec="seconds"))
+	return result
+
+
 def cached_run(fn: Callable[[], dict], cache_key: str, ttl: int = CACHE_TTL) -> dict:
 	"""Serve a dashboard payload from cache, computing it in a background job.
 
@@ -360,7 +375,7 @@ def cached_run(fn: Callable[[], dict], cache_key: str, ttl: int = CACHE_TTL) -> 
 			if cached is not None:
 				return cached
 
-		result = attach(cache_key, _compute(fn))
+		result = _stamp(attach(cache_key, _compute(fn)))
 		if isinstance(result, dict) and result.get("status") == "success":
 			frappe.cache.set_value(key, result, expires_in_sec=ttl)
 		return result

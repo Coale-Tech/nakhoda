@@ -34,6 +34,7 @@ from typing import Any
 
 import frappe
 from frappe import _
+from frappe.query_builder import Order
 from frappe.utils.background_jobs import is_job_enqueued
 
 from nakhoda.semantic import curation
@@ -92,22 +93,20 @@ def list_models(search: str | None = None, curated_only: int | bool = 0) -> list
 	"""
 	frappe.has_permission(MODEL, "read", throw=True)
 
-	filters: dict[str, Any] = {}
+	model = frappe.qb.DocType(MODEL)
+	query = (
+		frappe.qb.from_(model)
+		.select(*(model[f] for f in LIST_FIELDS))
+		.orderby(model.reporting_count, order=Order.desc)
+		.orderby(model.row_count, order=Order.desc)
+		.orderby(model.doctype_name)
+	)
 	if int(curated_only or 0):
-		filters["curated"] = 1
-
-	or_filters = None
+		query = query.where(model.curated == 1)
 	if search and search.strip():
 		needle = f"%{search.strip()}%"
-		or_filters = {"doctype_name": ["like", needle], "label": ["like", needle]}
-
-	return frappe.get_all(
-		MODEL,
-		fields=LIST_FIELDS,
-		filters=filters,
-		or_filters=or_filters,
-		order_by="reporting_count desc, row_count desc, doctype_name asc",
-	)
+		query = query.where(model.doctype_name.like(needle) | model.label.like(needle))
+	return query.run(as_dict=True)
 
 
 @frappe.whitelist()

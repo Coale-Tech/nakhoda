@@ -25,6 +25,8 @@ import SkeletonBlock from '../components/SkeletonBlock.vue'
 import IntelligenceChart from '../components/IntelligenceChart.vue'
 import OverviewEmptyState from '../components/OverviewEmptyState.vue'
 import OverviewTemplate from '../components/OverviewTemplate.vue'
+import { List, ListCell, ListHeader, ListHeaderCell, ListRow, ListRows } from 'frappe-ui/list'
+import { gapText, NO_PLAN_HEADLINE, planBasis, planRows, positionLabel, type WorkforcePlan } from './workforcePlan'
 
 // ─── Payload interfaces (confirmed against insights/ml/hr_intelligence.py) ───
 
@@ -34,7 +36,6 @@ interface HeadcountMetrics {
   exits?: number
   net_growth?: number
   growth_rate_pct?: number
-  turnover_rate_pct?: number
   hire_rate_pct?: number
   /** Employees on the books the day before the period starts, counted from joining/relieving dates. */
   opening_headcount?: number
@@ -73,11 +74,11 @@ interface AttritionMetrics {
 }
 
 interface PayrollMetrics {
-  total_payroll_cost?: number
-  average_salary?: number
-  cost_per_employee?: number
-  employees_on_payroll?: number
-  deduction_rate_pct?: number
+  total_payroll_cost?: number | null
+  average_salary?: number | null
+  cost_per_employee?: number | null
+  employees_on_payroll?: number | null
+  deduction_rate_pct?: number | null
   payroll_efficiency?: string
   /** Set only when payroll_efficiency is 'no_data' -- explains an
    *  otherwise-unexplained zero (no Salary Slip table, or none in period)
@@ -134,8 +135,9 @@ interface EngagementIndicators {
 interface DeptValues {
   headcount?: number
   count?: number
-  payroll_cost?: number
-  cost_per_employee?: number
+  /** Null when the department is under the staff floor or has no salary slips. */
+  payroll_cost?: number | null
+  cost_per_employee?: number | null
   avg_cost?: number
 }
 
@@ -144,6 +146,7 @@ interface DepartmentHealth {
   highest_cost_department?: string
   largest_department?: string
   total_departments?: number
+  min_department_staff?: number
   message?: string
 }
 
@@ -235,6 +238,8 @@ interface HRPayload {
   engagement_indicators?: EngagementIndicators
   attrition_risk?: AttritionRisk
   hiring_forecast?: HiringForecast
+  /** Approved positions per designation from the Staffing Plans in force today, against active employees. */
+  workforce_plan?: WorkforcePlan
   recommendations?: HRRecommendation[]
   raw_data?: Record<string, unknown>
 }
@@ -272,11 +277,17 @@ const briefItems = computed(() => ({
 const noun = (n: number, one: string) => `${fmtInt(n)} ${n === 1 ? one : `${one}s`}`
 /** Attrition is flagged above this rate: the limit the server uses for its risk score and verdict. */
 const ATTRITION_HIGH_PCT = 15
-/** Attendance is flagged below this rate. */
+/** Attendance is flagged below this rate: a limit set on this page, not one the server sends. */
 const ATTENDANCE_FLOOR_PCT = 92
 /** Average pay spread between departments is flagged above this ratio (the server's pay equity limit). */
 const PAY_RATIO_LIMIT = 3
 const HR_SOURCES = ['Employee', 'Salary Slip', 'Attendance', 'Leave Application']
+/** Approved positions against active employees: absent on a payload from before the panel existed, never zero when no plan is in force. */
+const workforcePlan = computed<WorkforcePlan | null>(() => data.value?.workforce_plan ?? null)
+const planTableRows = computed(() =>
+  planRows(workforcePlan.value).map((r, i) => ({ ...r, key: `${r.department ?? ''}|${r.designation ?? ''}|${i}`, label: positionLabel(r), gapText: gapText(r) })),
+)
+const planHint = computed(() => planBasis(workforcePlan.value?.plans))
 /** Below the headcount floor a rate is greyed, carries its base as `n =`, and has no variance. */
 const small = computed(() => !!data.value?.headcount_metrics?.small_sample)
 const sampleN = computed(() => `n = ${fmtInt(data.value?.headcount_metrics?.total_employees)}`)
@@ -346,24 +357,30 @@ const attendanceShares = computed(() => {
   const absent = a?.absent_days ?? 0
   return [
     { key: 'present', label: 'Present', count: present, fill: 'bg-accent text-canvas' },
-    { key: 'other', label: 'Half day, leave or remote', count: Math.max(0, total - present - absent), fill: 'bg-surface-gray-4 text-ink-gray-9' },
-    { key: 'absent', label: 'Absent', count: absent, fill: 'bg-surface-gray-2 text-ink-gray-9' },
+    { key: 'other', label: 'Half day, leave or remote', count: Math.max(0, total - present - absent), fill: 'bg-surface-gray-3 text-ink-gray-9' },
+    { key: 'absent', label: 'Absent', count: absent, fill: 'bg-surface-gray-4 text-ink-gray-9' },
   ].map((s) => ({ ...s, pct: (s.count / total) * 100 }))
 })
 /** Late arrivals are counted against check-ins, not records, so they sit outside the bar with their own base. */
 const lateNote = computed(() => {
   const a = data.value?.attendance_metrics
-  return a?.total_in_checkins ? `Late arrivals: ${fmtPct(a.late_arrival_rate_pct)} of ${fmtInt(a.total_in_checkins)} check-ins, a different base from the records above.` : ''
+  return a?.total_in_checkins ? `Late arrivals: ${fmtPct(a.late_arrival_rate_pct)} of ${fmtInt(a.total_in_checkins)} check-ins. They are counted against check-ins, not the attendance records above.` : ''
 })
 // No Salary Slips: the tab shows one sentence instead of four dashes.
 const payrollMissing = computed(() => data.value?.payroll_metrics?.payroll_efficiency === 'no_data')
+/** Payroll per head divides by employees paid; the overview counts everyone on the books. */
+const paidBasis = computed(() => {
+  const paid = data.value?.payroll_metrics?.employees_on_payroll
+  const total = data.value?.headcount_metrics?.total_employees
+  return paid == null || total == null ? '' : `${fmtInt(paid)} of ${fmtInt(total)} employees paid`
+})
 const payrollStrip = computed<StatItem[]>(() => {
   const pm = data.value?.payroll_metrics
   const py = data.value?.payroll_metrics_prior
   const hasPy = !!py && py.payroll_efficiency !== 'no_data'
   // PY variance on a money figure; a cost has no stated desirability, so it is drawn neutral.
   const vsPy = (cur: number | undefined, prior: number | undefined) => ({
-    delta: hasPy ? changePct(cur ?? 0, prior) : null,
+    delta: hasPy ? changePct(cur, prior) : null,
     deltaBasis: 'PY' as const,
     neutral: true,
     sublabel: hasPy ? `PY ${formatCurrency(prior)}` : undefined,
@@ -371,7 +388,13 @@ const payrollStrip = computed<StatItem[]>(() => {
   return [
     { label: 'Total payroll', amount: pm?.total_payroll_cost ?? null, ...vsPy(pm?.total_payroll_cost, py?.total_payroll_cost) },
     { label: 'Average salary', amount: pm?.average_salary ?? null, ...vsPy(pm?.average_salary, py?.average_salary) },
-    { label: 'Cost per employee', amount: pm?.cost_per_employee ?? null, ...vsPy(pm?.cost_per_employee, py?.cost_per_employee) },
+    {
+      label: 'Cost per employee',
+      amount: pm?.cost_per_employee ?? null,
+      ...vsPy(pm?.cost_per_employee, py?.cost_per_employee),
+      // The divisor is the employees paid in the window, not the overview headcount; say so beside the figure.
+      sublabel: [paidBasis.value, hasPy ? `PY ${formatCurrency(py?.cost_per_employee)}` : ''].filter(Boolean).join('; ') || undefined,
+    },
     {
       label: 'Deduction rate',
       percent: pm?.deduction_rate_pct ?? null,
@@ -391,7 +414,7 @@ const departmentStrip = computed<StatItem[]>(() => {
   const big = data.value?.department_health?.largest_department
   return [
     { label: 'Named departments', value: named.length },
-    { label: 'Unassigned', value: dm['(Unassigned)']?.headcount ?? 0, sublabel: total == null ? undefined : `of ${fmtInt(total)} employees` },
+    { label: 'Unassigned', value: dm['(Unassigned)']?.headcount ?? 0, sublabel: !dm['(Unassigned)'] ? 'None recorded' : total == null ? undefined : `of ${fmtInt(total)} employees` },
     { label: 'Largest department', value: big ? deptLabel(big) : null, sublabel: big && dm[big] ? noun(dm[big].headcount ?? 0, 'employee') : undefined },
     { label: 'Single-person departments', value: named.filter(d => dm[d].headcount === 1).length, sublabel: `of ${named.length} named` },
   ]
@@ -439,8 +462,8 @@ const {
 
 const VS_PRIOR = 'vs prior period'
 /** Signed % change against a prior count; null when there is nothing to compare with. */
-const changePct = (current: number, prior: number | null | undefined) =>
-  prior ? Math.round((current / prior - 1) * 1000) / 10 : null
+const changePct = (current: number | null | undefined, prior: number | null | undefined) =>
+  current != null && prior ? Math.round((current / prior - 1) * 1000) / 10 : null
 
 /** Prior period of equal length; for a trailing twelve months that is the prior year. */
 const priorBasis = computed(() => (period.value === 'TTM' ? ('PY' as const) : undefined))
@@ -465,7 +488,7 @@ const overviewKpis = computed<StatItem[]>(() => {
       label: 'Hires',
       value: fmtInt(hc.new_hires),
       sublabel: flow(hc.prior_new_hires),
-      delta: changePct(hc.new_hires ?? 0, hc.prior_new_hires),
+      delta: changePct(hc.new_hires, hc.prior_new_hires),
       deltaBasis: priorBasis.value,
       deltaLabel: VS_PRIOR,
       neutral: true,
@@ -475,7 +498,7 @@ const overviewKpis = computed<StatItem[]>(() => {
       label: 'Exits',
       value: fmtInt(hc.exits),
       sublabel: flow(hc.prior_exits),
-      delta: changePct(hc.exits ?? 0, hc.prior_exits),
+      delta: changePct(hc.exits, hc.prior_exits),
       deltaBasis: priorBasis.value,
       deltaLabel: VS_PRIOR,
       higherIsBetter: false,
@@ -555,12 +578,14 @@ const rateRows = computed(() => {
       ? {
         label: 'Attendance rate',
         value: fmtPct(atm?.attendance_rate_pct),
-        note: `${fmtInt(atm?.effective_present_days ?? atm?.present_days ?? 0)} of ${fmtInt(records)} records attended`,
+        note: (atm?.effective_present_days ?? atm?.present_days) == null
+          ? `${fmtInt(records)} records`
+          : `${fmtInt(atm?.effective_present_days ?? atm?.present_days)} of ${fmtInt(records)} records attended`,
       }
       : { label: 'Attendance rate', value: NO_VALUE, note: 'No attendance records in this period' },
   ]
   if (records) {
-    rows.push({ label: 'Marked absent', value: fmtInt(atm?.absent_days ?? 0), note: `of ${fmtInt(records)} records` })
+    rows.push({ label: 'Marked absent', value: atm?.absent_days == null ? NO_VALUE : fmtInt(atm.absent_days), note: `of ${fmtInt(records)} records` })
     if (atm?.total_in_checkins) {
       rows.push({ label: 'Late arrivals', value: fmtPct(atm.late_arrival_rate_pct), note: `of ${fmtInt(atm.total_in_checkins)} check-ins` })
     }
@@ -580,6 +605,8 @@ const departments = computed(() => {
   }))
 })
 const departmentHeadcount = computed(() => departments.value.reduce((n, d) => n + (d.headcount ?? 0), 0))
+/** Departments with fewer staff than this show no pay figure (server floor, `MIN_DEPARTMENT_STAFF`). */
+const minDeptStaff = computed(() => data.value?.department_health?.min_department_staff ?? 3)
 
 /** The company suffix every department carries ("Accounts - JKM") says nothing: dropped when all names share it. */
 const deptSuffix = computed(() => {
@@ -633,14 +660,17 @@ const empTypeTotal = computed(() => empTypeRows.value.reduce((n, r) => n + r.cou
 /** Share of a total, in percent: the composition bars all run on a 100% basis. */
 const share = (count: number, total: number) => (total > 0 ? (count / total) * 100 : 0)
 
+/** A finite number, or null when the payload leaves it out. */
+const num = (v: unknown): number | null => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v))
+
 const engagementParts = computed(() => {
   const k = data.value?.engagement_indicators?.key_indicators
   if (!k) return []
   return [
-    { label: 'Attendance', pts: Number(k.attendance_contribution) || 0, fill: 'bg-surface-gray-7 text-ink-white' },
-    { label: 'Retention', pts: Number(k.retention_contribution) || 0, fill: 'bg-surface-gray-5 text-ink-gray-9' },
-    { label: 'Leave pattern', pts: Number(k.leave_pattern_contribution) || 0, fill: 'bg-surface-gray-3 text-ink-gray-9' },
-  ]
+    { label: 'Attendance', pts: num(k.attendance_contribution), fill: 'bg-ink-gray-9 text-canvas' },
+    { label: 'Retention', pts: num(k.retention_contribution), fill: 'bg-surface-gray-5 text-ink-gray-9' },
+    { label: 'Leave pattern', pts: num(k.leave_pattern_contribution), fill: 'bg-surface-gray-3 text-ink-gray-9' },
+  ].filter((p): p is typeof p & { pts: number } => p.pts != null)
 })
 
 /** Average pay per employee by department, largest first, for the ranked bars. */
@@ -687,7 +717,9 @@ const attentionItems = computed<AttentionItem[]>(() => {
     items.push({
       severity: 'high',
       text: `Attendance rate is ${fmtPct(atm.attendance_rate_pct)}`,
-      consequence: `${fmtInt(atm.absent_days ?? 0)} of ${fmtInt(atm.total_attendance_records ?? 0)} records are marked absent.`,
+      consequence: atm.absent_days == null || atm.total_attendance_records == null
+        ? `Below the ${ATTENDANCE_FLOOR_PCT}% limit set for this page.`
+        : `${fmtInt(atm.absent_days)} of ${fmtInt(atm.total_attendance_records)} records are marked absent, below the ${ATTENDANCE_FLOOR_PCT}% limit set for this page.`,
       link: { label: 'View attendance', onClick: goTo(1) },
     })
   }
@@ -783,7 +815,7 @@ function formatCurrency(value: number | null | undefined) {
           :exceptions="attentionItems"
           :empty="isEmpty"
           :sources="HR_SOURCES"
-          footnote="AC is the selected period. The chart's PY line is the same dates one year earlier; the tiles compare with the prior period of equal length. FC is a forecast scaled from the period's own rate. Attrition is flagged above 15%."
+          footnote="AC (actual) is the selected period. The chart's PY (prior year) line is the same dates one year earlier; the tiles compare with the prior period of equal length. FC (forecast) is scaled from the period's own rate. Attrition is flagged above 15%."
           :retrieved="data?.generated_at"
         >
           <template v-if="headcountTrend.length >= 2" #chart>
@@ -822,7 +854,7 @@ function formatCurrency(value: number | null | undefined) {
                 <SectionHeader title="Workforce composition" hint="Share of active employees, each bar on a 100% basis" :level="2" />
                 <button
                   class="shrink-0 rounded text-sm text-accent-strong underline underline-offset-2"
-                  @click="drillDown.open(HR_ENDPOINT, 'All Employees', { metric: 'total_employees', period: period })"
+                  @click="drillDown.open(HR_ENDPOINT, 'All employees', { metric: 'total_employees', period: period })"
                 >View rows</button>
               </div>
               <div v-if="data?.workforce_composition" class="mt-4 flex flex-col gap-6">
@@ -832,7 +864,9 @@ function formatCurrency(value: number | null | undefined) {
                     <button
                       v-for="row in deptDistribution"
                       :key="row.department"
-                      class="-mx-1 flex min-h-6 w-full items-center gap-2 rounded px-1 py-0.5 text-left hover:bg-surface-gray-1"
+                      type="button"
+                      :aria-label="`${deptLabel(row.department)}: ${fmtPct(share(row.count, deptTotal), 0)} of employees, ${fmtInt(row.count)}. Open the employees`"
+                      class="-mx-1 flex min-h-6 w-full items-center gap-2 rounded px-1 py-0.5 text-left hover:bg-surface-gray-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-outline-gray-4"
                       @click="drillDown.open(HR_ENDPOINT, deptLabel(row.department) + ' Employees', { metric: 'dept_employees', department: row.department })"
                     >
                       <span class="w-28 shrink-0 break-words text-sm text-ink-gray-7">{{ deptLabel(row.department) }}</span>
@@ -849,7 +883,9 @@ function formatCurrency(value: number | null | undefined) {
                     <button
                       v-for="row in empTypeRows"
                       :key="row.employment_type || row.type"
-                      class="-mx-1 flex min-h-6 w-full items-center gap-2 rounded px-1 py-0.5 text-left hover:bg-surface-gray-1"
+                      type="button"
+                      :aria-label="`${row.employment_type || row.type}: ${fmtPct(share(row.count, empTypeTotal), 0)} of employees, ${fmtInt(row.count)}. Open the employees`"
+                      class="-mx-1 flex min-h-6 w-full items-center gap-2 rounded px-1 py-0.5 text-left hover:bg-surface-gray-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-outline-gray-4"
                       @click="drillDown.open(HR_ENDPOINT, (row.employment_type || row.type || '') + ' Employees', { metric: 'employment_type', employment_type: row.employment_type || row.type, period: period })"
                     >
                       <span class="w-28 shrink-0 break-words text-sm text-ink-gray-7">{{ row.employment_type || row.type }}</span>
@@ -890,17 +926,17 @@ function formatCurrency(value: number | null | undefined) {
           <StatStrip :items="attritionStrip" />
           <AttentionList v-if="briefItems.attrition.length" :items="briefItems.attrition" :level="2" />
 
-          <section v-if="bridge.length" class="flex min-w-0 flex-col gap-2">
+          <section v-if="bridge.length" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <SectionHeader variant="caption" title="Headcount bridge from opening to closing" :hint="`Employees, ${periodRange || flowPeriodLabel}`" :level="2" />
-            <div class="rounded-xl border border-outline-gray-1 bg-card p-4">
+            <div class="mt-4">
               <ol class="flex items-stretch gap-2">
                 <li v-for="s in bridge" :key="s.key" class="flex min-w-0 flex-1 flex-col items-center gap-1">
                   <span class="tnum text-sm font-medium text-ink-gray-9">{{ s.total ? fmtInt(s.value) : fmtSigned(s.value, { unit: '', digits: 0 }) }}</span>
                   <div class="relative h-32 w-full" aria-hidden="true">
-                    <div class="absolute inset-x-1 rounded-sm" :class="s.total ? 'bg-surface-gray-7' : 'bg-surface-gray-4'" :style="{ bottom: s.bottom + '%', height: s.height + '%' }"></div>
+                    <div class="absolute inset-x-1 rounded-sm" :class="s.total ? 'bg-ink-gray-9' : 'bg-muted-fill'" :style="{ bottom: s.bottom + '%', height: s.height + '%' }"></div>
                   </div>
                   <span class="text-center text-sm text-ink-gray-7">{{ s.label }}</span>
-                  <span v-if="s.prior != null" class="tnum text-center text-xs text-ink-gray-7">Prior period {{ fmtInt(s.prior) }}</span>
+                  <span v-if="s.prior != null" class="tnum text-center text-sm text-ink-gray-7">Prior period {{ fmtInt(s.prior) }}</span>
                 </li>
               </ol>
               <p v-if="data?.headcount_metrics?.headcount_flow_basis" class="mt-3 text-sm text-ink-gray-7">{{ data.headcount_metrics.headcount_flow_basis }}</p>
@@ -935,14 +971,14 @@ function formatCurrency(value: number | null | undefined) {
             </div>
           </section>
 
-          <section v-if="attendanceShares.length" class="flex min-w-0 flex-col gap-2">
+          <section v-if="attendanceShares.length" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <SectionHeader
               variant="caption"
               title="Attendance records by outcome"
               :hint="`Share of ${fmtInt(data?.attendance_metrics?.total_attendance_records)} records, ${periodRange || flowPeriodLabel}. ${data?.attendance_metrics?.attendance_rate_basis ?? 'Attendance rate counts half days and leave as attended'}`"
               :level="2"
             />
-            <div class="rounded-xl border border-outline-gray-1 bg-card p-4">
+            <div class="mt-4">
               <div
                 class="flex h-5 w-full overflow-hidden rounded bg-surface-gray-1"
                 role="img"
@@ -951,7 +987,7 @@ function formatCurrency(value: number | null | undefined) {
                 <div
                   v-for="s in attendanceShares"
                   :key="s.key"
-                  class="flex h-full items-center overflow-hidden px-2 text-xs font-medium"
+                  class="flex h-full items-center overflow-hidden px-2 text-sm font-medium"
                   :class="s.fill"
                   :style="{ width: s.pct + '%' }"
                   :title="`${s.label}: ${fmtInt(s.count)} (${fmtPct(s.pct)})`"
@@ -975,7 +1011,7 @@ function formatCurrency(value: number | null | undefined) {
               <div
                 v-for="p in engagementParts"
                 :key="p.label"
-                class="flex h-full items-center overflow-hidden px-2 text-xs font-medium"
+                class="flex h-full items-center overflow-hidden px-2 text-sm font-medium"
                 :class="p.fill"
                 :style="{ width: p.pts + '%' }"
                 :title="`${p.label}: ${fmtInt(p.pts)} points`"
@@ -1006,8 +1042,11 @@ function formatCurrency(value: number | null | undefined) {
                     </p>
                   </div>
                   <div v-if="!payrollMissing" class="tnum shrink-0 text-right">
-                    <p class="text-sm font-medium text-ink-gray-9">{{ formatCurrency(dept.payroll_cost) }}</p>
-                    <p class="text-sm text-ink-gray-7">{{ formatCurrency(dept.cost_per_employee) }} per employee</p>
+                    <template v-if="dept.payroll_cost != null">
+                      <p class="text-sm font-medium text-ink-gray-9">{{ formatCurrency(dept.payroll_cost) }}</p>
+                      <p class="text-sm text-ink-gray-7">{{ formatCurrency(dept.cost_per_employee) }} per employee</p>
+                    </template>
+                    <p v-else class="text-sm text-ink-gray-7">Not shown, under {{ minDeptStaff }} staff</p>
                   </div>
                 </button>
               </li>
@@ -1025,6 +1064,10 @@ function formatCurrency(value: number | null | undefined) {
             <SectionHeader variant="caption" title="Compensation analysis" :level="2" />
             <p class="mt-4 text-sm text-ink-gray-7">{{ data?.payroll_metrics?.payroll_data_note ?? 'No salary slip records in this period.' }}</p>
           </section>
+          <section v-else-if="data?.compensation_analysis?.pay_equity_status === 'no_data'" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+            <SectionHeader variant="caption" title="Compensation analysis" :level="2" />
+            <p class="mt-4 text-sm text-ink-gray-7">Not measured: no department has {{ minDeptStaff }} or more staff on payroll, so an average would show one person's pay.</p>
+          </section>
           <section v-else-if="data?.compensation_analysis" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <SectionHeader
               variant="caption"
@@ -1037,7 +1080,7 @@ function formatCurrency(value: number | null | undefined) {
                 <span class="w-32 shrink-0 break-words text-ink-gray-7">{{ deptLabel(d.department) }}</span>
                 <div class="relative h-3 flex-1 bg-surface-gray-1" aria-hidden="true">
                   <div class="h-full bg-accent" :style="{ width: (d.value / deptPayMax * 100) + '%' }"></div>
-                  <div class="absolute inset-y-0 w-px bg-surface-gray-9" :style="{ left: ((data.compensation_analysis.median_salary ?? 0) / deptPayMax * 100) + '%' }"></div>
+                  <div v-if="data.compensation_analysis.median_salary != null" class="absolute inset-y-0 w-px bg-surface-gray-9" :style="{ left: (data.compensation_analysis.median_salary / deptPayMax * 100) + '%' }"></div>
                 </div>
                 <span class="tnum w-24 shrink-0 text-right font-medium text-ink-gray-9">{{ formatCurrency(d.value) }}</span>
               </li>
@@ -1080,6 +1123,44 @@ function formatCurrency(value: number | null | undefined) {
           <p v-if="data?.hiring_forecast?.projection_basis" class="text-sm text-ink-gray-7">{{ data.hiring_forecast.projection_basis }}</p>
           <AttentionList v-if="briefItems.planning.length" :items="briefItems.planning" :level="2" />
 
+          <section v-if="workforcePlan" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+            <SectionHeader variant="caption" title="Approved positions and gaps" :level="2" />
+            <template v-if="planTableRows.length">
+              <p class="mt-2 text-sm text-ink-gray-7">{{ planHint }}</p>
+              <div class="mt-4 min-w-0 overflow-x-auto">
+                <List
+                  :columns="['minmax(12rem,2fr)', '6rem', '6rem', '7rem']"
+                  class="min-w-[480px] text-sm"
+                  aria-label="Approved positions, filled positions and gap by designation"
+                >
+                  <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
+                    <ListHeaderCell>Designation</ListHeaderCell>
+                    <ListHeaderCell class="justify-end">Approved</ListHeaderCell>
+                    <ListHeaderCell class="justify-end">Filled</ListHeaderCell>
+                    <ListHeaderCell class="justify-end">Gap</ListHeaderCell>
+                  </ListHeader>
+                  <ListRows :items="planTableRows" row-key="key" v-slot="{ item: r, value }">
+                    <ListRow :value="value" class="py-2">
+                      <ListCell>
+                        <div class="min-w-0">
+                          <p class="font-medium text-ink-gray-8">{{ r.label.title }}</p>
+                          <p class="text-sm text-ink-gray-7">{{ r.label.scope }}</p>
+                        </div>
+                      </ListCell>
+                      <ListCell class="tnum justify-end text-ink-gray-7">{{ r.approved == null ? NO_VALUE : fmtInt(r.approved) }}</ListCell>
+                      <ListCell class="tnum justify-end text-ink-gray-7">{{ r.filled == null ? NO_VALUE : fmtInt(r.filled) }}</ListCell>
+                      <ListCell class="tnum justify-end font-medium text-ink-gray-9">{{ r.gapText }}</ListCell>
+                    </ListRow>
+                  </ListRows>
+                </List>
+              </div>
+            </template>
+            <template v-else>
+              <p class="mt-2 text-sm font-medium text-ink-gray-9">{{ NO_PLAN_HEADLINE }}</p>
+              <p class="mt-1 text-sm text-ink-gray-7">{{ workforcePlan.note || 'No Staffing Plan covers today.' }}</p>
+            </template>
+          </section>
+
           <section v-if="recommendations.length > 0" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <SectionHeader variant="caption" title="Recommendations" :level="2" />
             <ul class="mt-2 divide-y divide-outline-gray-1">
@@ -1099,7 +1180,7 @@ function formatCurrency(value: number | null | undefined) {
           </section>
         </template>
 
-        <p v-if="activeTab !== 'overview' && data" class="text-xs text-ink-gray-7">{{ sourceNote }}</p>
+        <p v-if="activeTab !== 'overview' && data" class="text-sm text-ink-gray-7">{{ sourceNote }}</p>
       </div>
     </IntelligenceDashboardShell>
 

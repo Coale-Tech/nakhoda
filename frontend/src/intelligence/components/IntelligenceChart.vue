@@ -36,16 +36,32 @@
     <div v-bind="$attrs" class="flex w-full min-h-[300px] flex-col" :class="{ 'h-[300px]': !hasHeight }">
       <component :is="component" ref="chart" v-bind="chartProps" :error="error" class="h-full min-h-[300px] flex-1" />
     </div>
-    <ul v-if="key" class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-gray-7">
+    <!-- The plot is a picture to a screen reader: the same figures, as a table. -->
+    <table v-if="table.rows.length" class="sr-only">
+      <caption>{{ label ?? summary }}</caption>
+      <thead>
+        <tr>
+          <th v-for="h in table.head" :key="h" scope="col">{{ h }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-for="(row, i) in table.rows" :key="i">
+          <th scope="row">{{ row[0] }}</th>
+          <td v-for="(cell, j) in row.slice(1)" :key="j">{{ cell }}</td>
+        </tr>
+      </tbody>
+    </table>
+    <p v-if="table.total > table.rows.length" class="sr-only">Showing the first {{ table.rows.length }} of {{ table.total }} rows</p>
+    <ul v-if="key" class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-ink-gray-7">
       <li v-for="item in key" :key="item.name" class="flex items-center gap-1.5">
         <span class="inline-block h-2.5 w-4 shrink-0" :style="swatch(item)" aria-hidden="true" />
         {{ item.name }}
       </li>
     </ul>
-    <ol v-if="notes.length" class="mt-2 space-y-1 text-xs text-ink-gray-7">
+    <ol v-if="notes.length" class="mt-2 space-y-1 text-sm text-ink-gray-7">
       <li v-for="note in notes" :key="note.n" class="flex items-start gap-1.5">
         <span
-          class="mt-px inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-ink-gray-9 text-2xs font-semibold tabular-nums text-ink-white"
+          class="mt-px inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-ink-gray-9 text-sm font-semibold tabular-nums text-ink-white"
           aria-hidden="true"
           >{{ note.n }}</span
         >
@@ -129,6 +145,34 @@ const summary = computed(() => {
   const c = props.config as { data?: unknown[]; series?: { name?: string }[] }
   const names = (c.series ?? []).map((s) => s.name).filter(Boolean).join(', ')
   return `${names ? `${names}, ` : ''}${c.data?.length ?? 0} data points`
+})
+
+// Cap so a daily series does not become a thousand-row table; the caption says how many are read.
+const TABLE_ROWS = 120
+const table = computed(() => {
+  const cell = (v: unknown, series: string): string => {
+    if (v === null || v === undefined || v === '') return '-'
+    if (typeof v === 'number') return Number.isFinite(v) ? (props.valueFormat ? props.valueFormat(v, series) : String(v)) : '-'
+    return String(v)
+  }
+  const c = props.config
+  const all = c.data ?? []
+  const data = all.slice(0, TABLE_ROWS)
+  const total = all.length
+  if (props.kind === 'donut') {
+    const d = c as DonutChartConfig
+    return {
+      head: [d.categoryColumn, d.valueColumn],
+      total,
+      rows: data.map((r) => [cell(r[d.categoryColumn], ''), cell(r[d.valueColumn], d.valueColumn)]),
+    }
+  }
+  const a = c as AxisChartConfig
+  return {
+    head: [a.xAxis.key, ...a.series.map((s) => s.name)],
+    total,
+    rows: data.map((r) => [cell(r[a.xAxis.key], ''), ...a.series.map((s) => cell(r[s.name], s.name))]),
+  }
 })
 
 // Swatches for a multi-series chart: a round legend dot cannot show an empty frame or a hatch.

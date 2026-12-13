@@ -73,7 +73,9 @@ def money(value: Any, currency: str | None, decimals: int = 0) -> str:
     else:
         whole = f"{int(whole):,}"
     unit = _SYMBOLS.get(currency or "") or (f"{currency}\u00a0" if currency else "")
-    return f"{'-' if value < 0 and n else ''}{unit}{whole}{'.' + frac if frac else ''}"
+    # Word joiner after the sign: without it a line can end on "-" and leave the amount on the next line.
+    sign = "-\u2060" if value < 0 and n else ""
+    return f"{sign}{unit}{whole}{'.' + frac if frac else ''}"
 
 
 def group_label(name: Any) -> str:

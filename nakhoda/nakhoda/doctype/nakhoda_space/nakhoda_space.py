@@ -46,8 +46,12 @@ class NakhodaSpace(Document):
 				)
 			)
 		if self.is_default:
-			existing = frappe.get_all(
-				self.doctype, filters={"is_default": 1, "name": ["!=", self.name]}, pluck="name"
+			space = frappe.qb.DocType(self.doctype)
+			existing = (
+				frappe.qb.from_(space)
+				.select(space.name)
+				.where((space.is_default == 1) & (space.name != (self.name or "")))
+				.run(pluck="name")
 			)
 			for other in existing:
 				frappe.db.set_value(self.doctype, other, "is_default", 0)

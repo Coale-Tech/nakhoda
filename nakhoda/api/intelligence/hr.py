@@ -70,8 +70,8 @@ def get_hr_overview(period: str = "YTD") -> Dict[str, Any]:
 
     return cached_run(
         _compute,
-        # `:v2` retires payloads cached before `headcount_trend_prior` and `payroll_metrics_prior` existed.
-        cache_key=f"insights_ml_hr_overview:v2:{period}",
+        # `:v3` retires payloads cached before `workforce_plan` existed (`:v2`: before `headcount_trend_prior` and `payroll_metrics_prior`).
+        cache_key=f"insights_ml_hr_overview:v3:{period}",
     )
 
 

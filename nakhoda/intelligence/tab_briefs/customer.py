@@ -19,6 +19,10 @@ def _pct(x: float, nd: int = 1) -> str:
     return f"{x:.{nd}f}%"
 
 
+def _pct_or_unknown(x, nd: int = 1) -> str:
+    return "not measured" if x is None else _pct(x, nd)
+
+
 def _cust_list(p: dict, cur):
     s = p.get("summary") or {}
     total, health = s.get("total_customers"), s.get("health_distribution") or {}
@@ -42,7 +46,7 @@ def _cust_list(p: dict, cur):
         details.append(detail(
             "Concentration",
             f"{_pct(par['top_80_percent_customers'])} of accounts generate 80% of revenue; "
-            f"the top 10% of customers contribute {_pct(par.get('top_10_percent_contribute') or 0)}.",
+            f"the top 10% of customers contribute {_pct_or_unknown(par.get('top_10_percent_contribute'))}.",
         ))
         actions.append(action(
             "Protect the accounts that carry revenue",
@@ -69,28 +73,29 @@ def _cust_geography(p: dict, cur):
         return None
 
     def margin(t):
-        return t["gross_profit"] / t["total_revenue"] * 100 if t.get("total_revenue") else 0.0
+        # None, not 0: a territory with no revenue or no recorded profit has an unmeasured margin.
+        return t["gross_profit"] / t["total_revenue"] * 100 if t.get("total_revenue") and t.get("gross_profit") is not None else None
 
     a, b = terr[0], terr[1]
     text = (
         f"{a['territory']} holds {_pct(a['customer_share'])} of customers and {_pct(a['revenue_share'])} of revenue"
-        f" at a {_pct(margin(a))} gross margin."
+        f", gross margin {_pct_or_unknown(margin(a))}."
         f" {b['territory']} drives {_pct(b['revenue_share'])} of revenue from {plural(b['customer_count'], 'customer')}"
-        f" at {_pct(margin(b))} margin."
+        f", margin {_pct_or_unknown(margin(b))}."
     )
     top = terr[:4]
     top_share = sum(t["revenue_share"] for t in top)
     text += f" The top {len(top)} territories account for {_pct(top_share)} of revenue."
     details = [detail(
         "Margin gap",
-        f"{a['territory']} earns {_pct(margin(a))} on {_pct(a['revenue_share'])} of revenue; "
-        f"{b['territory']} earns {_pct(margin(b))} on {_pct(b['revenue_share'])}.",
+        f"{a['territory']} earns {_pct_or_unknown(margin(a))} on {_pct(a['revenue_share'])} of revenue; "
+        f"{b['territory']} earns {_pct_or_unknown(margin(b))} on {_pct(b['revenue_share'])}.",
     )]
     actions = []
     cov = ga.get("coverage") or {}
     if cov.get("territories_covered"):
         details.append(detail("Coverage", f"{plural(cov['territories_covered'], 'territory', 'territories')} and {plural(cov.get('customer_groups_covered') or 0, 'customer group')} carry {plural(cov.get('total_customers') or 0, 'customer')}."))
-    if margin(b) < margin(a):
+    if margin(a) is not None and margin(b) is not None and margin(b) < margin(a):
         actions.append(action(
             f"Review pricing in {b['territory']}",
             f"Margin is {margin(a) - margin(b):.1f}pp below {a['territory']} on {_pct(b['revenue_share'])} of revenue.",
@@ -109,6 +114,8 @@ def _cust_actions(p: dict, cur):
     if churn:
         text += f" {crit + high:,} carry Critical or High churn risk ({crit:,} Critical)."
     details = [detail("Churn risk", ", ".join(f"{n:,} {k}" for k, n in churn.items()) + ".")] if churn else []
+    if not (crit or high):
+        return brief("low" if churn else "none", text, details)
     acts = [action(
         "Work the Critical list first" if crit else "Work the High risk list first",
         f"{(crit or high):,} accounts are {'Critical' if crit else 'High'} churn risk. The list below is ordered by money at stake.",
@@ -157,7 +164,7 @@ def _cust_rankings(p: dict, cur):
         else f"Among the top {len(rows)} customers, the 5 highest by revenue are also the 5 highest by gross profit."
     )
     lead = max(rows, key=lambda c: c["gross_profit"])
-    details = [detail("Gross profit leader", f"{' '.join(lead['customer_name'].split())} earned {money(lead['gross_profit'], cur)} gross profit on {money(lead.get('historical_clv'), cur)} historical revenue.")]
+    details = [detail("Gross profit leader", f"{' '.join(str(lead.get('customer_name') or lead['customer_id']).split())} earned {money(lead['gross_profit'], cur)} gross profit on {money(lead.get('historical_clv'), cur)} historical revenue.")]
     return brief("medium" if same < 5 else "none", text, details)
 
 

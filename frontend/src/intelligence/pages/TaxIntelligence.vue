@@ -9,6 +9,7 @@ import { useRoute } from 'vue-router'
 import { useQueryIndex, useQueryParam } from '../composables/useQueryParam'
 import { useIntelligenceDashboard } from '../composables/useIntelligenceDashboard'
 import { scoreSeverity, prioritySeverity, type Severity } from '../utils/status'
+import { gstr3bDots as buildGstr3bDots, legalDeadline, legalSeverity, sortLegalRows } from './taxLogic'
 import { asNumber, fmtDays, fmtInt, fmtPct, fmtSigned, formatCount, formatDate, formatMoney, formatMonth, formatPercent as sharedPercent, NO_VALUE } from '../utils/format'
 import IntelligenceDateFilter from '../components/IntelligenceDateFilter.vue'
 import IntelligenceDashboardShell from '../components/IntelligenceDashboardShell.vue'
@@ -242,10 +243,10 @@ const tabs = [
   { label: 'GST', value: 1 },
   { label: 'Compliance', value: 2 },
   { label: 'TDS & TCS', value: 3 },
-  { label: 'Income Tax', value: 4 },
+  { label: 'Income tax', value: 4 },
   { label: 'Notices & Legal', value: 5 },
   { label: 'Customs', value: 6 },
-  { label: 'Action Queue', value: 7 },
+  { label: 'Action queue', value: 7 },
 ]
 
 const TAB_IDS = [
@@ -258,17 +259,26 @@ const gstSummary = computed((): GstSummaryRow[] =>
 )
 /** Output GST by month with its total and effective rate; the last row is the year to date. */
 const gstTable = computed(() => {
-  const row = (month: string, d: { cgst?: number; sgst?: number; igst?: number; total_revenue?: number }) => {
-    const cgst = Number(d.cgst ?? 0)
-    const sgst = Number(d.sgst ?? 0)
-    const igst = Number(d.igst ?? 0)
-    const total = cgst + sgst + igst
-    const revenue = Number(d.total_revenue ?? 0)
-    return { month, cgst, sgst, igst, total, rate: revenue > 0 ? (total / revenue) * 100 : null, revenue }
+  const row = (month: string, d: { cgst?: number | null; sgst?: number | null; igst?: number | null; total_revenue?: number | null }) => {
+    const cgst = asNumber(d.cgst) ?? null
+    const sgst = asNumber(d.sgst) ?? null
+    const igst = asNumber(d.igst) ?? null
+    const total = sumPresent(cgst, sgst, igst)
+    const revenue = asNumber(d.total_revenue) ?? null
+    return { month, cgst, sgst, igst, total, rate: total != null && revenue != null && revenue > 0 ? (total / revenue) * 100 : null, revenue }
   }
   const rows = gstSummary.value.map((d) => row(d.month, d))
-  const sum = (k: 'cgst' | 'sgst' | 'igst' | 'revenue') => rows.reduce((s, r) => s + r[k], 0)
+  const sum = (k: 'cgst' | 'sgst' | 'igst' | 'revenue') => sumPresent(...rows.map((r) => r[k]))
   return { rows, ytd: row('YTD', { cgst: sum('cgst'), sgst: sum('sgst'), igst: sum('igst'), total_revenue: sum('revenue') }) }
+})
+/** Sum of the figures that are present; null when none is, so an absent value never prints as 0. */
+const sumPresent = (...v: (number | null | undefined)[]): number | null =>
+  v.every((x) => x == null) ? null : v.reduce<number>((s, x) => s + (x ?? 0), 0)
+/** Names how many of the open actions the list shows, when the queue holds more. */
+const queueHint = computed(() => {
+  const open = asNumber(queueSummary.value.open)
+  const shown = queueRows.value.length
+  return open != null && open > shown ? `Largest first, ${shown} of ${open} open actions` : 'Largest first'
 })
 const itcHealth = computed((): Record<string, any> => (data.value?.itc_health ?? {}) as Record<string, any>)
 const tdsSummary = computed((): Record<string, any> => (data.value?.tds_summary ?? {}) as Record<string, any>)
@@ -300,7 +310,7 @@ const actionQueue = computed((): Record<string, any> => (data.value?.action_queu
 const queueRows = computed((): QueueRow[] => (actionQueue.value.rows ?? []) as QueueRow[])
 const queueSummary = computed((): Record<string, any> => (actionQueue.value.summary ?? {}) as Record<string, any>)
 const legalRegister = computed((): Record<string, any> => (data.value?.legal_register ?? {}) as Record<string, any>)
-const legalRows = computed((): Record<string, any>[] => (legalRegister.value.rows ?? []) as Record<string, any>[])
+const legalRows = computed((): Record<string, any>[] => sortLegalRows((legalRegister.value.rows ?? []) as Record<string, any>[]))
 const legalSummary = computed((): Record<string, any> => (legalRegister.value.summary ?? {}) as Record<string, any>)
 const cashOutlook = computed((): Record<string, any> => (data.value?.tax_cash_outlook ?? {}) as Record<string, any>)
 const rcmSummary = computed((): Record<string, any> => (data.value?.rcm_summary ?? {}) as Record<string, any>)
@@ -434,7 +444,13 @@ const MATRIX_SEVERITY: Record<string, Severity> = {
   'At Risk': 'critical',
   'No Activity': 'none',
   'Not Available': 'none',
-  Unknown: 'none',
+  Unknown: 'medium', // unconfirmed is never a clean bill; the tab brief rates it the same
+}
+
+/** Display wording only: the server's Title Case status words stay the keys above. */
+function matrixStatusLabel(status: string | undefined | null): string {
+  const s = String(status ?? '').trim()
+  return s ? s.charAt(0).toUpperCase() + s.slice(1).toLowerCase() : NO_VALUE
 }
 
 function matrixSeverity(status: string | undefined | null): Severity {
@@ -498,10 +514,20 @@ function matrixUnitText(group: MatrixUnitGroup, row: MatrixUnitRow): string {
 const gstBridgeRows = computed<BridgeRow[] | null>(() => {
   const [output, itc, net] = gstWaterfall.value
   if (output.amount == null && net.amount == null) return null
-  const rows: BridgeRow[] = [{ label: 'Output GST', kind: 'total', amount: output.amount ?? 0 }]
+  // The closing total is summed from the steps, so a bridge with a leg missing would print a partial as the total.
+  if (output.amount == null || itc.amount == null) return null
+  const rows: BridgeRow[] = [{ label: 'Output GST', kind: 'total', amount: output.amount }]
   // Neutral and signed: a credit is welcome but lowers what is payable, which positive/negative cannot say.
-  if (itc.amount != null) rows.push({ label: 'Less input credit', kind: 'step', direction: 'neutral', amount: -itc.amount })
+  rows.push({ label: 'Less input credit', kind: 'step', direction: 'neutral', amount: -itc.amount })
   return rows
+})
+/** Names the leg that keeps the bridge from being drawn, or null when it can be. */
+const gstBridgeGap = computed(() => {
+  const [output, itc, net] = gstWaterfall.value
+  if (output.amount == null && net.amount == null) return null
+  if (output.amount == null) return 'output GST'
+  if (itc.amount == null) return 'net GST payable, which gives the input credit'
+  return null
 })
 
 /** TDS by section as ranked horizontal bars: the six largest, the rest pooled as "Other sections". */
@@ -601,9 +627,8 @@ const taxForecastNotes = computed((): ChartAnnotation[] => {
   return notes
 })
 
-const ytdOutputGst = computed(() =>
-  gstSummary.value.reduce((s: number, d: GstSummaryRow) => s + (d.cgst || 0) + (d.sgst || 0) + (d.igst || 0), 0)
-)
+/** Output GST over the months in the payload; null when no month carries a figure. */
+const ytdOutputGst = computed(() => sumPresent(...gstSummary.value.map((d: GstSummaryRow) => sumPresent(d.cgst, d.sgst, d.igst))))
 
 const outlookOverdue = computed((): Record<string, any> => (cashOutlook.value.overdue ?? {}) as Record<string, any>)
 
@@ -618,16 +643,16 @@ const outlookOverdue = computed((): Record<string, any> => (cashOutlook.value.ov
 const pulseBreakdown = computed(() => {
   const p = compliancePulse.value
   const open = asNumber(p.open_items) ?? 0
-  const pct = (n: number) => (open > 0 ? (n / open) * 100 : undefined)
-  const overdue = asNumber(p.overdue) ?? 0
-  const dueSoon = asNumber(p.due_soon) ?? 0
-  const onTrack = asNumber(p.on_track) ?? 0
-  const unassigned = asNumber(p.unassigned) ?? 0
+  const pct = (n: number | undefined) => (open > 0 && n != null ? (n / open) * 100 : undefined)
+  const overdue = asNumber(p.overdue)
+  const dueSoon = asNumber(p.due_soon)
+  const onTrack = asNumber(p.on_track)
+  const unassigned = asNumber(p.unassigned)
   return [
-    { label: 'On track', value: formatNumber(onTrack), severity: (onTrack > 0 ? 'low' : 'none') as Severity, pct: pct(onTrack) },
-    { label: 'Due within 7 days', value: formatNumber(dueSoon), severity: (dueSoon > 0 ? 'medium' : 'none') as Severity, pct: pct(dueSoon) },
-    { label: 'Overdue', value: formatNumber(overdue), severity: (overdue > 0 ? 'critical' : 'none') as Severity, pct: pct(overdue) },
-    { label: 'No owner assigned', value: formatNumber(unassigned), severity: (unassigned > 0 ? 'high' : 'none') as Severity, pct: pct(unassigned) },
+    { label: 'On track', value: formatNumber(onTrack), severity: ((onTrack ?? 0) > 0 ? 'low' : 'none') as Severity, pct: pct(onTrack) },
+    { label: 'Due within 7 days', value: formatNumber(dueSoon), severity: ((dueSoon ?? 0) > 0 ? 'medium' : 'none') as Severity, pct: pct(dueSoon) },
+    { label: 'Overdue', value: formatNumber(overdue), severity: ((overdue ?? 0) > 0 ? 'critical' : 'none') as Severity, pct: pct(overdue) },
+    { label: 'No owner assigned', value: formatNumber(unassigned), severity: ((unassigned ?? 0) > 0 ? 'high' : 'none') as Severity, pct: pct(unassigned) },
   ]
 })
 
@@ -643,7 +668,7 @@ const pulseBreakdown = computed(() => {
 const gstWaterfall = computed(() => {
   const output = ytdOutputGst.value
   const net = asNumber(data.value?.net_gst)
-  const input = net === undefined ? null : output - net
+  const input = net === undefined || output == null ? null : output - net
   const atRisk = asNumber(itcHealth.value.at_risk_supplier_unfiled) ?? null
   return [
     { label: 'Output tax on sales', amount: output, direction: 'neutral' as const },
@@ -679,14 +704,15 @@ const reconciliationLanes = computed(() => {
   const r = reconciliationScore.value
   const ei = einvoiceStatus.value
   const ew = ewaybillStatus.value
-  const ewApplicable = (asNumber(ew.total) ?? 0) - (asNumber(ew.not_applicable) ?? 0)
+  const ewTotal = asNumber(ew.total)
+  const ewApplicable = ewTotal == null ? null : ewTotal - (asNumber(ew.not_applicable) ?? 0)
   return [
     {
       key: 'gstr1',
       label: 'GSTR-1 return periods filed',
-      matched: asNumber(g1.filed_due) ?? 0,
-      pending: asNumber(g1.pending) ?? 0,
-      issue: asNumber(g1.overdue) ?? 0,
+      matched: asNumber(g1.filed_due),
+      pending: asNumber(g1.pending),
+      issue: asNumber(g1.overdue),
       total: asNumber(g1.due),
       note: g1.due_through
         ? `Periods due through ${formatReturnPeriod(g1.due_through)}; latest logged ${formatReturnPeriod(g1.latest_period)}`
@@ -695,9 +721,9 @@ const reconciliationLanes = computed(() => {
     {
       key: 'recon',
       label: 'Purchase rows vs GSTR-2A/2B',
-      matched: asNumber(r.matched_count) ?? 0,
-      pending: asNumber(r.unactioned_count) ?? 0,
-      issue: asNumber(r.mismatch_count) ?? 0,
+      matched: asNumber(r.matched_count),
+      pending: asNumber(r.unactioned_count),
+      issue: asNumber(r.mismatch_count),
       total: asNumber(r.total_count),
       note: r.data_through
         ? `Portal data imported through ${formatDate(r.data_through)}`
@@ -706,19 +732,19 @@ const reconciliationLanes = computed(() => {
     {
       key: 'irn',
       label: 'e-Invoice IRN, invoices that need one',
-      matched: asNumber(ei.filed) ?? 0,
-      pending: asNumber(ei.pending) ?? 0,
-      issue: asNumber(ei.failed) ?? 0,
+      matched: asNumber(ei.filed),
+      pending: asNumber(ei.pending),
+      issue: asNumber(ei.failed),
       total: asNumber(ei.total),
       note: `${formatNumber(ei.exempt)} exempt invoices excluded from the denominator`,
     },
     {
       key: 'ewaybill',
       label: 'e-Waybill, invoices above the movement threshold',
-      matched: asNumber(ew.active) ?? 0,
-      pending: asNumber(ew.pending) ?? 0,
-      issue: asNumber(ew.failed) ?? 0,
-      total: ewApplicable > 0 ? ewApplicable : 0,
+      matched: asNumber(ew.active),
+      pending: asNumber(ew.pending),
+      issue: asNumber(ew.failed),
+      total: ewApplicable == null ? undefined : ewApplicable > 0 ? ewApplicable : 0,
       note: `${formatNumber(ew.not_applicable)} below-threshold invoices excluded`,
     },
   ]
@@ -784,13 +810,13 @@ const complianceCalendar = computed(() => {
 const legalCalendar = computed(() =>
   legalRows.value
     .map((c) => ({
-      date: String(c.statutory_reply_date ?? c.hearing_date ?? c.internal_target_date ?? ''),
+      date: String(c.next_date ?? c.internal_target_date ?? ''),
       title: String(c.title ?? c.name ?? ''),
-      meta: [c.case_type, c.authority, formatCurrency(asNumber(c.total_exposure))]
+      meta: [c.case_type, c.authority, formatCurrency(asNumber(c.exposure))]
         .filter(Boolean)
         .join(' · '),
       status: String(c.status ?? ''),
-      severity: prioritySeverity(c.risk_level as string) as Severity,
+      severity: legalSeverity(c),
     }))
     .filter((r) => r.date)
     .sort((a, b) => a.date.localeCompare(b.date)),
@@ -866,7 +892,7 @@ const irnBasisNote = computed((): string | null => {
   const ei = einvoiceStatus.value
   const backlog = asNumber(ei.backlog?.pending) ?? 0
   if (backlog <= 0) return null
-  return `Coverage counts invoices in ${irnWindow.value ?? 'this period'} only. ${formatNumber(backlog)} sales invoices still have no IRN across all time (${formatCurrency(asNumber(ei.backlog?.pending_value) ?? 0)}); see Needs attention on the Overview.`
+  return `Coverage counts invoices in ${irnWindow.value ?? 'this period'} only. ${formatNumber(backlog)} sales invoices still have no IRN across all time (${formatCurrency(asNumber(ei.backlog?.pending_value))}); see Needs attention on the Overview.`
 })
 
 /** The Compliance tab, keeping the selected range. */
@@ -895,7 +921,7 @@ const overviewExceptions = computed<AttentionItem[]>(() =>
       const live = bl && (asNumber(bl.pending) ?? 0) > 0
       const oldest = live && bl.oldest_posting_date ? `, oldest posted ${formatDate(bl.oldest_posting_date)}` : ''
       const consequence = [
-        live ? `${formatCurrency(asNumber(bl.pending_value) ?? 0)} not e-invoiced, all time${oldest}` : `${formatCurrency(asNumber(r.exposure))} at stake`,
+        live ? `${formatCurrency(asNumber(bl.pending_value))} not e-invoiced, all time${oldest}` : `${formatCurrency(asNumber(r.exposure))} at stake`,
         r.due_date ? `due ${formatDate(r.due_date)}${late}` : null,
       ].filter(Boolean).join(', ')
       const drill = QUEUE_DRILL[r.area]
@@ -913,18 +939,22 @@ const overviewExceptions = computed<AttentionItem[]>(() =>
     }),
 )
 
+// A rate over nothing is not measured. The server sends 0.0 when the denominator is 0, which would read as 0% and raise a false alert.
+const einvoiceCoveragePct = computed(() => (asNumber(einvoiceStatus.value.total) ? (asNumber(einvoiceStatus.value.coverage_pct) ?? null) : null))
+const reconMatchPct = computed(() => (asNumber(reconciliationScore.value.total_count) ? (asNumber(reconciliationScore.value.match_rate_pct) ?? null) : null))
+const itcUsedPct = computed(() => (asNumber(itcHealth.value.accrued) ? (asNumber(itcHealth.value.utilization_pct) ?? null) : null))
 /** Compliance exceptions that need a person, in one list instead of four cards. */
 const complianceAlerts = computed<AttentionItem[]>(() => {
   const items: AttentionItem[] = []
   for (const [name, f] of [['GSTR-1', filingCompliance.value.gstr1], ['GSTR-3B', filingCompliance.value.gstr3b]] as const) {
-    if (f && !filingClear(f.status)) {
+    if (f && (asNumber(f.due) ?? 0) > 0 && !filingClear(f.status)) {
       items.push({
         severity: 'high',
         text: `${name}: ${formatNumber(f.overdue ?? 0)} of ${formatNumber(f.due ?? 0)} periods due through ${formatReturnPeriod(f.due_through)} not filed.`,
       })
     }
   }
-  const coverage = asNumber(einvoiceStatus.value.coverage_pct)
+  const coverage = einvoiceCoveragePct.value
   if (coverage != null && rateEinvoice(coverage, einvoiceTarget.value).severity !== 'none') {
     items.push({
       severity: 'medium',
@@ -978,25 +1008,9 @@ const RUNNING_MONTH = (() => {
 })()
 
 /** GSTR-3B 12-month dot calendar derived from gst_periods + FY start. */
-const gstr3bDots = computed((): { key: string; label: string; status: 'filed' | 'overdue' | 'pending' | 'notdue' | 'unknown' }[] => {
-  const periodMap: Record<string, 'filed' | 'overdue' | 'pending' | 'unknown'> = {}
-  for (const p of (cashOutlook.value.gst_periods ?? []) as Record<string, any>[]) {
-    const period = String(p.period ?? '')
-    if (p.filing_state === 'filed') periodMap[period] = 'filed'
-    else if (p.overdue) periodMap[period] = 'overdue'
-    else if (p.filing_state === 'not_filed' || p.filing_state === 'not_logged') periodMap[period] = 'pending'
-    else periodMap[period] = 'unknown'
-  }
+const gstr3bDots = computed(() => {
   const fy = (data.value as Record<string, any>)?.fiscal_year as Record<string, any> | undefined
-  const fyStartStr = fy?.year_start_date ? String(fy.year_start_date) : null
-  if (!fyStartStr) return []
-  const [fyY, fyM] = fyStartStr.split('-').map(Number)
-  return Array.from({ length: 12 }, (_, i) => {
-    let m = fyM + i; let y = fyY
-    if (m > 12) { m -= 12; y++ }
-    const key = `${y}-${String(m).padStart(2, '0')}`
-    return { key, label: _MONTH_ABBR[m - 1] ?? '', status: periodMap[key] ?? (key >= RUNNING_MONTH ? 'notdue' : 'unknown') }
-  })
+  return buildGstr3bDots((cashOutlook.value.gst_periods ?? []) as Record<string, any>[], fy?.start_date ?? fy?.year_start_date, RUNNING_MONTH, _MONTH_ABBR)
 })
 
 /**
@@ -1034,19 +1048,19 @@ const overviewFilingRows = computed<FilingStatusRow[]>(() => {
     },
   ]
   if (gstr2b) {
-    rows.push({ label: 'GSTR-2B', value: `${gstr2b.count ?? '-'} logged`, status: 'Partial', severity: 'medium' })
+    rows.push({ label: 'GSTR-2B', value: `${gstr2b.count ?? '-'} logged`, status: returnStatus(gstr2b.status).label, severity: filingSeverity(gstr2b.status) })
   }
   rows.push(
     {
       label: 'e-Waybill',
-      value: `${formatNumber(ewaybillStatus.value.active)} active`,
-      status: (ewaybillStatus.value.pending ?? 0) > 0 ? `${ewaybillStatus.value.pending} pending` : 'Active',
+      value: asNumber(ewaybillStatus.value.active) == null ? NO_VALUE : `${formatNumber(ewaybillStatus.value.active)} active`,
+      status: asNumber(ewaybillStatus.value.pending) == null ? NO_VALUE : (ewaybillStatus.value.pending ?? 0) > 0 ? `${ewaybillStatus.value.pending} pending` : 'Active',
       severity: (ewaybillStatus.value.pending ?? 0) > 0 ? 'medium' : 'none',
     },
     {
       label: 'TDS challan',
-      value: formatCurrency(tdsChallans.value.total),
-      status: tdsChallans.value.total > 0 ? 'Payable' : 'Settled',
+      value: tdsChallans.value.rows.length ? formatCurrency(tdsChallans.value.total) : NO_VALUE,
+      status: !tdsChallans.value.rows.length ? NO_VALUE : tdsChallans.value.total > 0 ? 'Payable' : 'Settled',
       severity: 'none',
     },
   )
@@ -1064,8 +1078,8 @@ const reconTable = computed(() => {
     { ...row('Unmatched', 'unmatched'), severity: 'none' as Severity },
     {
       label: 'Manual / amended',
-      count: (asNumber(r.manual_match_count) ?? 0) + (asNumber(r.amended_count) ?? 0),
-      amount: (asNumber(r.manual_match_amount) ?? 0) + (asNumber(r.amended_amount) ?? 0),
+      count: sumPresent(asNumber(r.manual_match_count), asNumber(r.amended_count)),
+      amount: sumPresent(asNumber(r.manual_match_amount), asNumber(r.amended_amount)),
       severity: 'none' as Severity,
     },
   ]
@@ -1091,7 +1105,7 @@ const gstPeriod = computed(() => {
 /** Latest month's revenue against the first month's, so a short final month is read as such. */
 const gstRevenueTrend = computed(() => {
   const r = gstTable.value.rows
-  if (r.length < 2 || !(r[0].revenue > 0)) return null
+  if (r.length < 2 || !((r[0].revenue ?? 0) > 0)) return null
   const [first, last] = [r[0], r[r.length - 1]]
   return `${monthLabel(last.month)} revenue ${formatCurrency(last.revenue)} against ${monthLabel(first.month)} ${formatCurrency(first.revenue)} (${fmtSigned(variancePct(last.revenue, first.revenue), { unit: '%' })}).`
 })
@@ -1127,9 +1141,9 @@ const gstFilingRows = computed(() => {
     {
       key: 'einvoice',
       title: `e-Invoice IRN (${formatNumber(ei.total)} eligible invoices)`,
-      chip: rateEinvoice(ei.coverage_pct, einvoiceTarget.value).label,
-      severity: rateEinvoice(ei.coverage_pct, einvoiceTarget.value).severity,
-      pct: asNumber(ei.coverage_pct),
+      chip: rateEinvoice(einvoiceCoveragePct.value, einvoiceTarget.value).label,
+      severity: rateEinvoice(einvoiceCoveragePct.value, einvoiceTarget.value).severity,
+      pct: einvoiceCoveragePct.value,
       note: `${formatNumber(ei.exempt)} exempt invoices excluded. ${formatNumber(ei.pending)} pending, ${formatNumber(ei.failed)} failed.`,
     },
     {
@@ -1148,9 +1162,9 @@ const scoreTone = (score: number | null | undefined): StatItem['tone'] =>
   score == null ? undefined : SCORE_TONE[complianceSeverity(score)]
 const gstStrip = computed<StatItem[]>(() => [
   { label: 'Net GST', amount: data.value?.net_gst ?? null, sublabel: gstPeriod.value ? `Net payable, ${gstPeriod.value}, closed and running months` : undefined },
-  { label: 'Input credit used', percent: asNumber(itcHealth.value.utilization_pct) ?? null, sublabel: 'Of credit accrued' },
-  { label: 'FY e-Invoice coverage', percent: einvoiceStatus.value.coverage_pct ?? null, sublabel: `${einvoiceStatus.value.filed ?? '-'} of ${einvoiceStatus.value.total ?? '-'} with IRN, ${irnWindow.value ?? 'this period'}`, target: `${einvoiceTarget.value}%`, tone: einvoiceTone(einvoiceStatus.value.coverage_pct) },
-  { label: 'Reconciliation match rate', percent: reconciliationScore.value.match_rate_pct ?? null, sublabel: withCount(reconciliationScore.value.unactioned_count, 'rows unactioned'), tone: scoreTone(reconciliationScore.value.match_rate_pct) },
+  { label: 'Input credit used', percent: itcUsedPct.value, sublabel: 'Of credit accrued' },
+  { label: 'FY e-Invoice coverage', percent: einvoiceCoveragePct.value, sublabel: `${einvoiceStatus.value.filed ?? '-'} of ${einvoiceStatus.value.total ?? '-'} with IRN, ${irnWindow.value ?? 'this period'}`, target: `${einvoiceTarget.value}%`, tone: einvoiceTone(einvoiceCoveragePct.value) },
+  { label: 'Reconciliation match rate', percent: reconMatchPct.value, sublabel: ['Matched of all 2A/2B rows', withCount(reconciliationScore.value.unactioned_count, 'unactioned')].filter(Boolean).join(', '), tone: scoreTone(reconMatchPct.value) },
 ])
 const nextInstalment = computed(() => {
   const today = new Date()
@@ -1166,42 +1180,42 @@ const planningStrip = computed<StatItem[]>(() => {
   const f0 = ((taxForecast.value.forecast ?? []) as TaxForecastRow[])[0]
   return [
     { label: 'Next instalment', value: n ? formatDate(n.s.due_date) : null, sublabel: n?.s.label },
-    { label: 'Time remaining', value: n ? fmtDays(n.days) : null },
-    { label: 'Cumulative due by then', percent: n ? asNumber(n.s.cumulative_pct) ?? null : null },
-    { label: 'Forecast net GST, next month', amount: f0 ? f0.projected_net_gst : null },
+    { label: 'Time remaining', value: n ? fmtDays(n.days) : null, sublabel: n ? 'From today to the due date' : undefined },
+    { label: 'Cumulative due by then', percent: n ? asNumber(n.s.cumulative_pct) ?? null : null, sublabel: 'Of the year\'s advance tax, Sec 207' },
+    { label: 'Forecast net GST, next month', amount: f0 ? f0.projected_net_gst : null, sublabel: 'Projected from closed months' },
   ]
 })
 
 const tdsStrip = computed<StatItem[]>(() => {
   const s = tdsSummary.value
   return [
-    { label: 'TDS we owe on supplier bills', amount: asNumber(s.total_payable) ?? null },
+    { label: 'TDS we owe on supplier bills', amount: asNumber(s.total_payable) ?? null, sublabel: 'Deducted in the selected period, by section' },
     { label: 'Deducted by customers', amount: asNumber(s.receivable) ?? null, sublabel: 'Recoverable with the deductor certificate' },
-    { label: 'Net position', amount: asNumber(s.net_position) ?? null },
+    { label: 'Net position', amount: asNumber(s.net_position) ?? null, sublabel: 'TDS deducted by customers set against TDS we owe' },
     { label: 'Challans on the calendar', amount: tdsChallans.value.rows.length ? tdsChallans.value.total : null, sublabel: withCount(tdsChallans.value.rows.length, 'periods') },
   ]
 })
 
 const customsStrip = computed<StatItem[]>(() => {
   const c = customsSummary.value
-  const unlinked = asNumber(c.unreconciled) ?? 0
+  const unlinked = asNumber(c.unreconciled)
   return [
-    { label: 'Customs duty paid', amount: asNumber(c.documents) ? asNumber(c.customs_duty) ?? null : null },
+    { label: 'Customs duty paid', amount: asNumber(c.documents) ? asNumber(c.customs_duty) ?? null : null, sublabel: 'On Bills of Entry in the selected period' },
     { label: 'Bills of Entry', value: asNumber(c.documents) ?? null },
-    { label: 'Not linked to a purchase invoice', value: unlinked, tone: unlinked > 0 ? 'warn' : undefined },
+    { label: 'Not linked to a purchase invoice', value: unlinked ?? null, tone: (unlinked ?? 0) > 0 ? 'warn' : undefined },
     { label: 'RCM, books against suppliers', amount: asNumber(rcmSummary.value.gap) ?? null, sublabel: 'Their filing, not our liability' },
   ]
 })
 
 const actionsStrip = computed<StatItem[]>(() => {
   const s = queueSummary.value
-  const overdue = asNumber(s.overdue) ?? 0
-  const unassigned = asNumber(s.unassigned) ?? 0
+  const overdue = asNumber(s.overdue)
+  const unassigned = asNumber(s.unassigned)
   return [
-    { label: 'Open actions', value: asNumber(s.open) ?? null },
-    { label: 'At stake', amount: asNumber(s.exposure) ?? null },
-    { label: 'Overdue', value: overdue, sublabel: overdue > 0 ? `${formatCurrency(asNumber(s.overdue_exposure))} at stake` : undefined },
-    { label: 'Not yet assigned', value: unassigned },
+    { label: 'Open actions', value: asNumber(s.open) ?? null, sublabel: 'Open now, not limited to the selected period' },
+    { label: 'At stake', amount: asNumber(s.exposure) ?? null, sublabel: 'Total exposure on the open actions' },
+    { label: 'Overdue', value: overdue ?? null, sublabel: (overdue ?? 0) > 0 ? `${formatCurrency(asNumber(s.overdue_exposure))} at stake` : undefined },
+    { label: 'Not yet assigned', value: unassigned ?? null },
   ]
 })
 
@@ -1251,15 +1265,16 @@ const monthlyGst = computed(() => {
   const inputByMonth = new Map(
     ((data.value?.input_tax ?? []) as { month: string; cgst?: number; sgst?: number; igst?: number }[]).map((r) => [
       r.month,
-      (r.cgst ?? 0) + (r.sgst ?? 0) + (r.igst ?? 0),
+      sumPresent(r.cgst, r.sgst, r.igst),
     ]),
   )
   return gstSummary.value
     .filter((d) => d.month < running)
     .map((d) => {
-      const output = (d.cgst ?? 0) + (d.sgst ?? 0) + (d.igst ?? 0)
-      const input = inputByMonth.get(d.month) ?? 0
-      return { month: d.month, output, input, net: output - input, pyNet: d.py_net_gst ?? null }
+      // A month missing either leg has no net: a missing input credit is not a credit of 0.
+      const output = sumPresent(d.cgst, d.sgst, d.igst)
+      const input = inputByMonth.get(d.month) ?? null
+      return { month: d.month, output, input, net: output != null && input != null ? output - input : null, pyNet: d.py_net_gst ?? null }
     })
 })
 
@@ -1288,7 +1303,7 @@ const overviewStrip = computed<StatItem[]>(() => {
       target: 0,
       sublabel: (overdue ?? 0) > 0
         ? `GST ${formatCurrency(asNumber(od.gst))}, TDS ${formatCurrency(asNumber(od.tds))}, interest accruing`
-        : undefined,
+        : 'GST and TDS past their due date, as retrieved',
       tone: (overdue ?? 0) > 0 ? 'neg' : undefined,
     },
     {
@@ -1313,7 +1328,7 @@ const overviewStrip = computed<StatItem[]>(() => {
       deltaLabel: vsPrev,
       neutral: true,
     },
-    { label: 'Compliance health', value: complianceScore.value, unit: '/100', target: '80/100', tone: scoreTone(complianceScore.value) },
+    { label: 'Compliance health', value: complianceScore.value, unit: '/100', sublabel: 'Score out of 100, 80 or more is good', target: '80/100', tone: scoreTone(complianceScore.value) },
   ]
 })
 
@@ -1329,7 +1344,7 @@ const priorYearMonth = (m: string) => `${Number(m.slice(0, 4)) - 1}${m.slice(4)}
  * The interval is two stacked areas: an invisible one up to the lower limit and a shaded one
  * as wide as the interval. It fans out from the last actual month, where the uncertainty is zero.
  */
-function netGstChart(actual: { month: string; net: number; pyNet?: number | null }[]): AxisChartConfig | null {
+function netGstChart(actual: { month: string; net: number | null; pyNet?: number | null }[]): AxisChartConfig | null {
   if (actual.length < 2) return null
   const forecast = (taxForecast.value.forecast ?? []) as unknown as TaxForecastRow[]
   const pyByMonth = new Map(((taxForecast.value.history ?? []) as { month: string; net_gst: number }[]).map((h) => [h.month, h.net_gst]))
@@ -1399,8 +1414,8 @@ const legalStrip = computed<StatItem[]>(() => {
   const s = legalSummary.value
   const overdue = asNumber(s.overdue) ?? 0
   return [
-    { label: 'Open matters', value: asNumber(s.open) ?? null },
-    { label: 'Demand under review', amount: asNumber(s.exposure) ?? null },
+    { label: 'Open matters', value: asNumber(s.open) ?? null, sublabel: 'On the legal case register' },
+    { label: 'Demand under review', amount: asNumber(s.exposure) ?? null, sublabel: 'Exposure on the open matters' },
     { label: 'Provision held', amount: asNumber(s.provision) ?? null },
     { label: 'Paid under protest', amount: asNumber(s.paid_under_protest) ?? null },
     {
@@ -1414,7 +1429,7 @@ const legalStrip = computed<StatItem[]>(() => {
 
 const counterpartyFacts = computed(() => {
   const c = counterpartyRisk.value
-  const row = (label: string, v: unknown, flag: boolean) => ({ label, value: formatNumber(asNumber(v) ?? 0), alert: flag && (asNumber(v) ?? 0) > 0 })
+  const row = (label: string, v: unknown, flag: boolean) => ({ label, value: formatNumber(asNumber(v)), alert: flag && (asNumber(v) ?? 0) > 0 })
   return [row('Active', c.active, false), row('Cancelled', c.cancelled, true), row('Suspended', c.suspended, true), row('Blocked', c.blocked, true)]
 })
 
@@ -1429,14 +1444,14 @@ const exposureRows = computed<ExposureRow[]>(() => {
   const ei = einvoiceStatus.value
   const ew = ewaybillStatus.value
   const win = ei.window?.start && ei.window?.end ? `${formatDate(ei.window.start)} to ${formatDate(ei.window.end)}` : null
-  const pending = asNumber(ei.pending) ?? 0
+  const pending = asNumber(ei.pending)
   const rows: ExposureRow[] = [
     {
       label: win ? `e-Invoices missing an IRN, ${win}` : 'e-Invoices missing an IRN',
-      figure: `${formatNumber(pending)} of ${formatNumber(ei.total)}`,
-      detail: `${formatCurrency(asNumber(ei.pending_value) ?? 0)}, Sec 122(1)`,
+      figure: pending == null ? NO_VALUE : `${formatNumber(pending)} of ${formatNumber(ei.total)}`,
+      detail: `${formatCurrency(asNumber(ei.pending_value))}, Sec 122(1)`,
       metric: 'irn_missing',
-      alert: pending > 0,
+      alert: (pending ?? 0) > 0,
     },
   ]
   const bl = ei.backlog
@@ -1445,29 +1460,29 @@ const exposureRows = computed<ExposureRow[]>(() => {
     rows.push({
       label: 'IRN backlog (all time)',
       basis: bl.basis,
-      figure: formatNumber(asNumber(bl.pending) ?? 0),
-      detail: [formatCurrency(asNumber(bl.pending_value) ?? 0), oldest].filter(Boolean).join(', '),
+      figure: formatNumber(asNumber(bl.pending)),
+      detail: [formatCurrency(asNumber(bl.pending_value)), oldest].filter(Boolean).join(', '),
       alert: (asNumber(bl.pending) ?? 0) > 0,
     })
   }
-  const ewPending = asNumber(ew.pending) ?? 0
+  const ewPending = asNumber(ew.pending)
   rows.push({
     label: `e-Waybills pending, invoices above ${formatCurrency(asNumber(einvoiceInfo.value.eway_bill_threshold_inr) ?? 50000)}`,
     figure: formatNumber(ewPending),
     metric: 'ewaybill_pending',
-    alert: ewPending > 0,
+    alert: (ewPending ?? 0) > 0,
   })
-  const atRisk = asNumber(itcHealth.value.at_risk_supplier_unfiled) ?? 0
+  const atRisk = asNumber(itcHealth.value.at_risk_supplier_unfiled)
   rows.push({
     label: 'ITC at risk, supplier has not filed',
     figure: formatCurrency(atRisk),
     detail: `${formatNumber(itcHealth.value.at_risk_invoice_count)} invoices, Sec 16(2)(aa)`,
     metric: 'itc_at_risk',
-    alert: atRisk > 0,
+    alert: (atRisk ?? 0) > 0,
   })
   rows.push({
     label: '2A/2B rows awaiting action',
-    figure: formatNumber(asNumber(reconciliationScore.value.unactioned_count) ?? 0),
+    figure: formatNumber(asNumber(reconciliationScore.value.unactioned_count)),
     detail: reconciliationScore.value.data_through ? `Reconciled only to ${formatDate(reconciliationScore.value.data_through)}` : 'No 2A/2B data imported',
     metric: 'reconciliation_unactioned',
     alert: (asNumber(reconciliationScore.value.unactioned_count) ?? 0) > 0,
@@ -1523,8 +1538,7 @@ const shellPeriod = computed(() => {
   if (!p) return undefined
   return ['overview', 'planning'].includes(activeTab.value) ? `${p}, AC and FC` : `${p}, AC`
 })
-const RETRIEVED_ON = formatDate(new Date().toISOString().slice(0, 10))
-const sourceLine = computed(() => `Source: ${(TAB_SOURCES[activeTab.value] ?? []).join('; ')}. Retrieved ${RETRIEVED_ON}.`)
+const sourceLine = computed(() => `Source: ${(TAB_SOURCES[activeTab.value] ?? []).join('; ')}. Retrieved ${formatDate(data.value?.generated_at)}.`)
 
 const shellUnit = computed(() => `Company ledger, ${dateRangeOptions.find((o) => o.value === dateFilter.value)?.label ?? dateFilter.value}`)
 
@@ -1673,7 +1687,7 @@ const rcmScaleMax = computed(() =>
           <template #panels>
             <section class="flex min-w-0 flex-col gap-3">
               <SectionHeader title="Filing status" variant="caption" :level="3" />
-              <div class="flex-1 space-y-4 rounded-lg border border-outline-gray-1 bg-card p-4">
+              <div class="min-w-0 flex-1 space-y-4 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
                 <ul class="divide-y divide-outline-gray-1" aria-label="Current filing status by return type">
                   <li v-for="row in overviewFilingRows" :key="row.label" class="flex min-w-0 items-baseline gap-3 py-2 first:pt-0 last:pb-0">
                     <span class="w-24 shrink-0 text-sm font-medium text-ink-gray-8">{{ row.label }}</span>
@@ -1687,11 +1701,11 @@ const rcmScaleMax = computed(() =>
                   <ul class="flex flex-wrap gap-1.5" aria-label="GSTR-3B filing status by month">
                     <li v-for="dot in gstr3bDots" :key="dot.key" class="flex flex-col items-center gap-1">
                       <span class="block h-4 w-7 rounded-sm" :class="dotStatusClass(dot.status)" aria-hidden="true" />
-                      <span class="text-xs leading-none text-ink-gray-7" aria-hidden="true">{{ dot.label }}</span>
+                      <span class="text-sm leading-none text-ink-gray-7" aria-hidden="true">{{ dot.label }}</span>
                       <span class="sr-only">{{ dot.label }}: {{ DOT_LABELS[dot.status] }}</span>
                     </li>
                   </ul>
-                  <ul class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-gray-7" aria-hidden="true">
+                  <ul class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-ink-gray-7" aria-hidden="true">
                     <li v-for="(label, status) in DOT_LABELS" :key="status" class="flex items-center gap-1.5">
                       <span class="inline-block h-2 w-3 rounded-sm" :class="dotStatusClass(status)" />{{ label }}
                     </li>
@@ -1702,7 +1716,7 @@ const rcmScaleMax = computed(() =>
 
             <section class="flex min-w-0 flex-col gap-3">
               <SectionHeader title="Next due dates" hint="Statutory dates not yet filed" variant="caption" :level="3" />
-              <div class="flex-1 space-y-3 rounded-lg border border-outline-gray-1 bg-card p-4">
+              <div class="min-w-0 flex-1 space-y-3 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
                 <DateCalendar v-if="upcomingDue.length" :rows="upcomingDue" />
                 <p v-else class="text-sm text-ink-gray-7">No statutory date is pending in this range.</p>
                 <RouterLink :to="complianceTabLink" class="inline-flex min-h-6 items-center text-sm font-medium text-accent-strong underline underline-offset-2">Full calendar in Compliance</RouterLink>
@@ -1721,13 +1735,13 @@ const rcmScaleMax = computed(() =>
         <section class="min-w-0 space-y-3">
           <SectionHeader :title="gstPeriod ? `Output GST by month, ${gstPeriod}` : 'Output GST by month'" variant="caption" :level="2" />
           <div v-if="gstSummary.length" class="space-y-2">
-            <div class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
+            <div class="min-w-0 overflow-x-auto rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <List
                 :columns="['minmax(5.5rem,1fr)', 'minmax(6rem,1fr)', 'minmax(6rem,1fr)', 'minmax(6rem,1fr)', 'minmax(6.5rem,1fr)', '4.5rem']"
                 class="min-w-[560px] whitespace-nowrap text-sm"
                 aria-label="Monthly GST: CGST, SGST, IGST, total and effective rate on revenue"
               >
-                <ListHeader>
+                <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                   <ListHeaderCell>Month</ListHeaderCell>
                   <ListHeaderCell class="justify-end">CGST</ListHeaderCell>
                   <ListHeaderCell class="justify-end">SGST</ListHeaderCell>
@@ -1756,14 +1770,14 @@ const rcmScaleMax = computed(() =>
               </List>
             </div>
             <p class="text-sm text-ink-gray-7">
-              Effective rate {{ rateText(gstTable.ytd.rate) }} on revenue of {{ formatCurrency(gstTable.ytd.revenue) }}.{{ gstRevenueTrend ? ` ${gstRevenueTrend}` : '' }}
+              {{ gstTable.ytd.rate == null ? 'Effective GST rate is not measured: there is no revenue before GST in this period.' : `Effective GST rate is ${rateText(gstTable.ytd.rate)} on revenue of ${formatCurrency(gstTable.ytd.revenue)}.` }}{{ gstRevenueTrend ? ` ${gstRevenueTrend}` : '' }}
             </p>
             <div v-if="gstTaxMixConfig || (gstRevenuePyConfig && gstRevenueVarianceConfig)" class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-              <div v-if="gstTaxMixConfig" class="min-w-0 space-y-2 rounded-lg border border-outline-gray-1 bg-card p-4">
+              <div v-if="gstTaxMixConfig" class="min-w-0 space-y-2 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
                 <h3 class="text-sm font-medium text-ink-gray-9">Output GST by month and tax type</h3>
                 <IntelligenceChart :config="gstTaxMixConfig" :value-format="(v) => formatMoney(v, baseCurrency, { compact: true })" class="h-52 sm:h-64 lg:h-[26.5rem]" />
               </div>
-              <div v-if="gstRevenuePyConfig && gstRevenueVarianceConfig" class="min-w-0 space-y-2 rounded-lg border border-outline-gray-1 bg-card p-4">
+              <div v-if="gstRevenuePyConfig && gstRevenueVarianceConfig" class="min-w-0 space-y-2 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
                 <h3 class="text-sm font-medium text-ink-gray-9">Revenue before GST against the same month last year</h3>
                 <IntelligenceChart :config="gstRevenuePyConfig" :value-format="(v) => formatMoney(v, baseCurrency, { compact: true })" class="h-52 sm:h-64" />
                 <IntelligenceChart :config="gstRevenueVarianceConfig" :value-format="(v) => formatMoney(v, baseCurrency, { compact: true })" class="h-32 sm:h-40" />
@@ -1774,10 +1788,11 @@ const rcmScaleMax = computed(() =>
         </section>
 
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <section v-if="gstBridgeRows" class="min-w-0 space-y-3">
+          <section v-if="gstBridgeRows || gstBridgeGap" class="min-w-0 space-y-3">
             <SectionHeader title="Output GST to net GST payable" hint="At risk: input credit whose supplier has not filed" variant="caption" :level="2" />
-            <div class="rounded-lg border border-outline-gray-1 bg-card p-4">
-              <WaterfallRows :rows="gstBridgeRows" :currency="baseCurrency" total="Net GST payable" aria-label="Output GST to net GST payable" />
+            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+              <WaterfallRows v-if="gstBridgeRows" :rows="gstBridgeRows" :currency="baseCurrency" total="Net GST payable" aria-label="Output GST to net GST payable" />
+              <p v-else class="text-sm text-ink-gray-7">Net GST payable {{ NO_VALUE }}: the bridge is not drawn because {{ gstBridgeGap }} is missing from the payload.</p>
               <dl class="mt-3 space-y-1.5 border-t border-outline-gray-1 pt-3 text-sm">
                 <div v-for="row in itcRows" :key="row.label" class="flex items-baseline justify-between gap-3">
                   <dt class="text-ink-gray-7">{{ row.label }}</dt>
@@ -1789,7 +1804,7 @@ const rcmScaleMax = computed(() =>
 
           <section class="min-w-0 space-y-3">
             <SectionHeader title="Returns and e-documents" hint="Share of each obligation completed" variant="caption" :level="2" />
-            <ul class="space-y-4 rounded-lg border border-outline-gray-1 bg-card p-4">
+            <ul class="min-w-0 space-y-4 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <li v-for="f in gstFilingRows" :key="f.key">
                 <div class="flex items-center justify-between gap-3">
                   <h3 class="min-w-0 text-sm font-medium text-ink-gray-9">{{ f.title }}</h3>
@@ -1813,15 +1828,15 @@ const rcmScaleMax = computed(() =>
         </div>
 
         <div class="space-y-4">
-          <details v-if="asNumber(reconciliationScore.total_count)" open class="rounded-lg border border-outline-gray-1 bg-card">
-            <summary class="flex cursor-pointer list-none items-center justify-between gap-3 p-4">
+          <details v-if="asNumber(reconciliationScore.total_count)" open class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+            <summary class="flex cursor-pointer list-none items-center justify-between gap-3">
               <h2 class="subhead">2A/2B reconciliation<span v-if="reconciliationScore.data_through" class="ml-2 text-sm font-normal text-ink-gray-7">Portal data through {{ formatDate(String(reconciliationScore.data_through)) }}</span></h2>
               <ChevronDown class="h-4 w-4 shrink-0 text-ink-gray-7 transition-transform [details[open]_&]:rotate-180" aria-hidden="true" />
             </summary>
-            <div class="min-w-0 space-y-3 border-t border-outline-gray-1 p-4">
-            <div class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
+            <div class="mt-4 min-w-0 space-y-3 border-t border-outline-gray-1 pt-4">
+            <div class="overflow-x-auto">
               <List :columns="['minmax(0,1fr)', '5rem', '8rem']" class="min-w-[360px] text-sm" aria-label="2A/2B reconciliation by status">
-                <ListHeader>
+                <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                   <ListHeaderCell>Status</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Rows</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Amount</ListHeaderCell>
@@ -1846,20 +1861,20 @@ const rcmScaleMax = computed(() =>
           </div>
         </details>
 
-        <details open class="rounded-lg border border-outline-gray-1 bg-card">
-          <summary class="flex cursor-pointer list-none items-center justify-between gap-3 p-4">
+        <details open class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+          <summary class="flex cursor-pointer list-none items-center justify-between gap-3">
             <h2 class="subhead">{{ hsnSummary.length ? `HSN summary, top ${hsnSummary.length} by revenue` : 'HSN summary' }}</h2>
             <ChevronDown class="h-4 w-4 shrink-0 text-ink-gray-7 transition-transform [details[open]_&]:rotate-180" aria-hidden="true" />
           </summary>
-          <div class="min-w-0 space-y-3 border-t border-outline-gray-1 p-4">
+          <div class="mt-4 min-w-0 space-y-3 border-t border-outline-gray-1 pt-4">
             <p v-if="!hsnSummary.length" class="text-sm text-ink-gray-7">No HSN data in this period.</p>
-            <div v-else class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
+            <div v-else class="overflow-x-auto">
               <List
                 :columns="['minmax(6rem,1fr)', 'minmax(7rem,1.2fr)', 'minmax(7rem,1fr)', '5rem', '5rem']"
                 class="min-w-[520px] text-sm"
                 aria-label="HSN summary by revenue. Select a row to list its invoices."
               >
-                <ListHeader>
+                <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                   <ListHeaderCell>HSN code</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Revenue before GST</ListHeaderCell>
                   <ListHeaderCell class="justify-end">GST charged</ListHeaderCell>
@@ -1898,13 +1913,13 @@ const rcmScaleMax = computed(() =>
                rupees can never be read down, so each unit gets its own. -->
           <section class="min-w-0 space-y-3">
             <SectionHeader title="Status by tax area" hint="Open counts queued actions; a problem showing none has no owner yet" variant="caption" :level="2" />
-            <div class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
+            <div class="min-w-0 overflow-x-auto rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <List
                 :columns="['minmax(5rem,1fr)', '8rem', '3.5rem', 'minmax(6rem,1fr)']"
                 class="list-row-px-3 min-w-[400px] text-sm"
                 aria-label="Control status by tax area"
               >
-                <ListHeader>
+                <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                   <ListHeaderCell>Area</ListHeaderCell>
                   <ListHeaderCell>Status</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Open</ListHeaderCell>
@@ -1913,7 +1928,7 @@ const rcmScaleMax = computed(() =>
                 <ListRows :items="complianceMatrix" row-key="area" v-slot="{ item: row, value }">
                   <ListRow :value="value" class="py-2">
                     <ListCell class="font-medium text-ink-gray-8">{{ row.area }}</ListCell>
-                    <ListCell><StatusDot :severity="matrixSeverity(row.status)" :label="row.status" /></ListCell>
+                    <ListCell><StatusDot :severity="matrixSeverity(row.status)" :label="matrixStatusLabel(row.status)" /></ListCell>
                     <ListCell class="tnum justify-end text-ink-gray-9">{{ formatNumber(row.open_actions) }}</ListCell>
                     <ListCell class="tnum justify-end text-ink-gray-9">{{ asNumber(row.exposure) == null ? NO_VALUE : formatCurrency(asNumber(row.exposure)) }}</ListCell>
                   </ListRow>
@@ -1924,13 +1939,13 @@ const rcmScaleMax = computed(() =>
 
           <section v-for="g in complianceMatrixGroups" :key="g.unit" class="min-w-0 space-y-3">
             <SectionHeader :title="g.label" variant="caption" :level="2" />
-            <div class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
+            <div class="min-w-0 overflow-x-auto rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <List
                 :columns="['minmax(8rem,10rem)', 'minmax(5.5rem,9rem)', '7rem', 'minmax(7rem,1fr)']"
                 class="list-row-px-3 min-w-[480px] text-sm"
                 :aria-label="`Compliance measures reported as ${g.label.toLowerCase()}`"
               >
-                <ListHeader>
+                <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                   <ListHeaderCell>Area</ListHeaderCell>
                   <ListHeaderCell>Measure</ListHeaderCell>
                   <ListHeaderCell class="justify-end">Value</ListHeaderCell>
@@ -1951,13 +1966,13 @@ const rcmScaleMax = computed(() =>
 
         <section v-else class="min-w-0 space-y-3">
           <SectionHeader title="Coverage by tax area" hint="Each cell states its own unit: percent, rows or amount" variant="caption" :level="2" />
-          <div class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
+          <div class="min-w-0 overflow-x-auto rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <List
               :columns="['minmax(7rem,1fr)', '9rem', 'repeat(4,minmax(8rem,1fr))', '5rem']"
               class="list-row-px-3 min-w-[1000px] text-sm"
               aria-label="Control status by tax area"
             >
-              <ListHeader>
+              <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                 <ListHeaderCell>Area</ListHeaderCell>
                 <ListHeaderCell>Status</ListHeaderCell>
                 <ListHeaderCell>Reconciliation</ListHeaderCell>
@@ -1969,7 +1984,7 @@ const rcmScaleMax = computed(() =>
               <ListRows :items="complianceMatrix" row-key="area" v-slot="{ item: row, value }">
                 <ListRow :value="value" class="items-start py-2.5">
                   <ListCell class="font-medium text-ink-gray-8">{{ row.area }}</ListCell>
-                  <ListCell><StatusDot :severity="matrixSeverity(row.status)" :label="row.status" /></ListCell>
+                  <ListCell><StatusDot :severity="matrixSeverity(row.status)" :label="matrixStatusLabel(row.status)" /></ListCell>
                   <ListCell v-for="cell in MATRIX_COLUMNS" :key="cell">
                     <div class="min-w-0 text-ink-gray-9">
                       {{ matrixCell(row, cell).value === null ? 'Not measured' : matrixCellText(row, cell) }}
@@ -1995,12 +2010,12 @@ const rcmScaleMax = computed(() =>
         <div class="min-w-0 space-y-6">
         <section class="min-w-0 space-y-3">
           <SectionHeader title="Quantified exposure" hint="Amount at stake and the provision it arises under" variant="caption" :level="2" />
-          <ul class="divide-y divide-outline-gray-1 overflow-hidden rounded-lg border border-outline-gray-1 bg-card">
+          <ul class="min-w-0 divide-y divide-outline-gray-1 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <li v-for="row in capped(exposureRows, 'exposure')" :key="row.label">
               <component
                 :is="row.metric ? 'button' : 'div'"
                 :type="row.metric ? 'button' : undefined"
-                class="flex w-full min-w-0 items-start justify-between gap-4 p-3 text-left"
+                class="flex w-full min-w-0 items-start justify-between gap-4 py-3 text-left"
                 :class="row.metric ? 'hover:bg-accent-soft' : ''"
                 @click="row.metric && drillDown.open(TAX_ENDPOINT, row.label, { metric: row.metric, period: dateFilter })"
               >
@@ -2024,12 +2039,12 @@ const rcmScaleMax = computed(() =>
         </section>
 
         <!-- The detail below is evidence for the rows above, so it starts open. -->
-        <details open class="group rounded-lg border border-outline-gray-1 bg-card">
-          <summary class="flex cursor-pointer list-none items-center justify-between gap-3 p-4">
-            <h2 class="subhead">Counterparty GSTIN registry<span class="ml-2 text-sm font-normal text-ink-gray-7">{{ formatNumber(counterpartyRisk.registry_total ?? 0) }} tracked</span></h2>
+        <details open class="group min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+          <summary class="flex cursor-pointer list-none items-center justify-between gap-3">
+            <h2 class="subhead">Counterparty GSTIN registry<span v-if="asNumber(counterpartyRisk.registry_total) != null" class="ml-2 text-sm font-normal text-ink-gray-7">{{ formatNumber(asNumber(counterpartyRisk.registry_total)) }} tracked</span></h2>
             <ChevronDown class="h-4 w-4 shrink-0 text-ink-gray-7 transition-transform [details[open]_&]:rotate-180" aria-hidden="true" />
           </summary>
-          <div class="border-t border-outline-gray-1 p-4">
+          <div class="mt-4 border-t border-outline-gray-1 pt-4">
             <dl class="grid grid-cols-2 gap-4 sm:grid-cols-4">
               <div v-for="r in counterpartyFacts" :key="r.label">
                 <dt class="text-sm text-ink-gray-7">{{ r.label }}</dt>
@@ -2039,7 +2054,7 @@ const rcmScaleMax = computed(() =>
             <p class="mt-3 text-sm text-ink-gray-7">
               <template v-if="(counterpartyRisk.transacted_at_risk_parties ?? 0) > 0">
                 {{ formatNumber(counterpartyRisk.transacted_at_risk_parties) }} of these were transacted with in this period, worth
-                {{ formatCurrency(counterpartyRisk.transacted_at_risk_value ?? 0) }}.
+                {{ formatCurrency(asNumber(counterpartyRisk.transacted_at_risk_value)) }}.
               </template>
               <template v-else>
                 None of the cancelled, suspended or blocked registrations were transacted with in this period.
@@ -2047,12 +2062,12 @@ const rcmScaleMax = computed(() =>
             </p>
           </div>
         </details>
-        <details v-if="compliancePulse.available" open class="group rounded-lg border border-outline-gray-1 bg-card">
-          <summary class="flex cursor-pointer list-none items-center justify-between gap-3 p-4">
+        <details v-if="compliancePulse.available" open class="group min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+          <summary class="flex cursor-pointer list-none items-center justify-between gap-3">
             <h2 class="subhead">Open action readiness<span class="ml-2 text-sm font-normal text-ink-gray-7">{{ formatNumber(compliancePulse.open_items) }} open items</span></h2>
             <ChevronDown class="h-4 w-4 shrink-0 text-ink-gray-7 transition-transform [details[open]_&]:rotate-180" aria-hidden="true" />
           </summary>
-          <div class="border-t border-outline-gray-1 px-4">
+          <div class="mt-4 border-t border-outline-gray-1">
             <ul class="divide-y divide-outline-gray-1">
               <li v-for="p in pulseBreakdown" :key="p.label" class="flex items-baseline justify-between gap-3 py-2 text-sm">
                 <StatusDot :severity="p.severity" :label="p.label" />
@@ -2068,12 +2083,12 @@ const rcmScaleMax = computed(() =>
           </div>
         </details>
         </div>
-        <details open class="group rounded-lg border border-outline-gray-1 bg-card">
-          <summary class="flex cursor-pointer list-none items-center justify-between gap-3 p-4">
+        <details open class="group min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+          <summary class="flex cursor-pointer list-none items-center justify-between gap-3">
             <h2 class="subhead">Reconciliation control<span class="ml-2 text-sm font-normal text-ink-gray-7">Each stream matched before the period closes</span></h2>
             <ChevronDown class="h-4 w-4 shrink-0 text-ink-gray-7 transition-transform [details[open]_&]:rotate-180" aria-hidden="true" />
           </summary>
-          <div class="space-y-4 border-t border-outline-gray-1 p-4">
+          <div class="mt-4 space-y-4 border-t border-outline-gray-1 pt-4">
             <LaneTrack
               v-for="lane in reconciliationLanes"
               :key="lane.key"
@@ -2091,12 +2106,12 @@ const rcmScaleMax = computed(() =>
         </details>
         </div>
 
-        <details v-if="complianceCalendar.length" open class="group rounded-lg border border-outline-gray-1 bg-card">
-          <summary class="flex cursor-pointer list-none items-center justify-between gap-3 p-4">
+        <details v-if="complianceCalendar.length" open class="group min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+          <summary class="flex cursor-pointer list-none items-center justify-between gap-3">
             <h2 class="subhead">Compliance calendar<span class="ml-2 text-sm font-normal text-ink-gray-7">{{ complianceCalendar.length }} statutory dates</span></h2>
             <ChevronDown class="h-4 w-4 shrink-0 text-ink-gray-7 transition-transform [details[open]_&]:rotate-180" aria-hidden="true" />
           </summary>
-          <div class="space-y-3 border-t border-outline-gray-1 p-4">
+          <div class="mt-4 space-y-3 border-t border-outline-gray-1 pt-4">
             <DateCalendar :rows="capped(complianceCalendar, 'calendar')" />
             <button
               v-if="complianceCalendar.length > 5"
@@ -2124,13 +2139,13 @@ const rcmScaleMax = computed(() =>
               :level="2"
             />
             <p v-if="!(tdsSummary.payable_by_section || []).length" class="text-sm text-ink-gray-7">No TDS deducted in this period.</p>
-            <div v-else class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
+            <div v-else class="min-w-0 overflow-x-auto rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <List
                 :columns="tdsHasSections ? ['5rem', 'minmax(0,1fr)', '4.5rem', '8rem', '5rem'] : ['minmax(0,1fr)', '8rem', '5rem']"
                 class="min-w-[420px] text-sm"
                 :aria-label="tdsHasSections ? 'TDS deducted by section' : 'TDS deducted by account head'"
               >
-                <ListHeader>
+                <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                   <ListHeaderCell v-if="tdsHasSections">Section</ListHeaderCell>
                   <ListHeaderCell>{{ tdsHasSections ? 'Nature of payment' : 'Account head' }}</ListHeaderCell>
                   <ListHeaderCell v-if="tdsHasSections" class="justify-end">Rate</ListHeaderCell>
@@ -2144,7 +2159,7 @@ const rcmScaleMax = computed(() =>
                     <ListCell v-if="tdsHasSections" class="tnum justify-end text-ink-gray-7">{{ formatPercent(sec.rate_pct) }}</ListCell>
                     <ListCell class="tnum justify-end text-ink-gray-8">{{ formatCurrency(sec.amount) }}</ListCell>
                     <ListCell class="tnum justify-end text-ink-gray-7">
-                      {{ formatPercent(tdsSummary.total_payable > 0 ? (sec.amount / tdsSummary.total_payable) * 100 : 0) }}
+                      {{ formatPercent(tdsSummary.total_payable > 0 ? (sec.amount / tdsSummary.total_payable) * 100 : null) }}
                     </ListCell>
                   </ListRow>
                 </ListRows>
@@ -2154,7 +2169,7 @@ const rcmScaleMax = computed(() =>
 
           <section v-if="tdsBarConfig" class="min-w-0 space-y-3">
             <SectionHeader title="TDS by section, largest first" variant="caption" :level="2" />
-            <div class="rounded-lg border border-outline-gray-1 bg-card p-4">
+            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <IntelligenceChart :config="tdsBarConfig" :value-format="(v) => formatMoney(v, baseCurrency, { compact: true })" class="h-52 sm:h-64 lg:h-72" />
             </div>
           </section>
@@ -2162,9 +2177,9 @@ const rcmScaleMax = computed(() =>
 
         <section v-if="tdsChallans.rows.length" class="min-w-0 space-y-3">
           <SectionHeader title="TDS challans by period" variant="caption" :level="2" />
-          <div class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
+          <div class="min-w-0 overflow-x-auto rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <List :columns="['9rem', '9rem', '9rem', 'minmax(0,1fr)']" class="min-w-[520px] text-sm" aria-label="TDS challans by period">
-              <ListHeader>
+              <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                 <ListHeaderCell>Period</ListHeaderCell>
                 <ListHeaderCell>Due date</ListHeaderCell>
                 <ListHeaderCell class="justify-end">Amount</ListHeaderCell>
@@ -2198,7 +2213,7 @@ const rcmScaleMax = computed(() =>
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <section class="min-w-0 space-y-3">
             <SectionHeader title="Effective GST rate by month" hint="Output GST divided by revenue before GST" variant="caption" :level="2" />
-            <div class="rounded-lg border border-outline-gray-1 bg-card p-4">
+            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <IntelligenceChart v-if="effectiveRateTrendConfig" :config="effectiveRateTrendConfig" :value-format="(v) => rateText(v, 2)" class="h-52 sm:h-64 lg:h-72" />
               <p v-else class="text-sm text-ink-gray-7">No monthly GST in this period.</p>
               <List
@@ -2207,7 +2222,7 @@ const rcmScaleMax = computed(() =>
                 :columns="['1fr', '1fr']"
                 aria-label="Effective GST rate by month"
               >
-                <ListHeader>
+                <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                   <ListHeaderCell>Month</ListHeaderCell>
                   <ListHeaderCell>Effective rate</ListHeaderCell>
                 </ListHeader>
@@ -2223,7 +2238,7 @@ const rcmScaleMax = computed(() =>
 
           <section class="min-w-0 space-y-3">
             <SectionHeader title="Net GST: closed months and forecast for the next 3" variant="caption" :level="2" />
-            <div class="rounded-lg border border-outline-gray-1 bg-card p-4">
+            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <IntelligenceChart v-if="forecastChartConfig" :config="forecastChartConfig" :value-format="(v) => formatMoney(v, baseCurrency, { compact: true })" class="h-52 sm:h-64 lg:h-72" />
               <p v-else class="text-sm text-ink-gray-7">Not enough history to forecast.</p>
               <List
@@ -2232,7 +2247,7 @@ const rcmScaleMax = computed(() =>
                 :columns="['1fr', '1fr']"
                 aria-label="GST forecast: predicted net GST by period"
               >
-                <ListHeader>
+                <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                   <ListHeaderCell>Period</ListHeaderCell>
                   <ListHeaderCell>Predicted net GST</ListHeaderCell>
                 </ListHeader>
@@ -2251,9 +2266,9 @@ const rcmScaleMax = computed(() =>
         <section class="min-w-0 space-y-3">
           <SectionHeader title="Advance tax schedule" hint="Sec 207/208: due when liability is Rs 10,000 or more" variant="caption" :level="2" />
           <p v-if="!advanceTaxSchedule.length" class="text-sm text-ink-gray-7">No schedule available.</p>
-          <div v-else class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
+          <div v-else class="min-w-0 overflow-x-auto rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <List :columns="['9rem', '9rem', '8rem', 'minmax(0,1fr)']" class="min-w-[560px] text-sm" aria-label="Advance tax instalments">
-              <ListHeader>
+              <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                 <ListHeaderCell>Instalment</ListHeaderCell>
                 <ListHeaderCell>Due date</ListHeaderCell>
                 <ListHeaderCell class="justify-end">Cumulative</ListHeaderCell>
@@ -2289,36 +2304,39 @@ const rcmScaleMax = computed(() =>
             </template>
           </SectionHeader>
 
-          <div v-if="legalRows.length" class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
+          <div v-if="legalRows.length" class="min-w-0 overflow-x-auto rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <List
               :columns="['minmax(14rem,2fr)', 'minmax(8rem,1fr)', '8rem', 'minmax(8rem,1fr)', '7rem']"
               class="min-w-[720px] text-sm"
               aria-label="Legal and statutory matters on the register"
             >
-              <ListHeader>
+              <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                 <ListHeaderCell>Matter</ListHeaderCell>
                 <ListHeaderCell>Authority</ListHeaderCell>
                 <ListHeaderCell class="justify-end">Exposure</ListHeaderCell>
                 <ListHeaderCell>Stage</ListHeaderCell>
-                <ListHeaderCell>Reply due</ListHeaderCell>
+                <ListHeaderCell>Next deadline</ListHeaderCell>
               </ListHeader>
               <ListRows :items="legalRows" row-key="name" v-slot="{ item: c, value }">
                 <ListRow :value="value" class="py-3">
                   <ListCell>
                     <div class="min-w-0">
                       <p class="font-medium text-ink-gray-8">{{ c.title }}</p>
-                      <p class="mt-0.5 text-xs text-ink-gray-7">{{ c.case_type }}</p>
+                      <p class="mt-0.5 text-sm text-ink-gray-7">{{ c.case_type }}</p>
                     </div>
                   </ListCell>
                   <ListCell class="text-ink-gray-7">{{ c.authority || NO_VALUE }}</ListCell>
-                  <ListCell class="tnum justify-end text-ink-gray-8">{{ formatCurrency(asNumber(c.total_exposure)) }}</ListCell>
-                  <ListCell><StatusDot :severity="prioritySeverity(c.risk_level)" :label="c.stage || c.status" /></ListCell>
-                  <ListCell class="whitespace-nowrap text-ink-gray-7">{{ formatDate(c.statutory_reply_date) }}</ListCell>
+                  <ListCell class="tnum justify-end text-ink-gray-8">{{ formatCurrency(asNumber(c.exposure)) }}</ListCell>
+                  <ListCell><StatusDot :severity="legalSeverity(c)" :label="c.stage || c.status" /></ListCell>
+                  <ListCell class="whitespace-nowrap text-ink-gray-7">
+                    <template v-if="legalDeadline(c)">{{ legalDeadline(c)!.label }} {{ formatDate(legalDeadline(c)!.date) }}<span v-if="legalDeadline(c)!.note" :class="c.overdue ? 'font-medium text-neg' : ''">, {{ legalDeadline(c)!.note }}</span></template>
+                    <template v-else>Not dated</template>
+                  </ListCell>
                 </ListRow>
               </ListRows>
             </List>
           </div>
-          <div v-else class="space-y-1 rounded-lg border border-dashed border-outline-gray-2 p-4">
+          <div v-else class="min-w-0 space-y-1 rounded-lg border border-dashed border-outline-gray-2 p-4 md:p-6">
             <p class="text-sm font-medium text-ink-gray-9">No matter on the register</p>
             <p class="text-sm text-ink-gray-7">
               This reports the JKM Tax Legal Case register, not an absence of correspondence. A notice, demand, assessment or hearing appears here once it is entered with its authority reference, statutory reply date, exposure and owner.
@@ -2328,7 +2346,7 @@ const rcmScaleMax = computed(() =>
 
         <section v-if="legalCalendar.length" class="min-w-0 space-y-3">
           <SectionHeader title="Response and hearing calendar" variant="caption" :level="2" />
-          <div class="space-y-3 rounded-lg border border-outline-gray-1 bg-card p-4">
+          <div class="min-w-0 space-y-3 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <DateCalendar :rows="capped(legalCalendar, 'legalCalendar')" />
             <button
               v-if="legalCalendar.length > 5"
@@ -2354,7 +2372,7 @@ const rcmScaleMax = computed(() =>
              ineligible self-assessment is not lost in a single net figure. -->
         <section class="min-w-0 space-y-3">
           <SectionHeader title="Reverse charge: books against portal" hint="What we self-assessed, against what suppliers reported" variant="caption" :level="2" />
-          <div class="space-y-3 rounded-lg border border-outline-gray-1 bg-card p-4">
+          <div class="min-w-0 space-y-3 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <WaterfallRows v-if="rcmBridgeRows.length" :rows="rcmBridgeRows" :currency="baseCurrency" total="Net cash impact" :scale-max="rcmScaleMax" aria-label="Reverse charge liability, input credit and net cash impact" />
             <p v-else class="text-sm text-ink-gray-7">No reverse-charge activity in this period.</p>
             <WaterfallRows v-if="rcmBridgeRows.length && rcmReportedRows.length" :rows="rcmReportedRows" :currency="baseCurrency" :scale-max="rcmScaleMax" aria-label="Reverse charge reported by suppliers" />
@@ -2370,12 +2388,12 @@ const rcmScaleMax = computed(() =>
         <section v-if="queueRows.length" class="min-w-0 space-y-3">
           <SectionHeader
             title="Open actions"
-            hint="Largest first"
+            :hint="queueHint"
             variant="caption"
             :level="2"
           />
-          <ul class="divide-y divide-outline-gray-1 overflow-hidden rounded-lg border border-outline-gray-1 bg-card">
-            <li v-for="row in capped(queueRows, 'queue')" :key="row.name" class="space-y-2 p-4">
+          <ul class="min-w-0 divide-y divide-outline-gray-1 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+            <li v-for="row in capped(queueRows, 'queue')" :key="row.name" class="space-y-2 py-4 first:pt-0 last:pb-0">
               <div class="flex flex-wrap items-start justify-between gap-3">
                 <div class="min-w-0">
                   <p v-if="row.area_label" class="text-sm text-ink-gray-7">{{ row.area_label }}</p>
@@ -2420,14 +2438,14 @@ const rcmScaleMax = computed(() =>
             @click="toggleExpanded('queue')"
           >{{ expanded.queue ? 'Show fewer' : `Show all ${queueRows.length}` }}</button>
         </section>
-        <section v-else class="rounded-lg border border-dashed border-outline-gray-2 p-4">
+        <section v-else class="min-w-0 rounded-lg border border-dashed border-outline-gray-2 p-4 md:p-6">
           <p class="text-sm font-medium text-ink-gray-9">No open tax exception</p>
           <p class="mt-1 text-sm text-ink-gray-7">The detectors scan the whole ledger weekly, so this is a clear board, not an empty window.</p>
         </section>
 
         <AttentionList v-if="tabAttention.actions.length" :items="tabAttention.actions" title="PAN exceptions on deducted suppliers" :level="2" />
       </template>
-      <footer v-if="activeTab !== 'overview'" class="flex flex-col gap-1 text-xs text-ink-gray-7">
+      <footer v-if="activeTab !== 'overview'" class="flex flex-col gap-1 text-sm text-ink-gray-7">
         <p class="tnum">{{ sourceLine }}</p>
         <p v-if="TAB_NOTES[activeTab]">{{ TAB_NOTES[activeTab] }}</p>
       </footer>

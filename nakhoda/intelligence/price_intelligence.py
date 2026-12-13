@@ -62,6 +62,9 @@ _LOOKBACK_DAYS = 365
 _HIGH_POINTS, _HIGH_SMAPE = 24, 15.0
 _MEDIUM_POINTS, _MEDIUM_SMAPE = 12, 30.0
 
+# A quotation can still be repriced only while it is in one of these states; Lost, Expired, Ordered and Cancelled are done.
+_OPEN_QUOTATION_STATUSES = ["Draft", "Open", "Replied", "Partially Ordered"]
+
 
 def _to_records(df) -> list[dict[str, Any]]:
     """``execute().pipe(_to_records)`` with Decimal coerced and NaN nulled.
@@ -231,13 +234,14 @@ def price_forecast(item_code: str, horizon_days: int = 30) -> dict[str, Any]:
 def _realised_margin(
     company: str | None, limit: int | None = 25, prior: bool = False, item_codes: list[str] | None = None
 ) -> list[dict[str, Any]]:
-    """Per-item realised price against stock valuation.
+    """Per-item realised price against the cost booked on the invoice lines.
 
-    ``Bin.valuation_rate`` is the comparison, not ``Item.valuation_rate``: the
-    former is what the stock ledger actually holds. A negative margin here is
-    the strongest single signal on this dashboard, because it means the item
-    left the building below what it cost to hold. An item the stock ledger never
-    costed reports a null margin, not a 100% one.
+    ``Sales Invoice Item.incoming_rate`` is the unit cost (company currency, per
+    stock UOM) ERPNext stamped when the stock left, so the margin compares what
+    was charged with what that stock cost at the time of sale, not with today's
+    stock valuation. Margin is taken over the costed lines only (``incoming_rate
+    > 0``): a line with no booked cost has an unknown margin, never a 100% one.
+    An item with no costed line reports a null margin.
     """
     SII, parents = _sold_lines(company)
     Item = t("Item")
@@ -246,29 +250,31 @@ def _realised_margin(
     sold = (
         SII.filter(SII.stock_qty > 0)
         .join(recent, SII.parent == recent.name, how="semi")
-        .select(SII.item_code, SII.stock_qty, SII.base_net_amount)
+        .select(SII.item_code, SII.stock_qty, SII.base_net_amount, SII.incoming_rate)
     )
     if item_codes is not None:
         sold = sold.filter(sold.item_code.isin(item_codes))
-    Bin = t("Bin")
-    valuation = (
-        Bin.filter(Bin.actual_qty > 0)
-        .group_by(Bin.item_code)
-        .aggregate(valuation_rate=Bin.valuation_rate.mean())
-    )
+    costed = sold.incoming_rate > 0
 
     rows = (
         sold.group_by(sold.item_code)
-        .aggregate(revenue=sold.base_net_amount.sum(), qty=sold.stock_qty.sum())
+        .aggregate(
+            revenue=sold.base_net_amount.sum(),
+            qty=sold.stock_qty.sum(),
+            costed_revenue=sold.base_net_amount.sum(where=costed),
+            costed_qty=sold.stock_qty.sum(where=costed),
+            cost=(sold.incoming_rate * sold.stock_qty).sum(where=costed),
+        )
         .left_join(Item, sold.item_code == Item.name)
-        .left_join(valuation, sold.item_code == valuation.item_code)
         .select(
             item_code=sold.item_code,
             item_name=Item.item_name,
             item_group=Item.item_group,
             revenue=ibis._.revenue,
             qty=ibis._.qty,
-            valuation_rate=valuation.valuation_rate,
+            costed_revenue=ibis._.costed_revenue,
+            costed_qty=ibis._.costed_qty,
+            cost=ibis._.cost,
         )
         .order_by([ibis.desc("revenue"), "item_code"])
         .limit(limit)
@@ -282,28 +288,29 @@ def _realised_margin(
 
 
 def _margin_columns(row: dict[str, Any]) -> None:
-    """Stamp ``avg_rate``, ``margin_per_unit`` and ``margin_pct`` on one row.
+    """Stamp ``avg_rate``, ``unit_cost``, ``margin_per_unit`` and ``margin_pct`` on one row.
 
-    ``valuation_rate`` is None when the item has no positive-qty ``Bin`` row - a
-    consignment or drop-ship line the stock ledger never costed. Coercing that
-    to 0 would report a 100% margin on an unknown cost, which is the single most
-    misleading number this dashboard could show, and on screen it is
-    indistinguishable from a genuinely costless sale. Unknown cost means unknown
-    margin; the frontend renders null as a dash.
+    The margin is measured on the costed lines (``costed_qty``, ``costed_revenue``,
+    ``cost``). With none, ``unit_cost`` and the margin are None: coercing an
+    unknown cost to 0 would report a 100% margin, indistinguishable on screen
+    from a genuinely costless sale. The frontend renders null as a dash.
     """
     qty = float(row.get("qty") or 0)
     revenue = float(row.get("revenue") or 0)
-    avg_rate = revenue / qty if qty else 0.0
-    row["avg_rate"] = round(avg_rate, 2)
+    row["avg_rate"] = round(revenue / qty, 2) if qty else 0.0
 
-    valuation_rate = row.get("valuation_rate")
-    if valuation_rate is None or not avg_rate:
+    costed_qty = float(row.get("costed_qty") or 0)
+    costed_revenue = float(row.get("costed_revenue") or 0)
+    if not costed_qty or costed_revenue <= 0:
+        row["unit_cost"] = None
         row["margin_per_unit"] = None
         row["margin_pct"] = None
         return
-    margin = avg_rate - float(valuation_rate)
-    row["margin_per_unit"] = round(margin, 2)
-    row["margin_pct"] = round(margin / avg_rate * 100, 1)
+    unit_cost = float(row.get("cost") or 0) / costed_qty
+    costed_rate = costed_revenue / costed_qty
+    row["unit_cost"] = round(unit_cost, 2)
+    row["margin_per_unit"] = round(costed_rate - unit_cost, 2)
+    row["margin_pct"] = round((costed_rate - unit_cost) / costed_rate * 100, 1)
 
 
 def _discount_pressure(company: str | None, limit: int | None = 15, prior: bool = False) -> list[dict[str, Any]]:
@@ -368,7 +375,7 @@ def _floor_breaches(limit: int = 25) -> dict[str, Any]:
 
     QI = t("Quotation Item")
     Q = t("Quotation")
-    open_quotes = Q.filter(Q.docstatus < 2).select(Q.name, Q.customer_name)
+    open_quotes = Q.filter(Q.docstatus < 2).filter(Q.status.isin(_OPEN_QUOTATION_STATUSES)).select(Q.name, Q.customer_name)
     breaches = (
         QI.filter((QI.jkm_floor_price > 0) & (QI.rate < QI.jkm_floor_price))
         .select(QI.parent, QI.item_code, QI.rate, QI.jkm_floor_price, QI.qty)
@@ -496,15 +503,15 @@ def _monthly_price_series(company: str | None, item_codes: list[str]) -> list[di
 
 
 def _weighted_margin_pct(rows: list[dict[str, Any]]) -> float | None:
-    """Revenue-weighted margin over the rows that have a stock valuation.
+    """Margin over the costed lines of the rows that have an invoiced cost.
 
     ``None`` when no row does: an unknown cost is an unknown margin, never 100%.
     """
-    measured = [r for r in rows if r.get("valuation_rate") is not None]
-    revenue = sum(float(r.get("revenue") or 0) for r in measured)
+    measured = [r for r in rows if r.get("unit_cost") is not None]
+    revenue = sum(float(r.get("costed_revenue") or 0) for r in measured)
     if not revenue:
         return None
-    cost = sum(float(r.get("qty") or 0) * float(r["valuation_rate"]) for r in measured)
+    cost = sum(float(r.get("cost") or 0) for r in measured)
     return round((revenue - cost) / revenue * 100, 1)
 
 
@@ -525,9 +532,11 @@ def get_selling_price_intelligence() -> dict[str, Any]:
     """The whole Price Intelligence dashboard payload."""
     company = default_company()
     discounts = _discount_pressure(company, limit=None)
-    margin_rows = _realised_margin(company)
+    # Headline margin covers every item sold; the table and chart show the biggest 25 by revenue.
+    all_margin_rows = _realised_margin(company, limit=None)
+    margin_rows = all_margin_rows[:25]
     # The same items one window earlier, so the margin change is not an item-mix change.
-    costed = [r["item_code"] for r in margin_rows if r["valuation_rate"] is not None]
+    costed = [r["item_code"] for r in all_margin_rows if r["unit_cost"] is not None]
     prior_margin_rows = _realised_margin(company, limit=None, prior=True, item_codes=costed) if costed else []
     return {
         "status": "success",
@@ -542,9 +551,12 @@ def get_selling_price_intelligence() -> dict[str, Any]:
             "end": datetime.now().date().isoformat(),
         },
         "margin_by_item": margin_rows,
+        # Items sold in the window: the table and chart show the biggest 25 of these.
+        "margin_by_item_total": len(all_margin_rows),
         # Monthly average selling rate of the largest items by invoiced value (additive key).
         "price_series": _monthly_price_series(company, [r["item_code"] for r in margin_rows[:_SERIES_ITEMS]]),
         "discount_pressure": discounts[:15],
+        "discount_pressure_total": len(discounts),
         # Every discounted item, not just the 15 listed: the card must not
         # understate the discount given by dropping the long tail.
         "discount_total": sum(r["discount_value"] for r in discounts),
@@ -552,7 +564,8 @@ def get_selling_price_intelligence() -> dict[str, Any]:
         # there is nothing to compare against).
         "summary": {
             "revenue": _window_revenue(company),
-            "margin_pct": _weighted_margin_pct(margin_rows),
+            "margin_pct": _weighted_margin_pct(all_margin_rows),
+            "items_costed": len(costed),
             "prior": {
                 "revenue": _window_revenue(company, prior=True),
                 "margin_pct": _weighted_margin_pct(prior_margin_rows),

@@ -908,7 +908,8 @@ def _geographic_analysis(df, company, start, end):
     territory_analysis["customer_share"] = territory_analysis["customer_count"].apply(
         lambda c: round((c / total_customers * 100) if total_customers else 0, 2)
     )
-    territory_analysis = territory_analysis.fillna({"territory": ""})
+    # A sale with no territory stays in the totals under a name, as the Revenue Geography tab does.
+    territory_analysis["territory"] = territory_analysis["territory"].fillna("").replace("", "Unassigned")
 
     group_analysis = (
         df.groupby("customer_group", dropna=False)
@@ -920,7 +921,7 @@ def _geographic_analysis(df, company, start, end):
         )
         .reset_index()
         .sort_values(["total_revenue", "customer_group"], ascending=[False, True])
-        .fillna({"customer_group": ""})
+        .assign(customer_group=lambda g: g["customer_group"].fillna("").replace("", "Uncategorized"))
     )
 
     map_data = territory_analysis[[

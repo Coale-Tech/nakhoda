@@ -9,7 +9,7 @@
   <div class="space-y-6">
     <StatStrip v-if="data" :items="stripItems" :currency="currency" />
 
-    <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+    <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
       <SectionHeader
         variant="caption"
         title="Net book value by asset category"
@@ -40,7 +40,7 @@
       <div v-else class="text-center py-8 text-ink-gray-6 mt-4">No asset data available</div>
     </div>
 
-    <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+    <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
       <SectionHeader variant="caption" title="Largest registered assets" :hint="`${currency}; gross and net value`" :level="2" />
       <div v-if="data?.top_assets?.length" class="overflow-x-auto mt-4">
         <List
@@ -48,7 +48,7 @@
           class="list-row-px-3 w-full min-w-[40rem]"
           aria-label="Top assets"
         >
-          <ListHeader>
+          <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
             <ListHeaderCell>Asset</ListHeaderCell>
             <ListHeaderCell>Category</ListHeaderCell>
             <ListHeaderCell class="justify-end">Gross value</ListHeaderCell>
@@ -78,7 +78,7 @@
     </div>
 
     <div v-if="data" class="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
-      <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+      <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <SectionHeader variant="caption" title="Scheduled depreciation by month, next 12 months" :hint="`${currency}; FC from the asset depreciation schedules`" :level="2" />
         <template v-if="data.upcoming_depreciation?.length">
           <IntelligenceChart class="mt-4 h-72" hide-legend :config="depreciationChartConfig" :value-format="(v) => formatMoney(v, currency, { compact: true })" />
@@ -94,7 +94,7 @@
         </template>
         <p v-else class="mt-3 text-sm text-ink-gray-7">No depreciation is scheduled for the next 12 months.</p>
       </div>
-      <div v-if="data.ytd_capex != null" class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+      <div v-if="data.ytd_capex != null" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <SectionHeader variant="caption" title="Capex, year to date and prior year" :hint="`${currency}; AC and PY`" :level="2" />
         <IntelligenceChart class="mt-4 h-72" :config="capexChartConfig" :value-format="(v) => formatMoney(v, currency, { compact: true })" />
       </div>

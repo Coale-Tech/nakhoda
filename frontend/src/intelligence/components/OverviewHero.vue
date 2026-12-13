@@ -16,7 +16,7 @@
 <template>
   <section
     v-if="brief?.headline"
-    class="flex min-w-0 flex-col gap-4 rounded-xl border border-outline-gray-1 p-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6"
+    class="flex min-w-0 flex-col gap-4 rounded-lg border border-outline-gray-1 p-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6"
     :class="skin.surface"
   >
     <div class="flex min-w-0 flex-1 flex-col gap-2">

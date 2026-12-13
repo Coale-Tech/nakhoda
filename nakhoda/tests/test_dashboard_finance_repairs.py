@@ -162,6 +162,7 @@ class TestFinancialOverviewMarginRepair(unittest.TestCase):
             }))
             model = object.__new__(FinancialIntelligence)
             model.fiscal_year = {"start_date": "2026-01-01"}
+            model.date_filter = "12m"
             for margin in (32.5, 0, None):
                 with (
                     self.subTest(margin=margin),

@@ -18,7 +18,7 @@ class RiskVerdict(unittest.TestCase):
 	def test_cashflow_primary_with_critical(self):
 		# cash flow 70.8 * 0.30 = 21.24 > credit 44.0 * 0.30 = 13.2
 		v = self.verdict(44.0, 70.8, 41.3, 0.0, 44.8, [{"severity": "critical"}])
-		self.assertIn("Cash Flow", v)
+		self.assertIn("Cash flow", v)
 		self.assertIn("critical", v)
 
 	def test_credit_primary_no_alerts(self):

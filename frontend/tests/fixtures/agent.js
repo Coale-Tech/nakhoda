@@ -2,18 +2,23 @@ import { expect } from "@playwright/test";
 
 /**
  * One deterministic answer, served by intercepting the two requests
- * `src/agent.js` makes: `nakhoda.api.agent.ask` and the `Nakhoda Agent Run`
- * audit record it wrote. Phase 5's gates were written against a screen with
- * demo data compiled into it; Phase 6 replaced that with live wiring, so the
- * gates now need a stand-in for the backend. Mocking the transport (not the
- * components, not the turn builder) keeps every assertion below a statement
+ * `src/agent.js:useAsk` makes. The question runs on Frappe Flow, so
+ * `nakhoda.api.agent.ask` answers `{session, run}` and the client polls
+ * `nakhoda.api.agent.get_answer` until the run leaves "running" (a verified query
+ * is the one case `ask` finishes in a single call). Mocking the transport (not
+ * the components, not the turn builder) keeps every assertion below a statement
  * about the shipped build: real `agent.js` mapping, real components, real
  * tokens - only the two HTTP responses are fixed.
  *
- * The payload shape is the contract in `nakhoda/agent/manager.py:ask` plus
- * the fields `nakhoda/nakhoda/doctype/nakhoda_agent_run` persists.
+ * The finished payload is the contract in `nakhoda/ai/ask.py:answer`: the
+ * model's `text`, its `model`, the last pipeline's `operations`, and that
+ * pipeline re-run as the reader (`columns`, `rows`, `row_count`, ...).
+ * `src/agent.js:buildTurn` reads the receipt and the Inspector off this one
+ * payload; there is no `Nakhoda Agent Run` record to fetch any more.
  */
-export const RUN_NAME = "NAK-RUN-0001";
+export const SESSION_NAME = "FLOW-SESSION-0001";
+export const RUN_NAME = "FLOW-RUN-0001";
+export const MODEL = "anthropic/claude-3-5-haiku";
 
 export const SQL =
 	"SELECT territory, SUM(grand_total) AS total FROM `tabSales Invoice` " +
@@ -36,7 +41,9 @@ export const ASK_RESPONSE = {
 	truncated: false,
 	execution_time: 0.412,
 	sql: SQL,
-	agent_run: RUN_NAME,
+	operations: OPERATIONS,
+	model: MODEL,
+	run: RUN_NAME,
 };
 
 /** Two columns (label, measure), few enough rows - `nakhoda.agent.charts.pick`'s
@@ -53,7 +60,7 @@ export const CHART_ASK_RESPONSE = {
 	truncated: false,
 	execution_time: 0.412,
 	sql: SQL,
-	agent_run: RUN_NAME,
+	run: RUN_NAME,
 	chart: {
 		series: [
 			{ label: "Kenya", value: 12400000 },
@@ -73,46 +80,26 @@ export const NOTICE_ASK_RESPONSE = {
 	notice: { narrowed: true },
 };
 
-/** Same shape as `ASK_RESPONSE`, plus `assumptions` - `driver._valid_assumptions`'s
- * real return shape (`nakhoda/bench/driver.py`) once `manager.ask()` validates
- * the model's own `ops_annotated` envelope, so `mockAgent(page, { ask:
- * ASSUMPTIONS_ASK_RESPONSE })` renders `AssumptionsBlock.vue`'s two rows plus
- * the single `AmbiguityPrompt.vue` its `needs_you` entry earns. */
+/** Same shape as `ASK_RESPONSE`, plus the model's assumptions. Assumptions are part of the
+ * answer `text` (`nakhoda/ai/ask.py`, `src/agent.js`), not a structured list, so they render
+ * as the answer's own text and `mockAgent(page, { ask: ASSUMPTIONS_ASK_RESPONSE })` shows them
+ * there. */
+export const ASSUMPTIONS_TEXT =
+	"Assumed this fiscal year. Assumed returns are netted against revenue; excluding returns would give \u20b94.34 Cr instead.";
 export const ASSUMPTIONS_ASK_RESPONSE = {
 	...ASK_RESPONSE,
-	assumptions: [
-		{ tag: "period", state: "applied", text: "Assumed this fiscal year." },
-		{
-			tag: "returns",
-			state: "needs_you",
-			text: "Assumed returns are netted against revenue.",
-			counterfactual: "Excluding returns would give \u20b94.34 Cr instead.",
-			alt_label: "Exclude returns",
-			keep_label: "Keep netted",
-		},
-	],
+	text: ASSUMPTIONS_TEXT,
 };
 
-export const RUN_RESPONSE = {
-	name: RUN_NAME,
-	source: "generated",
-	tier: "standard",
-	tier_reason: "grouped aggregate",
-	model: "anthropic/claude-3-5-haiku",
-	escalated: 0,
-	degraded: 0,
-	operations: JSON.stringify(OPERATIONS),
-	sql: SQL,
-	execution_time: 0.412,
-};
-
-/** Route both agent endpoints. Call before `page.goto`. */
-export async function mockAgent(page, { ask = {}, run = {} } = {}) {
+/** Route both agent endpoints. Call before `page.goto`. `ask` overrides the finished answer. */
+export async function mockAgent(page, { ask = {} } = {}) {
 	await page.route("**/api/v2/method/nakhoda.api.agent.ask**", (route) =>
-		route.fulfill({ json: { data: { ...ASK_RESPONSE, ...ask } } }),
+		route.fulfill({ json: { data: { session: SESSION_NAME, run: RUN_NAME } } }),
 	);
-	await page.route("**/api/v2/document/Nakhoda*Agent*Run/**", (route) =>
-		route.fulfill({ json: { data: { ...RUN_RESPONSE, ...run } } }),
+	await page.route("**/api/v2/method/nakhoda.api.agent.get_answer**", (route) =>
+		route.fulfill({
+			json: { data: { status: "done", session: SESSION_NAME, ...ASK_RESPONSE, ...ask } },
+		}),
 	);
 }
 
@@ -132,15 +119,14 @@ export function bigAnswer(rowCount = 250) {
 		truncated: false,
 		execution_time: 0.9,
 		sql: SQL,
-		agent_run: RUN_NAME,
+		run: RUN_NAME,
 	};
 }
 
-/** Mocked answer on screen, asked the way a user asks it. `ask` and `run`
- * override the default `ask()` payload and `Nakhoda Agent Run` row for tests
- * that need a different result shape. */
-export async function askQuestion(page, question = "Revenue by territory this quarter", ask = {}, run = {}) {
-	await mockAgent(page, { ask, run });
+/** Mocked answer on screen, asked the way a user asks it. `ask` overrides the default
+ * finished answer (`get_answer`'s payload) for tests that need a different result shape. */
+export async function askQuestion(page, question = "Revenue by territory this quarter", ask = {}) {
+	await mockAgent(page, { ask });
 	await page.goto("./");
 	await page.locator("textarea.composer-input").fill(question);
 	// The workbench sidebar also has an "Ask" navigation button; scope the click to the
@@ -173,17 +159,15 @@ export async function askNoticeQuestion(page, question = "Revenue by territory t
 	await expect(page.locator(".answer .perm-note").first()).toBeVisible();
 }
 
-/** Mocked answer with the model's own assumptions - same flow as
- * `askQuestion`, but `ask.assumptions` makes `Turn.vue` render
- * `AssumptionsBlock.vue` (two rows) and the `AmbiguityPrompt.vue` its
- * `needs_you` row's counterfactual earns. */
+/** Mocked answer whose `text` carries the model's own assumptions - same flow as
+ * `askQuestion`, with `Turn.vue` rendering that text in the answer card. */
 export async function askAssumptionsQuestion(page, question = "Revenue by territory this quarter") {
 	await mockAgent(page, { ask: ASSUMPTIONS_ASK_RESPONSE });
 	await page.goto("./");
 	await page.locator("textarea.composer-input").fill(question);
 	await page.locator("main").getByRole("button", { name: /^Ask/ }).click();
 	await expect(page.locator(".answer").first()).toBeVisible();
-	await expect(page.locator(".answer .assumption-list").first()).toBeVisible();
+	await expect(page.locator(".answer").first()).toContainText(ASSUMPTIONS_TEXT.split(".")[0]);
 }
 
 /** Open the single reused inspector on the first answer. */

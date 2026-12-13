@@ -22,6 +22,7 @@
           <SectionHeader title="Report schedule" variant="caption" :level="2" />
           <div class="overflow-x-auto rounded-lg border border-outline-gray-1 bg-card">
             <table class="w-full min-w-[32rem] text-sm">
+              <caption class="sr-only">Report schedule</caption>
               <thead>
                 <tr class="border-b border-outline-gray-1 text-left text-ink-gray-7">
                   <th scope="col" class="px-4 py-2 font-medium">Report</th>
@@ -55,6 +56,7 @@
             </div>
             <div v-else class="overflow-x-auto">
               <List
+                aria-label="Latest reports"
                 class="list-row-px-4 min-w-[44rem]"
                 :columns="['minmax(0,1.5fr)', 'minmax(0,1fr)', 'minmax(0,1.2fr)', '6rem', '8rem']"
               >
@@ -75,7 +77,7 @@
                       <ListCell class="tnum justify-end py-3 text-sm text-ink-gray-7">{{ formatDateTime(report.created) }}</ListCell>
                       <ListCell class="py-3 text-sm text-ink-gray-8">
                         <StatusDot v-if="report.status === 'Failed'" severity="critical" label="Failed" />
-                        <template v-else>{{ report.status || 'Generated' }}</template>
+                        <template v-else>{{ report.status || NO_VALUE }}</template>
                       </ListCell>
                       <ListCell class="py-3">
                         <div class="flex items-center space-x-2">
@@ -167,6 +169,7 @@
           <div v-if="metricRows.length" class="rounded-lg bg-surface-gray-1 p-4">
             <h4 class="mb-3 font-medium text-ink-gray-9">Key metrics</h4>
             <table class="w-full text-sm">
+              <caption class="sr-only">Key metrics</caption>
               <thead>
                 <tr class="border-b border-outline-gray-2 text-ink-gray-7">
                   <th scope="col" class="py-1 pr-3 text-left font-medium">Metric</th>
@@ -196,7 +199,7 @@
                 </tr>
               </tbody>
             </table>
-            <p v-if="hasTargets || hasPriorYear" class="mt-2 text-xs text-ink-gray-7">
+            <p v-if="hasTargets || hasPriorYear" class="mt-2 text-sm text-ink-gray-7">
               <template v-if="hasTargets">Target is the threshold or budget the app already holds for that metric. </template>
               <template v-if="hasPriorYear">Prior year is the same days one year earlier; a dash means it cannot be recomputed.</template>
             </p>
@@ -214,7 +217,7 @@
             <h4 class="mb-2 font-medium text-ink-gray-9">Modules with data</h4>
             <p class="text-sm text-ink-gray-7">{{ previewData.modules_with_data.join(', ') }}</p>
           </div>
-          <p class="text-xs text-ink-gray-7">
+          <p class="text-sm text-ink-gray-7">
             Source: {{ previewData.modules_with_data?.join('; ') || NO_VALUE }}.<template v-if="previewData.generated_at"> Generated {{ formatDateTime(previewData.generated_at) }}.</template>
           </p>
         </div>

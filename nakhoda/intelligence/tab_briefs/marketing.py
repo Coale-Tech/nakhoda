@@ -125,6 +125,8 @@ def _coverage(p: dict):
         )
     if top and avg:
         parts.append(f"{top['owner']} converts at {top['conversion_rate']}%, {top['conversion_rate'] / avg:.1f}× the average")
+    if not parts:  # owners qualify but there is no team rate to compare with: no verdict, not a bare "."
+        return None
     text = ". ".join(parts) + "."
 
     details, actions = [], []

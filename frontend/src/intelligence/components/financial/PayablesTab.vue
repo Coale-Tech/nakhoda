@@ -4,7 +4,7 @@
 
 		<!-- 7-day cash adequacy bridge + concentration: arithmetic on payload fields only -->
 		<div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
-			<div v-if="bridge" class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
+			<div v-if="bridge" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
 				<SectionHeader variant="caption" title="Liquid cash and fixed deposits against bills due within 7 days" :hint="currency" :level="2" />
 				<dl class="mt-4 space-y-3 text-sm">
 					<div
@@ -21,8 +21,8 @@
 					{{ bridge.note }}
 				</p>
 			</div>
-			<div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-				<SectionHeader variant="caption" title="Concentration" :level="2" />
+			<div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+				<SectionHeader variant="caption" title="Concentration" hint="Share of total outstanding payables" :level="2" />
 				<dl class="mt-4 space-y-3 text-sm">
 					<div v-for="f in concentration" :key="f.label" class="flex items-baseline justify-between gap-4">
 						<dt class="text-ink-gray-7">{{ f.label }}</dt>
@@ -33,12 +33,12 @@
 		</div>
 
 		<!-- Aging Analysis -->
-		<div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
+		<div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
 			<SectionHeader variant="caption" title="Payables outstanding by age" :hint="`${currency}; open purchase invoices`" :level="2">
 				<template #actions>
 					<button
 						type="button"
-						class="text-sm font-medium text-accent-strong underline underline-offset-2"
+						class="rounded text-sm font-medium text-accent-strong underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-outline-gray-4"
 						@click="open90Plus"
 					>View bills overdue 90+ days</button>
 				</template>
@@ -46,7 +46,7 @@
 			<div v-if="data.aging_buckets?.length" class="mt-4 grid grid-cols-1 items-center gap-6 lg:grid-cols-2">
 				<IntelligenceChart class="h-64" hide-legend :config="apAgingConfig" :value-format="(v) => formatCurrency(v, currency, { compact: true })" />
 				<List :columns="['minmax(0,1fr)', 'minmax(0,1fr)', '5rem', '5rem']" class="list-row-px-3 w-full text-sm" aria-label="Accounts payable by aging bucket">
-					<ListHeader>
+					<ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
 						<ListHeaderCell>Bucket</ListHeaderCell>
 						<ListHeaderCell class="justify-end">Amount</ListHeaderCell>
 						<ListHeaderCell class="justify-end">Bills</ListHeaderCell>
@@ -74,11 +74,11 @@
 
 		<!-- Due soon + schedule -->
 		<div class="grid grid-cols-1 items-start gap-6" :class="{ 'lg:grid-cols-2': data.upcoming_payments?.length }">
-			<div v-if="data.upcoming_payments?.length" class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
+			<div v-if="data.upcoming_payments?.length" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
 				<SectionHeader variant="caption" title="Bills falling due" :hint="`${currency}; soonest first`" :level="2" />
 				<div class="mt-4 overflow-x-auto max-h-72 overflow-y-auto">
 					<List :columns="['minmax(0,1fr)', '8rem', '8rem']" class="list-row-px-3 w-full" aria-label="Bills falling due soon">
-						<ListHeader>
+						<ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
 							<ListHeaderCell>Supplier</ListHeaderCell>
 							<ListHeaderCell class="justify-end">Due</ListHeaderCell>
 							<ListHeaderCell class="justify-end">Amount</ListHeaderCell>
@@ -101,11 +101,11 @@
 				</div>
 			</div>
 
-			<div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
+			<div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
 				<SectionHeader variant="caption" title="Payment schedule by period" :hint="currency" :level="2" />
 				<div v-if="data.payment_schedule?.length" class="mt-4 overflow-x-auto">
 					<List :columns="['minmax(0,1fr)', '5rem', '8rem']" class="list-row-px-3 w-full" aria-label="Payment schedule">
-						<ListHeader>
+						<ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
 							<ListHeaderCell>Period</ListHeaderCell>
 							<ListHeaderCell class="justify-end">Bills</ListHeaderCell>
 							<ListHeaderCell class="justify-end">Amount</ListHeaderCell>
@@ -129,20 +129,11 @@
 		</div>
 
 		<!-- Top Creditors -->
-		<div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-			<SectionHeader variant="caption" title="Suppliers by outstanding amount" :hint="`${currency}; largest first`" :level="2">
-				<template #actions>
-					<button
-						v-if="topSuppliers.length > SUPPLIER_CAP"
-						type="button"
-						class="text-sm font-medium text-accent-strong underline underline-offset-2"
-						@click="showAllSuppliers = !showAllSuppliers"
-					>{{ showAllSuppliers ? 'Show top 5' : `Show all ${topSuppliers.length}` }}</button>
-				</template>
-			</SectionHeader>
+		<div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+			<SectionHeader variant="caption" title="Suppliers by outstanding amount" :hint="rankingHint(`${currency}; largest first`, topSuppliers.length, SUPPLIER_CAP, showAllSuppliers)" :level="2" />
 			<div class="mt-4 overflow-x-auto">
 				<List :columns="['minmax(0,1fr)', '9rem', '6rem']" class="list-row-px-3 w-full" aria-label="Top outstanding suppliers">
-					<ListHeader>
+					<ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
 						<ListHeaderCell>Supplier</ListHeaderCell>
 						<ListHeaderCell class="justify-end">Outstanding</ListHeaderCell>
 						<ListHeaderCell class="justify-end">Invoices</ListHeaderCell>
@@ -160,6 +151,7 @@
 					</ListRows>
 				</List>
 			</div>
+			<ShowAllRow v-model="showAllSuppliers" :total="topSuppliers.length" :limit="SUPPLIER_CAP" />
 		</div>
 
 		<TabSource :sources="['Purchase Invoice', 'ERPNext General Ledger (payable accounts, cash and deposit accounts)']" footnote="Aging buckets count days past due date." />
@@ -173,6 +165,8 @@ import IntelligenceChart from '../IntelligenceChart.vue'
 import StatStrip, { type StatItem } from '../StatStrip.vue'
 import SectionHeader from '../SectionHeader.vue'
 import TabSource from './TabSource.vue'
+import ShowAllRow from '../ShowAllRow.vue'
+import { capRows, rankingHint } from './ranking'
 import type { useDrillDown } from '../../composables/useDrillDown'
 import { formatDate, get90PlusOverdue, glBalanceDiffers } from './format'
 import { formatMoney as formatCurrency, formatPercent, fmtDays, NO_VALUE } from '../../utils/format'
@@ -213,7 +207,7 @@ const stripItems = computed<StatItem[]>(() => [
 			? `Open invoices. GL balance ${formatCurrency(props.data.gl_balance, props.currency, { compact: true })}, ${formatCurrency(Math.abs((props.data.gl_balance ?? 0) - (props.data.total_outstanding ?? 0)), props.currency, { compact: true })} ${(props.data.gl_balance ?? 0) < (props.data.total_outstanding ?? 0) ? 'lower' : 'higher'}`
 			: undefined,
 	},
-	{ label: 'Overdue 90+ days', amount: over90.value, tone: over90.value > 0 ? 'neg' : undefined },
+	{ label: 'Overdue 90+ days', amount: over90.value, tone: (over90.value ?? 0) > 0 ? 'neg' : undefined },
 	{ label: 'Days payable outstanding', value: fmtDays(props.data.current_dpo, 1) },
 	{ label: 'Average overdue days', value: fmtDays(props.data.avg_overdue_days, 1), sublabel: props.data.avg_overdue_basis },
 	{ label: 'Average invoice age', value: fmtDays(props.data.avg_open_payable_age_days, 1) },
@@ -223,20 +217,20 @@ const stripItems = computed<StatItem[]>(() => [
 const SUPPLIER_CAP = 5
 const showAllSuppliers = ref(false)
 const topSuppliers = computed(() => props.data.top_suppliers ?? [])
-const visibleSuppliers = computed(() => topSuppliers.value.slice(0, showAllSuppliers.value ? 10 : SUPPLIER_CAP))
+const visibleSuppliers = computed(() => capRows(topSuppliers.value, showAllSuppliers.value, SUPPLIER_CAP))
 
 const bridge = computed(() => {
 	const cash = props.cashFlow
 	if (cash?.liquid_cash == null || !Number.isFinite(Number(cash.liquid_cash))) return null
 	const liquid = Number(cash.liquid_cash)
-	const fd = Number(cash.fd_balance) || 0
+	const fd = cash.fd_balance == null ? null : Number(cash.fd_balance)
 	const due = (props.data.upcoming_payments ?? [])
 		.filter(b => b.days_until_due <= 7)
 		.reduce((s, b) => s + Number(b.outstanding_amount), 0)
-	const net = liquid + fd - due
+	const net = liquid + (fd ?? 0) - due
 	const gap = due > 0 ? Math.max(due - liquid, 0) : 0
 	const money = (n: number) => formatCurrency(n, props.currency)
-	const row = (label: string, amount: number) => ({ label, amount, text: money(amount) })
+	const row = (label: string, amount: number | null) => ({ label, amount, text: amount == null ? NO_VALUE : money(amount) })
 	return {
 		gap,
 		rows: [
@@ -272,7 +266,7 @@ const concentration = computed(() => {
 })
 
 const open90Plus = () =>
-	props.drillDown.open(props.finEndpoint, 'Overdue 90+ Days AP', { metric: 'overdue_ap_90' })
+	props.drillDown.open(props.finEndpoint, 'Overdue 90+ days AP', { metric: 'overdue_ap_90' })
 
 const openSupplier = (s: TopSupplierRow) =>
 	props.drillDown.open(props.finEndpoint, (s.supplier_name || s.supplier) + ' AP', {

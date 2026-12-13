@@ -15,14 +15,14 @@
     <!-- Partial period: the current month/quarter is still open, so changes are withheld -->
     <div v-if="currentPeriodData?.is_partial" class="flex items-center gap-2 text-sm text-ink-gray-7">
       <Badge label="Partial period" variant="subtle" theme="gray" size="sm" />
-      <span>{{ currentPeriodData.current_label }} {{ currentPeriodData.current_revenue || currentPeriodData.current_expenses ? 'is still in progress' : 'has no postings yet' }}; changes vs {{ currentPeriodData.prior_label }} are not shown.</span>
+      <span>{{ currentPeriodData.current_label }} {{ currentPeriodData.current_revenue != null || currentPeriodData.current_expenses != null ? 'is still in progress' : 'has no postings yet' }}; changes vs {{ currentPeriodData.prior_label }} are not shown.</span>
     </div>
 
     <StatStrip v-if="data" :items="kpiStrip" :currency="currencyVal" />
     <SkeletonBlock v-else class="h-20 w-full rounded-lg" />
 
     <div v-if="data" class="grid grid-cols-1 gap-6" :class="{ 'lg:grid-cols-2': hasChange }">
-      <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+      <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <SectionHeader
           variant="caption"
           title="Revenue, expenses and net profit, current and prior period"
@@ -31,7 +31,7 @@
         />
         <IntelligenceChart class="mt-4 h-72" :config="levelChartConfig" :value-format="(v) => formatMoney(v, currencyVal, { compact: true })" />
       </div>
-      <div v-if="hasChange" class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+      <div v-if="hasChange" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <SectionHeader
           variant="caption"
           :title="`Change in revenue, expenses and net profit against ${priorName}`"
@@ -42,7 +42,7 @@
       </div>
     </div>
 
-    <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+    <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
       <SectionHeader variant="caption" :title="`Detailed ${selectedPeriodLabel} comparison`" :hint="currencyVal" :level="2" />
       <div class="overflow-x-auto mt-4">
         <List
@@ -50,7 +50,7 @@
           class="list-row-px-3 w-full min-w-[40rem]"
           aria-label="Period comparison by metric"
         >
-          <ListHeader>
+          <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
             <ListHeaderCell>Metric</ListHeaderCell>
             <ListHeaderCell class="justify-end">Current period (AC)</ListHeaderCell>
             <ListHeaderCell class="justify-end">{{ priorHead }}</ListHeaderCell>
@@ -86,15 +86,15 @@
       </div>
     </div>
 
-    <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
-      <SectionHeader variant="caption" title="Change in revenue, expenses and net income by comparison" :level="2" />
+    <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+      <SectionHeader variant="caption" title="Change in revenue, expenses and net income by comparison" hint="%; month and quarter against the period before, year over year against the same span a year earlier" :level="2" />
       <div v-if="summaryRows.length" class="overflow-x-auto mt-4">
         <List
           :columns="['minmax(0,1.5fr)', 'minmax(0,1fr)', 'minmax(0,1fr)', 'minmax(0,1fr)']"
           class="list-row-px-3 w-full min-w-[34rem]"
           aria-label="Period comparison summary"
         >
-          <ListHeader>
+          <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
             <ListHeaderCell>Comparison</ListHeaderCell>
             <ListHeaderCell class="justify-end">Revenue, %</ListHeaderCell>
             <ListHeaderCell class="justify-end">Expenses, %</ListHeaderCell>
@@ -132,14 +132,14 @@
 
     <div
       v-if="currentPeriodData?.insights?.length"
-      class="rounded-lg border border-outline-gray-1 bg-surface-white p-6"
+      class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6"
     >
       <SectionHeader variant="caption" title="Key insights" :level="2" />
-      <div class="space-y-3 mt-4">
+      <div class="mt-4 divide-y divide-outline-gray-1">
         <div
           v-for="(insight, index) in currentPeriodData.insights"
           :key="index"
-          class="p-4 rounded-lg border border-outline-gray-1 bg-surface-gray-1"
+          class="py-3"
         >
           <div class="flex items-start gap-3">
             <component :is="getInsightIcon(insight.type)" class="h-5 w-5 text-ink-gray-5 flex-shrink-0 mt-0.5" />

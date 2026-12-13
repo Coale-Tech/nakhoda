@@ -15,7 +15,7 @@ import os
 import tempfile
 from jinja2 import Template
 
-from nakhoda.intelligence.ibis_source import base_currency, default_company
+from nakhoda.intelligence.ibis_source import base_currency, default_company, plain_money
 from nakhoda.intelligence.permissions import permitted_company
 
 logger = logging.getLogger(__name__)
@@ -55,7 +55,11 @@ class ExecutiveReports:
         self.current_quarter_start = self._get_quarter_start()
         self.current_year_start = datetime.now().replace(month=1, day=1).date()
         self.currency = base_currency(permitted_company({}) or default_company())
-        
+
+    def _money(self, value: float) -> str:
+        """Narrative money in the dashboards' format (`₹34,69,659`, `$3,469,659`), not `{currency} {x:,.0f}`."""
+        return plain_money(value, self.currency)
+
     def _get_quarter_start(self) -> date:
         """Get the start date of current quarter"""
         current_month = datetime.now().month
@@ -375,11 +379,11 @@ class ExecutiveReports:
             sales_metrics = sales_data.get("summary") or sales_data.get("revenue_metrics") or {}
             revenue = sales_metrics.get("total_revenue")
             if revenue is not None:
-                summary_points.append(f"Revenue, month to date: {self.currency} {revenue:,.0f}")
+                summary_points.append(f"Revenue, month to date: {self._money(revenue)}")
 
             burn = ((report_data.get("financial") or {}).get("cash_flow") or {}).get("net_burn_rate")
             if burn is not None:
-                summary_points.append(f"Net cash flow: {self.currency} {-burn:,.0f}")
+                summary_points.append(f"Net cash flow: {self._money(-burn)}")
             
             mfg_data = report_data.get("manufacturing", {})
             oee_data = mfg_data.get("oee_analysis", {})
@@ -412,11 +416,11 @@ class ExecutiveReports:
             sales_summary = (report_data.get("sales") or {}).get("summary") or {}
             revenue = sales_summary.get("total_revenue")
             if revenue is not None:
-                summary_points.append(f"Revenue, quarter to date: {self.currency} {revenue:,.0f}")
+                summary_points.append(f"Revenue, quarter to date: {self._money(revenue)}")
 
             burn = ((report_data.get("financial") or {}).get("cash_flow") or {}).get("net_burn_rate")
             if burn is not None:
-                summary_points.append(f"Net cash flow: {self.currency} {-burn:,.0f}")
+                summary_points.append(f"Net cash flow: {self._money(-burn)}")
 
             mfg_data = report_data.get("manufacturing", {})
             oee_data = mfg_data.get("oee_analysis", {})
@@ -449,11 +453,11 @@ class ExecutiveReports:
             sales_summary = (report_data.get("sales") or {}).get("summary") or {}
             revenue = sales_summary.get("total_revenue")
             if revenue is not None:
-                summary_points.append(f"Revenue, year to date: {self.currency} {revenue:,.0f}")
+                summary_points.append(f"Revenue, year to date: {self._money(revenue)}")
 
             burn = ((report_data.get("financial") or {}).get("cash_flow") or {}).get("net_burn_rate")
             if burn is not None:
-                summary_points.append(f"Net cash flow: {self.currency} {-burn:,.0f}")
+                summary_points.append(f"Net cash flow: {self._money(-burn)}")
 
             mfg_data = report_data.get("manufacturing", {})
             oee_data = mfg_data.get("oee_analysis", {})
@@ -586,7 +590,7 @@ class ExecutiveReports:
                     alerts.append({
                         "priority": "high",
                         "type": "Cash Flow",
-                        "message": f"Negative cash flow: {self.currency} {net_flow:,.0f}",
+                        "message": f"Negative cash flow: {self._money(net_flow)}",
                         "action_required": "Review receivables and payables"
                     })
             
@@ -729,7 +733,7 @@ class ExecutiveReports:
             revenue = sales_summary.get("total_revenue", 0) or 0
             revenue_growth = sales_summary.get("revenue_growth_rate", 0) or 0
             if revenue:
-                key_trends.append(f"Period revenue: {self.currency} {revenue:,.0f}")
+                key_trends.append(f"Period revenue: {self._money(revenue)}")
             if revenue_growth:
                 direction = "up" if revenue_growth > 0 else "down"
                 key_trends.append(f"Revenue growth {direction} {revenue_growth:.1f}%")
@@ -753,7 +757,7 @@ class ExecutiveReports:
             cash_flow = fin.get("cash_flow", {})
             net_burn = -(cash_flow.get("net_burn_rate") or 0) or 0
             if net_burn < 0:
-                risks.append(f"Negative cash flow: {self.currency} {net_burn:,.0f}")
+                risks.append(f"Negative cash flow: {self._money(net_burn)}")
             elif net_burn > 0:
                 opportunities.append("Positive net cash flow")
 
@@ -770,11 +774,11 @@ class ExecutiveReports:
             hr = report_data.get("hr", {})
             headcount = hr.get("headcount_metrics", {})
             total_employees = headcount.get("total_employees", 0) or 0
-            turnover = headcount.get("turnover_rate_pct", 0) or 0
+            attrition_rate = (hr.get("attrition_metrics") or {}).get("attrition_rate_pct") or 0
             if total_employees:
                 key_trends.append(f"Headcount: {total_employees} employees")
-            if turnover > 12:
-                risks.append(f"Turnover rate elevated at {turnover:.1f}%")
+            if attrition_rate > 12:
+                risks.append(f"Attrition rate elevated at {attrition_rate:.1f}%")
 
             if not key_trends:
                 key_trends.append("Insufficient historical data for trend analysis")
@@ -797,7 +801,7 @@ class ExecutiveReports:
             cash_flow = fin.get("cash_flow", {})
             net_burn = -(cash_flow.get("net_burn_rate") or 0) or 0
             if net_burn < 0:
-                recommendations.append(f"Review receivables and payables: negative cash flow {self.currency} {net_burn:,.0f}")
+                recommendations.append(f"Review receivables and payables: negative cash flow {self._money(net_burn)}")
 
             mfg = report_data.get("manufacturing", {})
             oee = mfg.get("oee_analysis", {})
@@ -834,7 +838,7 @@ class ExecutiveReports:
             sales = report_data.get("sales", {})
             sales_summary = sales.get("summary", {}) or sales.get("revenue_metrics", {})
             revenue = sales_summary.get("total_revenue", 0)
-            highlights["sales"] = f"Period revenue: {self.currency} {revenue:,.0f}" if revenue else "No sales data available"
+            highlights["sales"] = f"Period revenue: {self._money(revenue)}" if revenue else "No sales data available"
 
             mfg = report_data.get("manufacturing", {})
             oee = mfg.get("oee_analysis", {})
@@ -848,7 +852,8 @@ class ExecutiveReports:
             headcount = hr.get("headcount_metrics", {})
             total_employees = headcount.get("total_employees", 0)
             if total_employees:
-                highlights["hr"] = f"Headcount: {total_employees} (turnover {headcount.get('turnover_rate_pct', 0):.1f}%)"
+                attrition_rate = (hr.get("attrition_metrics") or {}).get("attrition_rate_pct")
+                highlights["hr"] = f"Headcount: {total_employees} (attrition {'n/a' if attrition_rate is None else f'{attrition_rate:.1f}%'})"
             else:
                 highlights["hr"] = "No HR data available"
 
@@ -858,7 +863,7 @@ class ExecutiveReports:
             net_margin = fin_overview.get("net_margin")
             if ytd_profit or net_margin is not None:
                 margin_text = f", net margin {net_margin:.1f}%" if net_margin is not None else ""
-                highlights["finance"] = f"YTD profit: {self.currency} {ytd_profit:,.0f}{margin_text}"
+                highlights["finance"] = f"YTD profit: {self._money(ytd_profit)}{margin_text}"
             else:
                 highlights["finance"] = "No financial data available"
 
@@ -866,7 +871,8 @@ class ExecutiveReports:
             lead_metrics = mkt.get("lead_metrics", {})
             total_leads = lead_metrics.get("total_leads", 0)
             if total_leads:
-                highlights["marketing"] = f"Leads: {total_leads} (conversion {lead_metrics.get('conversion_rate', 0):.1f}%)"
+                conversion = lead_metrics.get("conversion_rate")
+                highlights["marketing"] = f"Leads: {total_leads} (conversion {'n/a' if conversion is None else f'{conversion:.1f}%'})"
             else:
                 highlights["marketing"] = "No marketing data available"
 
@@ -1220,7 +1226,7 @@ class ExecutiveReports:
             if score is not None and score >= 75:
                 achievements.append(f"Strong business health score: {score}/100")
             if ytd_profit > 0:
-                achievements.append(f"YTD profit: {self.currency} {ytd_profit:,.0f}")
+                achievements.append(f"YTD profit: {self._money(ytd_profit)}")
             if net_margin is not None and net_margin >= 15:
                 achievements.append(f"Healthy net margin: {net_margin:.1f}%")
             if oee_score >= 85:
@@ -1233,7 +1239,7 @@ class ExecutiveReports:
             if score is not None and score < 50:
                 challenges.append(f"Business health score low: {score}/100")
             if net_burn < 0:
-                challenges.append(f"Negative cash flow: {self.currency} {net_burn:,.0f}")
+                challenges.append(f"Negative cash flow: {self._money(net_burn)}")
             if oee_score and oee_score < 60:
                 challenges.append(f"Low OEE: {oee_score}%")
             if revenue_growth < -10:
@@ -1254,11 +1260,11 @@ class ExecutiveReports:
 
             executive_summary = f"Business health {score}/100" if score is not None else frappe._("Business health not available")
             if revenue:
-                executive_summary += f" | Revenue: {self.currency} {revenue:,.0f}"
+                executive_summary += f" | Revenue: {self._money(revenue)}"
             if ytd_profit:
-                executive_summary += f" | YTD profit: {self.currency} {ytd_profit:,.0f}"
+                executive_summary += f" | YTD profit: {self._money(ytd_profit)}"
             if net_burn < 0:
-                executive_summary += f" | Negative cash flow: {self.currency} {net_burn:,.0f}"
+                executive_summary += f" | Negative cash flow: {self._money(net_burn)}"
 
             return {
                 "executive_summary": executive_summary,

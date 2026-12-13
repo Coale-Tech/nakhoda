@@ -27,7 +27,8 @@ import RefreshButton from '../components/RefreshButton.vue'
 import RevenueSections from './RevenueSections.vue'
 import CustomerSections from './CustomerSections.vue'
 import { dashboardTitle } from '../helpers/dashboards'
-import { fmtMoney, fmtInt, fmtSigned, asNumber, formatPeriodRange } from '../utils/format'
+import { fmtMoney, formatPeriodRange } from '../utils/format'
+import { atRiskCount, topStripItems, type Trailing12 } from './revenueLogic'
 import { DEFAULT_DATE_RANGES, FISCAL_PERIOD_RANGES, decodeCustomRange } from '../utils/dateRangePresets'
 
 // ── Router ───────────────────────────────────────────────────────────────
@@ -147,48 +148,15 @@ const custCurrency = computed<string | null>(
 )
 /** Revenue and customer metrics in one strip so the cross-domain question
  * ("is revenue down because customers left?") is answered without leaving the tab. */
-const atRiskCount = computed<number | null>(() => {
-  const dist = custSummary.value.churn_risk_distribution as Record<string, number> | undefined
-  return dist ? (dist.High ?? 0) + (dist.Critical ?? 0) : null
-})
-const trailing = computed(
-  () => ((salesData.value?.summary as Record<string, unknown> | undefined)?.trailing_12m ?? null) as
-    { growth_pct?: number | null; basis?: string } | null,
-)
+const atRisk = computed(() => atRiskCount(custSummary.value.churn_risk_distribution as Record<string, number> | undefined))
 // The trailing-12-month figure is the page's one headline growth number. The
 // month-level comparisons cover a part-month and sit, with their basis, in
 // Revenue overview.
-const growthValue = computed(() => {
-  const v = asNumber(trailing.value?.growth_pct)
-  return v === undefined ? null : fmtSigned(v, { unit: '%' })
-})
-
-const topStrip = computed<StatItem[]>(() => {
-  const growth = asNumber(trailing.value?.growth_pct)
-  return [
-    {
-      label: 'Net sales',
-      amount: asNumber(salesSummary.value.total_revenue) ?? null,
-      sublabel: salesData.value?.revenue_basis === 'net_of_tax' ? 'Net of tax' : undefined,
-    },
-    {
-      label: 'Net sales growth, trailing 12 months',
-      value: growthValue.value,
-      sublabel: trailing.value?.basis,
-      tone: growth !== undefined && growth < 0 ? 'neg' : undefined,
-    },
-    {
-      label: 'Gross margin %',
-      percent: asNumber(salesSummary.value.overall_margin) ?? null,
-    },
-    {
-      label: 'Customers at risk',
-      value: atRiskCount.value == null ? null : fmtInt(atRiskCount.value),
-      sublabel: 'High or critical churn risk',
-      tone: (atRiskCount.value ?? 0) > 0 ? 'neg' : undefined,
-    },
-  ]
-})
+const trailing = computed(
+  () => ((salesData.value?.summary as Record<string, unknown> | undefined)?.trailing_12m ?? null) as Trailing12 | null,
+)
+const topStrip = computed<StatItem[]>(() =>
+  topStripItems(salesSummary.value, trailing.value, salesData.value?.revenue_basis, atRisk.value))
 
 /**
  * Full-page "Preparing" only when BOTH halves are warming. Per-group warming
@@ -229,7 +197,6 @@ const descriptorPeriod = computed(() => {
     -->
     <IntelligenceDashboardShell
       :title="dashboardTitle(route.name)"
-      subtitle="Net sales, margin and customer risk across the selected period"
       :unit="descriptorUnit"
       :measure="descriptorMeasure"
       :period="descriptorPeriod"

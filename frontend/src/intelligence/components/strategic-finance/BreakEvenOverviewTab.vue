@@ -14,23 +14,23 @@
     <template v-else>
       <StatStrip :items="stripItems" :currency="currency" />
 
-      <div v-if="curveChartConfig" class="rounded-lg border border-outline-gray-1 bg-card p-5">
+      <div v-if="curveChartConfig" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <SectionHeader variant="caption" title="Revenue and total cost by revenue level" :hint="`${currency}; the lines cross at break-even revenue`" :level="2" />
         <IntelligenceChart class="mt-3 h-64" :config="curveChartConfig" :value-format="formatCurrency" />
       </div>
 
       <div v-if="revenueChartConfig || roceChartConfig" class="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
-        <div v-if="revenueChartConfig" class="rounded-lg border border-outline-gray-1 bg-card p-5">
+        <div v-if="revenueChartConfig" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
           <SectionHeader variant="caption" title="Actual revenue against break-even revenue" :hint="`${currency}; AC actual, PL break-even`" :level="2" />
           <IntelligenceChart class="mt-3 h-64" :config="revenueChartConfig" :value-format="formatCurrency" />
         </div>
-        <div v-if="roceChartConfig" class="rounded-lg border border-outline-gray-1 bg-card p-5">
+        <div v-if="roceChartConfig" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
           <SectionHeader variant="caption" title="Return on capital employed against target" hint="%, annualised; AC actual, PL target" :level="2" />
           <IntelligenceChart class="mt-3 h-64" :config="roceChartConfig" :value-format="(v) => fmtPct(v)" />
         </div>
       </div>
 
-      <div v-if="cashData" class="rounded-lg border border-outline-gray-1 bg-card p-5">
+      <div v-if="cashData" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <SectionHeader variant="caption" title="Cash flow break-even" :hint="`Cash in and cash out over the forecast months, ${currency}`" :level="2" />
         <div class="mt-3 grid grid-cols-2 gap-4 md:grid-cols-4">
           <div>
@@ -57,16 +57,14 @@
         </div>
       </div>
 
-      <div v-if="departments.length" class="overflow-hidden rounded-lg border border-outline-gray-1 bg-card">
-        <div class="border-b border-outline-gray-1 px-5 py-4">
-          <SectionHeader variant="caption" title="Employee break-even by department" :hint="`Payroll cost in ${currency}; orders as counts`" :level="2" />
-          <p v-if="noPayroll" class="mt-1 text-sm text-ink-gray-7">No Salary Slips are posted, so payroll cost, orders needed and coverage are not measured.</p>
-        </div>
-        <div class="grid grid-cols-1 gap-4 p-5 md:grid-cols-2 lg:grid-cols-4">
+      <div v-if="departments.length" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+        <SectionHeader variant="caption" title="Employee break-even by department" :hint="`Payroll cost in ${currency}; orders as counts`" :level="2" />
+        <p v-if="noPayroll" class="mt-1 text-sm text-ink-gray-7">No Salary Slips are posted, so payroll cost, orders needed and coverage are not measured.</p>
+        <div class="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
           <div
             v-for="dept in departments"
             :key="dept.department"
-            class="min-w-0 rounded-lg border border-outline-gray-1 p-4"
+            class="min-w-0"
           >
             <div class="mb-3 flex items-center justify-between gap-2">
               <h3 class="min-w-0 truncate text-sm font-semibold text-ink-gray-9">{{ dept.department }}</h3>
@@ -96,25 +94,23 @@
         </div>
       </div>
 
-      <div v-if="data.roce || data.irr" class="overflow-hidden rounded-lg border border-outline-gray-1 bg-card">
-        <div class="border-b border-outline-gray-1 px-5 py-4">
-          <SectionHeader variant="caption" title="Capital efficiency" :level="2" />
-        </div>
-        <div class="grid grid-cols-1 gap-4 p-5 md:grid-cols-3">
-          <div class="rounded-lg border border-outline-gray-1 p-4">
+      <div v-if="data.roce || data.irr" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+        <SectionHeader variant="caption" title="Capital efficiency" hint="ROCE is EBIT over capital employed, annualised; IRR is from monthly cash flows" :level="2" />
+        <div class="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
+          <div class="min-w-0">
             <p class="text-sm text-ink-gray-7">ROCE (annualised)</p>
-            <p class="tnum mt-1 text-2xl font-bold text-ink-gray-9">{{ percent(data.roce?.roce) }}</p>
+            <p class="tnum mt-1 text-2xl font-semibold text-ink-gray-9">{{ percent(data.roce?.roce) }}</p>
             <p class="tnum mt-1 text-sm text-ink-gray-7">Target: {{ percent(data.roce?.target) }}</p>
             <StatusDot :severity="ragSeverity(data.roce?.rag)" readiness class="mt-2 text-sm" />
           </div>
-          <div class="rounded-lg border border-outline-gray-1 p-4">
+          <div class="min-w-0">
             <p class="text-sm text-ink-gray-7">IRR</p>
-            <p class="tnum mt-1 text-2xl font-bold text-ink-gray-9">{{ percent(data.irr?.irr) }}</p>
+            <p class="tnum mt-1 text-2xl font-semibold text-ink-gray-9">{{ percent(data.irr?.irr) }}</p>
             <p class="mt-1 text-sm text-ink-gray-7">Monthly cash flows</p>
           </div>
-          <div class="rounded-lg border border-outline-gray-1 p-4">
+          <div class="min-w-0">
             <p class="text-sm text-ink-gray-7">Capital employed</p>
-            <p class="tnum mt-1 text-2xl font-bold text-ink-gray-9">{{ formatCurrency(data.roce?.capital_employed) }}</p>
+            <p class="tnum mt-1 text-2xl font-semibold text-ink-gray-9">{{ formatCurrency(data.roce?.capital_employed) }}</p>
             <p class="tnum mt-1 text-sm text-ink-gray-7">EBIT: {{ formatCurrency(data.roce?.ebit) }}</p>
           </div>
         </div>

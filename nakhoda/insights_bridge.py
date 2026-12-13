@@ -21,6 +21,7 @@ Stock APIs used (stock Insights 3.51 export, `/tmp/ups/insights/insights`):
 - `insights.doctype.insights_query_v3` document: `build`
 - `insights.doctype.insights_data_source_v3.ibis_utils.execute_ibis_query`
 - `insights.query_utils.source_tables`
+- `insights.__version__`
 """
 
 from __future__ import annotations
@@ -37,6 +38,13 @@ QUERY = "Insights Query v3"
 # Names a query nobody saved. Stock keys its in-flight set on `doc.name`, so it
 # must be non-empty and must not collide with a stored query's name.
 UNSAVED_QUERY_NAME = "nakhoda-bridge-unsaved"
+
+
+def installed_version() -> str:
+	"""The stock Insights app's own `__version__` (not pip metadata, which a switched checkout leaves stale)."""
+	from insights import __version__
+
+	return __version__
 
 
 def _unsaved_query(operations: list, use_live_connection: bool):

@@ -62,10 +62,10 @@ class MarketingIntelligenceAgent(BaseIntelligenceAgent):
             "campaign_roi_pct": campaign_roi,
             "total_leads": lead_metrics.get("total_leads", 0),
             "qualified_leads": lead_metrics.get("qualified_leads", 0),
-            "lead_conversion_rate": lead_metrics.get("conversion_rate_pct", 0),
+            "lead_conversion_rate": lead_metrics.get("conversion_rate_pct"),
             "pipeline_value": pipeline_metrics.get("total_pipeline_value", 0),
             "pipeline_opportunities": pipeline_metrics.get("total_opportunities", 0),
-            "win_rate_pct": pipeline_metrics.get("win_rate_pct", 0),
+            "win_rate_pct": pipeline_metrics.get("win_rate_pct"),
         }
 
         top_channels = {}
@@ -80,7 +80,7 @@ class MarketingIntelligenceAgent(BaseIntelligenceAgent):
         return {
             "summary": f"Marketing: {key_metrics['active_campaigns']} active campaigns, "
                        f"ROI {campaign_roi if campaign_roi is not None else 'n/a'}%, "
-                       f"{key_metrics['total_leads']} leads ({key_metrics['lead_conversion_rate']}% conversion)",
+                       f"{key_metrics['total_leads']} leads ({key_metrics['lead_conversion_rate'] if key_metrics['lead_conversion_rate'] is not None else 'n/a'}% conversion)",
             "key_metrics": key_metrics,
             "email_metrics": campaign_metrics.get("email_campaign_metrics", {}),
             "top_channels": top_channels,

@@ -33,7 +33,7 @@
           {{ step.label }}
         </p>
         <p class="mt-1 text-sm font-semibold text-ink-gray-9">{{ step.title }}</p>
-        <p v-if="step.detail" class="mt-1 text-xs leading-relaxed text-ink-gray-6">
+        <p v-if="step.detail" class="mt-1 text-sm leading-relaxed text-ink-gray-6">
           {{ step.detail }}
         </p>
       </div>

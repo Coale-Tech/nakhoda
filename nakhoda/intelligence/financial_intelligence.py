@@ -33,7 +33,7 @@ from nakhoda.intelligence.ibis_source import (
     t,
 )
 from nakhoda.intelligence.utils import date_filter_bounds, parse_date_filter
-from nakhoda.intelligence.finance_days import days_outstanding, open_invoice_balances
+from nakhoda.intelligence.finance_days import open_invoice_balances
 from nakhoda.intelligence.shared_metrics import (
     AVG_OVERDUE_BASIS,
     FD_PREFIX,
@@ -639,9 +639,13 @@ class FinancialIntelligence:
         for party_type, name_field in (("Supplier", "supplier_name"), ("Customer", "customer_name")):
             missing = {r["party"] for r in large_transactions if r.get("party_type") == party_type and not r.get("party_name")}
             if missing:
+                party = frappe.qb.DocType(party_type)
                 names = {
                     d["name"]: d[name_field]
-                    for d in frappe.get_all(party_type, filters={"name": ["in", list(missing)]}, fields=["name", name_field])
+                    for d in frappe.qb.from_(party)
+                    .select(party.name, party[name_field])
+                    .where(party.name.isin(list(missing)))
+                    .run(as_dict=True)
                 }
                 for r in large_transactions:
                     if r.get("party_type") == party_type and not r.get("party_name"):
@@ -1135,7 +1139,8 @@ class FinancialIntelligence:
             key=lambda r: bucket_order.get(r.get("bucket", ""), 99),
         )
 
-        dpo = days_outstanding(self.company, "Purchase Invoice", *date_filter_bounds(self.date_filter))
+        # Same trailing-12-month figure as DSO and the Working capital tab, not the page's date filter.
+        dpo = shared_dso(self.company, "Purchase Invoice")["days"]
         current_dpo = round(dpo, 1) if dpo is not None else None
 
         avg_age_agg = pi.aggregate(
@@ -1246,14 +1251,15 @@ class FinancialIntelligence:
         )
         fx_payables = self._rows(fx_pay_agg)
 
-        # Current exchange rates from Currency Exchange (latest <= today)
+        # Current exchange rates from Currency Exchange (latest <= today); the row's date is kept and shown.
         currencies = {r["currency"] for r in fx_receivables} | {p["currency"] for p in fx_payables}
         current_rates: dict[str, float] = {}
+        rate_dates: dict[str, str] = {}
         for cur in currencies:
             CurrencyExchange = frappe.qb.DocType("Currency Exchange")
             rows = (
                 frappe.qb.from_(CurrencyExchange)
-                .select(CurrencyExchange.exchange_rate)
+                .select(CurrencyExchange.exchange_rate, CurrencyExchange.date)
                 .where(
                     (CurrencyExchange.from_currency == cur)
                     & (CurrencyExchange.to_currency == base)
@@ -1265,63 +1271,45 @@ class FinancialIntelligence:
             )
             if rows and rows[0].exchange_rate is not None:
                 current_rates[cur] = float(rows[0].exchange_rate)
+                rate_dates[cur] = str(rows[0].date)
 
-        total_rec_foreign = 0.0
-        total_rec_base = 0.0
-        total_unrealized_ar = 0.0
-        for r in fx_receivables:
-            r["outstanding_foreign"] = float(r.get("outstanding_foreign") or 0)
-            r["outstanding_base"] = float(r.get("outstanding_base") or 0)
-            r["avg_rate"] = float(r.get("avg_rate") or 0)
-            cur = current_rates.get(r["currency"], r["avg_rate"])
-            r["current_rate"] = cur
-            r["current_value"] = r["outstanding_foreign"] * cur
-            r["unrealized_gain_loss"] = r["current_value"] - r["outstanding_base"]
-            total_rec_foreign += r["outstanding_foreign"]
-            total_rec_base += r["outstanding_base"]
-            total_unrealized_ar += r["unrealized_gain_loss"]
+        _, total_unrealized_ar = _revalue(fx_receivables, current_rates, rate_dates)
+        _, total_unrealized_ap = _revalue(fx_payables, current_rates, rate_dates)
+        # One basis for every exposure figure: the open foreign balance at the current rate.
+        total_rec_base = _current_base_total(fx_receivables)
+        total_pay_base = _current_base_total(fx_payables)
 
-        total_pay_foreign = 0.0
-        total_pay_base = 0.0
-        total_unrealized_ap = 0.0
-        for p in fx_payables:
-            p["outstanding_foreign"] = float(p.get("outstanding_foreign") or 0)
-            p["outstanding_base"] = float(p.get("outstanding_base") or 0)
-            p["avg_rate"] = float(p.get("avg_rate") or 0)
-            cur = current_rates.get(p["currency"], p["avg_rate"])
-            p["current_rate"] = cur
-            p["current_value"] = p["outstanding_foreign"] * cur
-            p["unrealized_gain_loss"] = p["current_value"] - p["outstanding_base"]
-            total_pay_foreign += p["outstanding_foreign"]
-            total_pay_base += p["outstanding_base"]
-            total_unrealized_ap += p["unrealized_gain_loss"]
-
-        net_exposure: dict[str, dict[str, float]] = {}
+        net_exposure: dict[str, dict[str, Any]] = {}
         for r in fx_receivables:
             net_exposure.setdefault(
                 r["currency"],
-                {"receivable": 0.0, "payable": 0.0, "current_rate": r.get("current_rate", 0.0)},
+                {"receivable": 0.0, "payable": 0.0, "current_rate": r["current_rate"], "rate_date": r["rate_date"]},
             )
             net_exposure[r["currency"]]["receivable"] = r["outstanding_foreign"]
         for p in fx_payables:
             net_exposure.setdefault(
                 p["currency"],
-                {"receivable": 0.0, "payable": 0.0, "current_rate": p.get("current_rate", 0.0)},
+                {"receivable": 0.0, "payable": 0.0, "current_rate": p["current_rate"], "rate_date": p["rate_date"]},
             )
             net_exposure[p["currency"]]["payable"] = p["outstanding_foreign"]
 
         exposure_summary = []
         for currency, data in net_exposure.items():
             net = data["receivable"] - data["payable"]
+            rate = data["current_rate"]
             exposure_summary.append({
                 "currency": currency,
                 "receivable": data["receivable"],
                 "payable": data["payable"],
                 "net_exposure": net,
-                "current_rate": data["current_rate"],
-                "net_exposure_base": net * data["current_rate"],
+                "current_rate": rate,
+                "rate_date": data["rate_date"],
+                "net_exposure_base": net * rate if rate is not None else None,
                 "position": "Long" if net > 0 else "Short",
             })
+        # A currency with no Currency Exchange rate is unmeasured, not a zero gain.
+        unrated = sorted(currencies - set(current_rates))
+        measured = not currencies or bool(current_rates)
 
         # At-risk invoices: large forex exposure nearing due date, top 20 by amount
         at_risk_si = (
@@ -1402,13 +1390,49 @@ class FinancialIntelligence:
             "exposure_summary": exposure_summary,
             "total_receivable_base": total_rec_base,
             "total_payable_base": total_pay_base,
-            "net_exposure_base": total_rec_base - total_pay_base,
-            "total_unrealized_ar": round(total_unrealized_ar, 2),
-            "total_unrealized_ap": round(total_unrealized_ap, 2),
-            "net_unrealized": round(total_unrealized_ar - total_unrealized_ap, 2),
+            "net_exposure_base": None if total_rec_base is None or total_pay_base is None else total_rec_base - total_pay_base,
+            "total_unrealized_ar": round(total_unrealized_ar, 2) if measured else None,
+            "total_unrealized_ap": round(total_unrealized_ap, 2) if measured else None,
+            "net_unrealized": round(total_unrealized_ar - total_unrealized_ap, 2) if measured else None,
+            "rate_basis": (
+                "Latest Currency Exchange rate on or before today, per currency (rate_date on each row). "
+                "total_receivable_base, total_payable_base and net_exposure_base are open foreign balances valued at "
+                "that current rate, not at the invoice-date rates; currencies without a rate are left out "
+                "(see unrated_currencies)"
+            ),
+            "rates_as_of": min(rate_dates.values()) if rate_dates else None,
+            "unrated_currencies": unrated,
             "at_risk_invoices": at_risk_invoices,
             "realized_forex_trend": realized_rows,
         }
+
+
+def _current_base_total(rows: list[dict[str, Any]]) -> float | None:
+    """Sum of `current_value` (set by `_revalue`) over the rated currencies; 0.0 with no rows, None when none has a rate."""
+    if not rows:
+        return 0.0
+    values = [r["current_value"] for r in rows if r["current_value"] is not None]
+    return sum(values) if values else None
+
+
+def _revalue(rows: list[dict[str, Any]], rates: dict[str, float], rate_dates: dict[str, str]) -> tuple[float, float]:
+    """Revalue open foreign balances at `rates` (in place). Returns (base total at the invoice rates, unrealised gain or loss).
+
+    A currency with no rate keeps `current_rate`, `current_value` and `unrealized_gain_loss` at None and adds nothing to the gain.
+    """
+    base_total = gain = 0.0
+    for r in rows:
+        r["outstanding_foreign"] = float(r.get("outstanding_foreign") or 0)
+        r["outstanding_base"] = float(r.get("outstanding_base") or 0)
+        r["avg_rate"] = float(r.get("avg_rate") or 0)
+        rate = rates.get(r["currency"])
+        r["current_rate"] = rate
+        r["rate_date"] = rate_dates.get(r["currency"])
+        r["current_value"] = r["outstanding_foreign"] * rate if rate is not None else None
+        r["unrealized_gain_loss"] = r["current_value"] - r["outstanding_base"] if rate is not None else None
+        base_total += r["outstanding_base"]
+        gain += r["unrealized_gain_loss"] or 0.0
+    return base_total, gain
 
 
 def _year_back(iso: str) -> str:

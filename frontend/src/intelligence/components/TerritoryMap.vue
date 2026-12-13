@@ -57,9 +57,9 @@ const sortedUnmapped = computed(() =>
 
 <template>
   <div class="flex flex-col">
-    <div class="flex items-center justify-between gap-2 px-3 py-2">
+    <div class="flex items-center justify-between gap-2 pb-3">
       <h3 class="text-sm font-medium text-ink-gray-8">
-        {{ metric }} by {{ currentView === "india" ? "Indian state" : "country" }}, ranked
+        {{ metric }} by {{ currentView === "india" ? "Indian state" : "country" }}, ranked<template v-if="!expanded && ranked.length > TOP_N">; top {{ TOP_N }} of {{ ranked.length }}</template>
       </h3>
       <button
         v-if="currentView === 'india'"
@@ -85,9 +85,9 @@ const sortedUnmapped = computed(() =>
       :label="`${metric} by ${currentView === 'india' ? 'Indian state' : 'country'}, ranked`"
       :style="{ height: `${Math.max(300, shown.length * ROW_PX)}px` }"
     />
-    <p v-else class="px-3 py-10 text-center text-sm text-ink-gray-6">No territory data to rank.</p>
+    <p v-else class="py-10 text-center text-sm text-ink-gray-6">No customer in this period has a territory, so there is nothing to rank.</p>
     <ShowAllToggle :total="ranked.length" :expanded="expanded" @toggle="expanded = !expanded" />
-    <div v-if="sortedUnmapped.length" class="border-t border-outline-gray-1 px-3 py-2">
+    <div v-if="sortedUnmapped.length" class="border-t border-outline-gray-1 pt-3">
       <p class="mb-1 text-sm font-medium text-ink-gray-7">
         Without a parent territory ({{ sortedUnmapped.length }})
       </p>

@@ -156,8 +156,13 @@ def enabled_servers(space: str | None) -> list[Any]:
 	plugin path and behave exactly as it did before Phase 6."""
 	if not space:
 		return []
-	names = frappe.get_all(
-		"Nakhoda MCP Server", filters={"space": space, "enabled": 1}, pluck="name", order_by="creation asc"
+	server = frappe.qb.DocType("Nakhoda MCP Server")
+	names = (
+		frappe.qb.from_(server)
+		.select(server.name)
+		.where((server.space == space) & (server.enabled == 1))
+		.orderby(server.creation)
+		.run(pluck="name")
 	)
 	return [frappe.get_doc("Nakhoda MCP Server", name) for name in names]
 

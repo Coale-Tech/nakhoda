@@ -53,9 +53,9 @@
         </details>
 
         <template v-if="businessHealth.overall_score != null" #figure>
-          <div class="flex min-w-56 flex-col gap-3 rounded-lg border border-outline-gray-1 bg-card px-6 py-5">
+          <div class="flex min-w-56 flex-col gap-3 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <span class="text-sm font-medium text-ink-gray-7">Health score, 0 to 100</span>
-            <span class="tnum text-5xl font-medium leading-none tracking-[-0.03em] text-ink-gray-9">
+            <span class="tnum text-2xl font-semibold leading-none text-ink-gray-9">
               {{ fmtInt(businessHealth.overall_score) }}
             </span>
             <div class="h-1 overflow-hidden rounded-full bg-surface-gray-2" aria-hidden="true">
@@ -83,13 +83,13 @@
           </div>
         </template>
         <template v-if="revenueTrendData.length > 1" #chart-actions>
-          <button type="button" class="text-sm font-medium text-accent-strong underline underline-offset-2" @click="openExecDrill('Revenue')">
+          <button type="button" class="text-sm font-medium text-accent-strong underline underline-offset-2" @click="openExecDrill('Revenue', 'revenue_invoices')">
             See the invoices
           </button>
         </template>
 
         <template #panels>
-          <section class="flex min-w-0 flex-col gap-3 rounded-lg border border-outline-gray-1 bg-card p-5">
+          <section class="flex min-w-0 flex-col gap-3 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <SectionHeader
               title="Health score by department, 0 to 100"
               variant="caption"
@@ -98,9 +98,9 @@
             />
             <ul v-if="departmentRows.length" class="divide-y divide-outline-gray-1">
               <li v-for="row in departmentRows" :key="row.key">
-                <RouterLink :to="row.to" class="flex min-h-9 items-center gap-3 py-2 text-sm hover:bg-surface-gray-1">
+                <RouterLink :to="row.to" class="flex min-h-11 items-center gap-3 py-2 text-sm hover:bg-surface-gray-1">
                   <StatusDot :severity="row.severity" dot-only />
-                  <span class="min-w-0 flex-1 truncate text-ink-gray-9">{{ row.label }}</span>
+                  <span class="min-w-0 flex-1 truncate text-ink-gray-9" :title="row.label">{{ row.label }}</span>
                   <span class="relative h-2 w-24 shrink-0 bg-surface-gray-2" aria-hidden="true">
                     <span class="absolute inset-y-0 left-0 bg-accent" :style="{ width: `${row.width}%` }" />
                     <span class="absolute inset-y-0 left-[80%] w-px bg-ink-gray-9" />
@@ -110,11 +110,11 @@
               </li>
             </ul>
             <p v-else class="text-sm text-ink-gray-7">
-              {{ businessHealth.coverage?.summary || data?.restricted_note || 'The health score is a composite of all departments and needs access to every one of them.' }}
+              {{ businessHealth.coverage?.summary || data?.restricted_note || 'Not measured' }}
             </p>
           </section>
 
-          <section class="flex min-w-0 flex-col gap-3 rounded-lg border border-outline-gray-1 bg-card p-5">
+          <section class="flex min-w-0 flex-col gap-3 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <SectionHeader title="Other metrics on target" variant="caption" :level="3" />
             <ul v-if="strengths.length" class="divide-y divide-outline-gray-1">
               <li v-for="item in strengths" :key="item.key" class="flex items-baseline gap-3 py-2 text-sm">
@@ -122,10 +122,10 @@
                 <span class="tnum font-semibold text-ink-gray-9">{{ item.value }}</span>
               </li>
             </ul>
-            <p v-else class="text-sm text-ink-gray-7">No other metric is on target yet.</p>
+            <p v-else class="text-sm text-ink-gray-7">{{ stripKpis.length || departmentRows.length ? 'No other metric is on target yet.' : NO_VALUE }}</p>
           </section>
 
-          <section class="flex min-w-0 flex-col gap-3 rounded-lg border border-outline-gray-1 bg-card p-5">
+          <section class="flex min-w-0 flex-col gap-3 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <SectionHeader title="Customers" variant="caption" :level="3" />
             <ul v-if="customerRows.length" class="divide-y divide-outline-gray-1">
               <li v-for="kpi in customerRows" :key="kpi.label" class="flex items-center gap-3 py-2 text-sm">
@@ -140,15 +140,15 @@
             </RouterLink>
           </section>
 
-          <section class="flex min-w-0 flex-col gap-3 rounded-lg border border-outline-gray-1 bg-card p-5">
+          <section class="flex min-w-0 flex-col gap-3 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <SectionHeader title="Operations and people" variant="caption" :level="3" />
             <ul v-if="operationRows.length" class="divide-y divide-outline-gray-1">
               <li v-for="kpi in operationRows" :key="kpi.label" class="text-sm">
                 <button
-                  v-if="getExecMetric(kpi.label)"
+                  v-if="kpi.key && EXEC_DRILL_BY_KPI_KEY[kpi.key]"
                   type="button"
-                  class="flex min-h-9 w-full items-center gap-3 py-2 text-left hover:bg-surface-gray-1"
-                  @click="openExecDrill(kpi.label)"
+                  class="flex min-h-11 w-full items-center gap-3 py-2 text-left hover:bg-surface-gray-1"
+                  @click="openExecDrill(kpi.label, EXEC_DRILL_BY_KPI_KEY[kpi.key as string])"
                 >
                   <StatusDot :severity="ragSeverity(kpi.rag_status)" dot-only />
                   <span class="min-w-0 flex-1 text-ink-gray-7">{{ kpi.label }}</span>
@@ -219,10 +219,12 @@ import { fmtInt, fmtMoney, fmtPct, fmtSigned, formatCount, NO_VALUE } from '../u
 
 /** One KPI leaf produced by `_kpi()` (executive_intelligence.py). */
 interface ExecutiveKpi {
+  /** Set by `validRows` from the payload key; not sent by the server. */
+  key?: string
   label: string
   value: number | null
   format: string
-  target?: number
+  target?: number | null
   rag_status?: 'green' | 'amber' | 'red'
   variance_pct?: number
   variance_points?: number
@@ -305,23 +307,13 @@ const router = useRouter()
 const EXEC_ENDPOINT = 'nakhoda.api.intelligence.executive.get_executive_detail'
 const drillDown = useDrillDown()
 
-const EXEC_DRILLABLE_METRICS: Record<string, (label: string) => boolean> = {
-  'revenue_invoices': (label) => /Revenue|Sales/i.test(label),
-  'open_orders': (label) => /Open Orders|Sales Orders/i.test(label),
-  'active_employees': (label) => /Employees|Headcount/i.test(label),
-  'open_pos': (label) => /Purchase Orders|Open PO/i.test(label),
+/** KPI key in the payload -> the detail metric its rows come from. Keyed by id, not matched on the label. */
+const EXEC_DRILL_BY_KPI_KEY: Record<string, string> = {
+  headcount: 'active_employees',
 }
 
-function getExecMetric(label: string): string | null {
-  for (const [metric, test] of Object.entries(EXEC_DRILLABLE_METRICS)) {
-    if (test(label)) return metric
-  }
-  return null
-}
-
-function openExecDrill(label: string) {
-  const metric = getExecMetric(label)
-  if (metric) drillDown.open(EXEC_ENDPOINT, label, { metric })
+function openExecDrill(title: string, metric: string) {
+  drillDown.open(EXEC_ENDPOINT, title, { metric })
 }
 
 const selectedPeriod = ref('YTD')
@@ -478,13 +470,14 @@ const measureLine = computed(() => `Health score, key metrics and revenue in ${c
 const periodLine = computed(() => {
   const d = data.value
   const range = d?.period_start && d?.period_end ? `${d.period_start}..${d.period_end}` : selectedPeriod.value
-  return stripKpis.value.length ? `${range}, AC and PL (targets)` : range
+  return stripKpis.value.length ? `${range}, actual and plan (targets)` : range
 })
 const SOURCES = ['GL Entry', 'Sales Invoice', 'Stock Ledger Entry', 'Purchase Order', 'Employee', 'Work Order']
 const footnote = computed(() =>
   [
     'Health score is the weighted mean of department scores, 0 to 100: Finance 25%, Sales 20%, Customers 15%, Operations 12%, People 10%, Manufacturing 10%, Risk 8%. A department averages its metrics, scoring green 100, amber 70 and red 30.',
     'Revenue excludes tax and is net of credit notes.',
+    'Targets are built-in defaults of this dashboard, not set by the company.',
     hasPy.value ? 'Prior year is the same days one year earlier.' : '',
     hasPlan.value ? 'Plan is the submitted Budgets on income accounts, spread over the same days.' : '',
     partialCoverage.value ? `${partialCoverage.value}.` : '',
@@ -529,9 +522,9 @@ const departmentRows = computed(() =>
 
 /** KPI leaves that hold a real figure (no error, no missing value). */
 function validRows(block: KpiBlock | undefined, skipGreen = false): ExecutiveKpi[] {
-  return Object.values(block ?? {}).filter(
-    (k): k is ExecutiveKpi => !!k && typeof k === 'object' && !k.error && k.value != null && !(skipGreen && k.rag_status === 'green'),
-  )
+  return Object.entries(block ?? {})
+    .filter(([, k]) => !!k && typeof k === 'object' && !(k as ExecutiveKpi).error && (k as ExecutiveKpi).value != null && !(skipGreen && (k as ExecutiveKpi).rag_status === 'green'))
+    .map(([key, k]) => ({ ...(k as ExecutiveKpi), key }))
 }
 const customerRows = computed(() => (blockOk('customer') ? validRows(kpis.value.customer) : []))
 const operationRows = computed(() => [

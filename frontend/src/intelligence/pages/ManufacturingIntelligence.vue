@@ -7,7 +7,15 @@ import { useRoute } from 'vue-router'
 import { List, ListCell, ListHeader, ListHeaderCell, ListRow, ListRows } from 'frappe-ui/list'
 import { apiCall } from '../helpers/api'
 import { useIntelligenceDashboard } from '../composables/useIntelligenceDashboard'
-import { scoreSeverity, prioritySeverity, type Severity } from '../utils/status'
+import { prioritySeverity, type Severity } from '../utils/status'
+import {
+  OEE_BENCHMARK_PCT,
+  OVERLOAD_PCT,
+  oeeTone,
+  utilizationLabel,
+  utilizationSeverity,
+  visibleTabs,
+} from './manufacturingLogic'
 import { formatCount, formatPercent, fmtSigned, NO_VALUE } from '../utils/format'
 import { dashboardTitle } from '../helpers/dashboards'
 import { useDrillDown } from '../composables/useDrillDown'
@@ -26,6 +34,7 @@ import OverviewTemplate from '../components/OverviewTemplate.vue'
 import TabActions from '../components/TabActions.vue'
 import IntelligenceChart from '../components/IntelligenceChart.vue'
 import type { AxisChartConfig } from '../utils/chartConfig'
+import { rankingHint } from '../components/financial/ranking'
 
 // ─── Payload interfaces (confirmed against insights/ml/manufacturing_intelligence.py) ───
 
@@ -170,11 +179,6 @@ interface ProductionForecastData {
   error?: string
 }
 
-/** OEE benchmark. It judges OEE only: completion, efficiency and capacity have their own references. */
-const OEE_BENCHMARK_PCT = 85
-const OEE_WARN_PCT = 65
-/** Utilization at or above this is overload; below it is the normal operating range. */
-const OVERLOAD_PCT = 90
 
 const route = useRoute()
 const drillDown = useDrillDown()
@@ -201,23 +205,8 @@ const {
   })
 
 const tabIndex = ref(0)
-const ALL_TABS = [
-  { id: 'overview', label: 'Overview' },
-  { id: 'oee', label: 'OEE analysis' },
-  { id: 'capacity', label: 'Capacity' },
-  { id: 'forecast', label: 'Production forecast' },
-  { id: 'recommendations', label: 'Recommendations' },
-]
 const noWorkOrders = computed(() => data.value?.production_metrics?.total_work_orders === 0)
-// With no Work Orders the OEE, capacity and forecast tabs have nothing to show but
-// "not measured", which the Overview already says once. Recommendations stay while there are any.
-const tabs = computed(() =>
-  ALL_TABS.filter((t) =>
-    noWorkOrders.value
-      ? t.id === 'overview' || (t.id === 'recommendations' && (data.value?.recommendations?.length ?? 0) > 0)
-      : true,
-  ).map((t, value) => ({ ...t, value })),
-)
+const tabs = computed(() => visibleTabs(noWorkOrders.value, data.value?.recommendations?.length ?? 0))
 watch(() => tabs.value.length, (n) => { if (tabIndex.value >= n) tabIndex.value = 0 })
 const activeTab = computed(() => tabs.value[tabIndex.value]?.id ?? 'overview')
 const tabBriefs = computed(() => data.value?.tab_briefs ?? {})
@@ -302,34 +291,15 @@ const monthlyTrend = computed<MonthlyTrendRow[]>(() =>
 const unitLabel = computed(() => data.value?.companies?.join(', ') || undefined)
 const periodLabel = computed(() => {
   const d = data.value
-  return d?.period_start && d?.period_end ? `${d.period_start}..${d.period_end} PL and AC` : `${d?.period ?? 'YTD'} PL and AC`
+  return d?.period_start && d?.period_end ? `${d.period_start}..${d.period_end}, plan and actual` : `${d?.period ?? 'YTD'}, plan and actual`
 })
 const SOURCES = ['ERPNext Work Order', 'ERPNext Job Card', 'ERPNext Workstation', 'ERPNext Material Request']
 const FOOTNOTE =
-  `Quantities are in Work Order units. OEE = availability x performance x quality. Utilization = worked hours / available hours; ${OVERLOAD_PCT}% and above is overload.`
+  `Quantities are in Work Order units. OEE = availability x performance x quality, against the default benchmark of this dashboard (${OEE_BENCHMARK_PCT}%). Utilization = worked hours / available hours; ${OVERLOAD_PCT}% and above is overload (a limit set in this dashboard, not read from ERPNext).`
 const retrieved = computed(() => data.value?.generated_at?.slice(0, 10) ?? '')
 
 // ─── Overview: strip, quantity chart, variance chart ───
 
-/** OEE is judged against its own benchmark; no other measure borrows it. */
-function oeeSeverity(score: number | undefined): Severity {
-  return scoreSeverity(score, { good: OEE_BENCHMARK_PCT, warn: OEE_WARN_PCT, higherIsBetter: true })
-}
-
-function oeeTone(score: number | undefined): StatItem['tone'] {
-  const sev = oeeSeverity(score)
-  return sev === 'high' || sev === 'critical' ? 'neg' : sev === 'medium' ? 'warn' : sev === 'low' ? 'pos' : undefined
-}
-
-/** Red only for overload. The operating range and headroom are not good or bad, so they carry no colour. */
-function utilizationSeverity(pct: number | null | undefined): Severity {
-  return pct !== undefined && pct !== null && !Number.isNaN(pct) && pct >= OVERLOAD_PCT ? 'critical' : 'none'
-}
-
-function utilizationLabel(pct: number | null | undefined): string {
-  if (pct === undefined || pct === null || Number.isNaN(pct)) return 'Not measured'
-  return pct >= OVERLOAD_PCT ? 'Overloaded' : 'Within capacity'
-}
 
 const kpis = computed<StatItem[]>(() => {
   const pm = productionMetrics.value
@@ -455,6 +425,10 @@ const workstationRows = computed(() =>
     .filter((ws) => ws.worked_hours != null)
     .sort((a, b) => (b.worked_hours ?? 0) - (a.worked_hours ?? 0))
     .slice(0, 15),
+)
+const workstationTotal = computed(() => workstationPerformance.value.filter((ws) => ws.worked_hours != null).length)
+const workstationHint = computed(() =>
+  rankingHint(`Hours, longest first, ${formatCount(workstationJobs.value)} jobs, ${periodLabel.value}`, workstationTotal.value, 15, false),
 )
 const workstationJobs = computed(() => workstationPerformance.value.reduce((n, ws) => n + (ws.job_count ?? 0), 0))
 const workstationChartConfig = computed<AxisChartConfig>(() => ({
@@ -583,7 +557,7 @@ onMounted(() => {
           :exceptions="setupItems"
           exceptions-title="Not measured yet"
           chart-title="Production quantity by month"
-          :chart-hint="`Quantity in units, PL and AC, ${periodLabel}`"
+          :chart-hint="`Quantity in units, ${periodLabel}`"
           :empty="noWorkOrders"
           :sources="SOURCES"
           :footnote="FOOTNOTE"
@@ -601,16 +575,16 @@ onMounted(() => {
                 'Complete it with a Manufacture stock entry',
                 'Set available hours on each workstation',
               ]"
-              :action="{ label: 'Open Work Orders in ERPNext', href: '/app/work-order' }"
+              :action="{ label: 'Open work orders in ERPNext', href: '/app/work-order' }"
             />
           </template>
           <template v-if="monthlyTrend.length > 0" #chart>
             <IntelligenceChart class="h-72" :config="productionChartConfig" />
-            <p class="text-xs text-ink-gray-7">Actual minus plan, dPL in units</p>
+            <p class="text-sm text-ink-gray-7">Actual minus plan, dPL in units</p>
             <IntelligenceChart class="h-40" :config="planVarianceChartConfig" :value-format="signedUnits" />
           </template>
           <template #panels>
-            <section class="min-w-0 space-y-3 lg:col-span-2">
+            <section class="min-w-0 space-y-3 lg:col-span-2" aria-label="Work orders and requests">
               <SectionHeader title="Work orders and requests" hint="Counts. Open a figure for its records." :level="2" />
               <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <KpiCard
@@ -619,7 +593,7 @@ onMounted(() => {
                   :value="productionMetrics.completed_orders"
                   :sublabel="`of ${formatCount(productionMetrics.total_work_orders)}`"
                   :clickable="true"
-                  @click="drillDown.open(MFG_ENDPOINT, 'Work Orders', { metric: 'completed_work_orders' })"
+                  @click="drillDown.open(MFG_ENDPOINT, 'Work orders', { metric: 'completed_work_orders' })"
                 />
                 <KpiCard
                   label="Pending material requests"
@@ -628,7 +602,7 @@ onMounted(() => {
                   :severity="(productionMetrics.pending_material_requests ?? 0) > 0 ? 'medium' : undefined"
                   sublabel="Awaiting action"
                   :clickable="true"
-                  @click="drillDown.open(MFG_ENDPOINT, 'Pending Material Requests', { metric: 'material_requests' })"
+                  @click="drillDown.open(MFG_ENDPOINT, 'Pending material requests', { metric: 'material_requests' })"
                 />
                 <KpiCard
                   label="Efficiency"
@@ -645,10 +619,10 @@ onMounted(() => {
           <InsightBanner :brief="tabBriefs.oee ?? verdict" />
           <TabActions :actions="tabBriefs.oee?.actions" />
           <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4">
+            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <SectionHeader
                 title="OEE and its components"
-                :hint="`%, one scale, benchmark ${OEE_BENCHMARK_PCT}%, ${periodLabel}`"
+                :hint="`%, one scale, default benchmark of this dashboard ${OEE_BENCHMARK_PCT}%, ${periodLabel}`"
                 variant="caption"
                 :level="2"
               />
@@ -674,10 +648,10 @@ onMounted(() => {
               <p v-if="oeeAnalysis.oee_data_note" class="mt-3 text-sm text-ink-gray-7">{{ oeeAnalysis.oee_data_note }}</p>
             </section>
 
-            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4">
+            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <SectionHeader
                 title="Worked hours by workstation"
-                :hint="`Hours, longest first, ${formatCount(workstationJobs)} jobs, ${periodLabel}`"
+                :hint="workstationHint"
                 variant="caption"
                 :level="2"
               />
@@ -700,7 +674,7 @@ onMounted(() => {
           <InsightBanner :brief="tabBriefs.capacity ?? verdict" />
           <TabActions :actions="tabBriefs.capacity?.actions" />
           <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4">
+            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <SectionHeader
                 title="Capacity used"
                 :hint="`%, overload limit ${OVERLOAD_PCT}%, ${periodLabel}`"
@@ -719,8 +693,9 @@ onMounted(() => {
                   :aria-label="`Capacity used ${formatPercent(utilizationPct)}, overload limit ${OVERLOAD_PCT}%`"
                 >
                   <div
+                    v-if="utilizationPct != null"
                     class="h-1.5 rounded-full bg-ink-gray-8"
-                    :style="{ width: Math.min(Math.max(utilizationPct ?? 0, 0), 100) + '%' }"
+                    :style="{ width: Math.min(Math.max(utilizationPct, 0), 100) + '%' }"
                   />
                   <div
                     class="absolute -top-1 h-3.5 w-px bg-ink-gray-9"
@@ -728,7 +703,7 @@ onMounted(() => {
                     aria-hidden="true"
                   />
                 </div>
-                <div class="tnum relative h-4 text-xs text-ink-gray-7">
+                <div class="tnum relative h-5 text-sm text-ink-gray-7">
                   <span class="absolute left-0">0%</span>
                   <span class="absolute -translate-x-1/2" :style="{ left: OVERLOAD_PCT + '%' }">{{ OVERLOAD_PCT }}%</span>
                   <span class="absolute right-0">100%</span>
@@ -739,7 +714,7 @@ onMounted(() => {
               </div>
             </section>
 
-            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4">
+            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <SectionHeader
                 title="Bottlenecks by workstation"
                 :hint="`Load in % of capacity, heaviest first, overload limit ${OVERLOAD_PCT}%`"
@@ -768,10 +743,10 @@ onMounted(() => {
           <InsightBanner :brief="tabBriefs.forecast ?? verdict" />
           <TabActions :actions="tabBriefs.forecast?.actions" />
           <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4">
+            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <SectionHeader
                 title="Production quantity by month"
-                hint="Quantity in units, AC last six months and FC next three"
+                hint="Quantity in units, actual last six months and forecast next three"
                 variant="caption"
                 :level="2"
               />
@@ -786,7 +761,7 @@ onMounted(() => {
               </p>
             </section>
 
-            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4">
+            <section class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <SectionHeader title="Forecast basis" hint="Linear trend over the last six months" variant="caption" :level="2" />
               <dl v-if="forecastFacts.length" class="mt-4">
                 <div
@@ -810,7 +785,7 @@ onMounted(() => {
                   sublabel="Units"
                   variant="tile"
                   :clickable="true"
-                  @click="drillDown.open(MFG_ENDPOINT, 'Total Production Qty', { metric: 'completed_work_orders' })"
+                  @click="drillDown.open(MFG_ENDPOINT, 'Total production quantity', { metric: 'completed_work_orders' })"
                 />
               </div>
             </section>
@@ -820,12 +795,13 @@ onMounted(() => {
         <div v-if="activeTab === 'recommendations'" class="flex min-w-0 flex-col gap-6">
           <InsightBanner :brief="tabBriefs.recommendations ?? verdict" />
           <TabActions :actions="tabBriefs.recommendations?.actions" />
-          <div v-if="recommendations.length > 0" class="overflow-x-auto">
+          <div v-if="recommendations.length > 0" class="min-w-0 overflow-x-auto rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
             <List
-              class="list-row-px-3 min-w-[48rem] rounded-lg border border-outline-gray-1 bg-card text-sm"
+              aria-label="Recommendations"
+              class="list-row-px-3 min-w-[48rem] text-sm"
               :columns="mfgRecsTracks"
             >
-              <ListHeader class="[&>*]:text-ink-gray-7">
+              <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                 <ListHeaderCell v-for="column in mfgRecsColumns" :key="column.key">{{ column.label }}</ListHeaderCell>
               </ListHeader>
               <ListRows :items="mfgRecRows" row-key="key">
@@ -851,7 +827,7 @@ onMounted(() => {
           <p v-else class="text-sm text-ink-gray-7">No recommendations available. Refresh to generate insights.</p>
         </div>
 
-        <p v-if="activeTab !== 'overview'" class="tnum text-xs text-ink-gray-7">
+        <p v-if="activeTab !== 'overview'" class="tnum text-sm text-ink-gray-7">
           Source: {{ SOURCES.join('; ') }}. {{ FOOTNOTE }}<template v-if="retrieved"> Retrieved {{ retrieved }}.</template>
         </p>
       </div>

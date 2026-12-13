@@ -307,11 +307,11 @@ class MarketingIntelligence:
                     "total_opportunities": 0,
                     "total_pipeline_value": 0,
                     "total_weighted_value": 0,
-                    "average_deal_size": 0,
-                    "conversion_rate_pct": 0,
+                    "average_deal_size": None,
+                    "conversion_rate_pct": None,
                     "won_opportunities": 0,
                     "won_value": 0,
-                    "win_rate_pct": 0,
+                    "win_rate_pct": None,
                     "status_breakdown": {},
                     "stage_breakdown": {},
                     "stage_values": {},
@@ -324,7 +324,7 @@ class MarketingIntelligence:
                     default=0.0,
                 )
             )
-            avg_deal = total_value / total_opps if total_opps else 0
+            avg_deal = total_value / total_opps if total_opps else None
 
             # Status / stage breakdown. `status` and `sales_stage` are
             # both coalesced to a literal "Unset" so the breakdown dicts
@@ -367,7 +367,7 @@ class MarketingIntelligence:
             # every Open row, which was obviously wrong. Use the
             # authoritative status.
             won_count = int(status_breakdown.get("Converted", 0))
-            conversion_rate = round((won_count / total_opps * 100), 2) if total_opps else 0
+            conversion_rate = round((won_count / total_opps * 100), 2) if total_opps else None
             win_rate = conversion_rate  # alias, marketing_agent reads it
 
             # weighted_amount was the legacy "opportunity_amount *
@@ -380,7 +380,7 @@ class MarketingIntelligence:
                 "total_opportunities": total_opps,
                 "total_pipeline_value": round(total_value, 2),
                 "total_weighted_value": round(total_weighted, 2),
-                "average_deal_size": round(avg_deal, 2),
+                "average_deal_size": None if avg_deal is None else round(avg_deal, 2),
                 "conversion_rate_pct": conversion_rate,
                 "win_rate_pct": win_rate,
                 "won_opportunities": won_count,
@@ -390,9 +390,9 @@ class MarketingIntelligence:
                 "stage_values": {k: round(v, 2) for k, v in stage_values.items()},
                 "pipeline_health": (
                     "excellent"
-                    if conversion_rate > 25
+                    if (conversion_rate or 0) > 25
                     else "good"
-                    if conversion_rate > 15
+                    if (conversion_rate or 0) > 15
                     else "needs_improvement"
                 ),
             }
@@ -412,10 +412,10 @@ class MarketingIntelligence:
                     "message": _("No leads data available"),
                     "total_leads": 0,
                     "qualified_leads": 0,
-                    "qualification_rate_pct": 0,
-                    "conversion_rate": 0,  # alias for executive_reports
-                    "conversion_rate_pct": 0,  # alias for marketing_agent
-                    "average_lead_score": 0,
+                    "qualification_rate_pct": None,
+                    "conversion_rate": None,  # alias for executive_reports
+                    "conversion_rate_pct": None,  # alias for marketing_agent
+                    "average_lead_score": None,
                     "status_breakdown": {},
                     "source_breakdown": {},
                     "territory_breakdown": {},
@@ -464,7 +464,7 @@ class MarketingIntelligence:
                 int(status_breakdown.get(s, 0)) for s in _LEAD_QUALIFIED_STATUSES
             )
             qualification_rate = (
-                round((qualified_count / total_leads * 100), 2) if total_leads else 0
+                round((qualified_count / total_leads * 100), 2) if total_leads else None
             )
 
             period_expr = lead["creation"].strftime("%Y-%m").name("month")
@@ -507,9 +507,9 @@ class MarketingIntelligence:
                 "monthly_trend": monthly_trend,
                 "lead_quality": (
                     "excellent"
-                    if qualification_rate > 30
+                    if (qualification_rate or 0) > 30
                     else "good"
-                    if qualification_rate > 20
+                    if (qualification_rate or 0) > 20
                     else "needs_improvement"
                 ),
             }
@@ -580,13 +580,13 @@ class MarketingIntelligence:
             opened = email_metrics["total_opened"]
             clicked = email_metrics["total_clicked"]
             email_metrics["delivery_rate_pct"] = (
-                round((delivered / recipients * 100), 2) if recipients else 0
+                round((delivered / recipients * 100), 2) if recipients else None
             )
             email_metrics["open_rate_pct"] = (
-                round((opened / delivered * 100), 2) if delivered else 0
+                round((opened / delivered * 100), 2) if delivered else None
             )
             email_metrics["click_rate_pct"] = (
-                round((clicked / delivered * 100), 2) if delivered else 0
+                round((clicked / delivered * 100), 2) if delivered else None
             )
 
             total_spent = campaign_overview["total_spent"]
@@ -637,10 +637,10 @@ class MarketingIntelligence:
             cust_count = _int(cust.aggregate(total=cust.count()))
             so_count = _int(so.aggregate(total=so.count()))
 
-            lead_to_opp = round((opp_count / lead_count * 100), 2) if lead_count else 0
-            opp_to_cust = round((cust_count / opp_count * 100), 2) if opp_count else 0
-            cust_to_so = round((so_count / cust_count * 100), 2) if cust_count else 0
-            lead_to_so = round((so_count / lead_count * 100), 2) if lead_count else 0
+            lead_to_opp = round((opp_count / lead_count * 100), 2) if lead_count else None
+            opp_to_cust = round((cust_count / opp_count * 100), 2) if opp_count else None
+            cust_to_so = round((so_count / cust_count * 100), 2) if cust_count else None
+            lead_to_so = round((so_count / lead_count * 100), 2) if lead_count else None
 
             # Won / lost pipeline value. Quotation is the only
             # value-bearing CRM-side table on this site
@@ -666,8 +666,8 @@ class MarketingIntelligence:
                     default=0.0,
                 )
             )
-            avg_order_value = total_sales_value / so_count if so_count else 0
-            estimated_clv = avg_order_value * 3  # Simplified 3-purchase estimate
+            avg_order_value = total_sales_value / so_count if so_count else None
+            estimated_clv = avg_order_value * 3 if avg_order_value is not None else None  # Simplified 3-purchase estimate
 
             return {
                 "funnel_metrics": {
@@ -684,20 +684,20 @@ class MarketingIntelligence:
                 },
                 "revenue_metrics": {
                     "total_sales_value": round(total_sales_value, 2),
-                    "average_order_value": round(avg_order_value, 2),
+                    "average_order_value": round(avg_order_value, 2) if avg_order_value is not None else None,
                     "open_quote_value": round(float(quote_draft or 0), 2),
                     "won_quote_value": round(float(quote_won or 0), 2),
                     "lost_quote_value": round(float(quote_lost or 0), 2),
                     "expired_quote_value": round(float(quote_expired or 0), 2),
                     "estimated_cac": None,
-                    "estimated_clv": round(estimated_clv, 2),
+                    "estimated_clv": round(estimated_clv, 2) if estimated_clv is not None else None,
                     "clv_cac_ratio": None,
                 },
                 "conversion_health": (
                     "excellent"
-                    if lead_to_so > 10
+                    if (lead_to_so or 0) > 10
                     else "good"
-                    if lead_to_so > 5
+                    if (lead_to_so or 0) > 5
                     else "needs_improvement"
                 ),
             }
@@ -725,9 +725,9 @@ class MarketingIntelligence:
 
             if df is None or len(df) == 0:
                 return {
-                    "average_lead_score": 0,
+                    "average_lead_score": None,
                     "grade_distribution": {"A": 0, "B": 0, "C": 0, "D": 0},
-                    "high_quality_percentage": 0,
+                    "high_quality_percentage": None,
                     "total_scored_leads": 0,
                     "quality_assessment": "needs_improvement",
                     "top_leads": [],
@@ -797,7 +797,7 @@ class MarketingIntelligence:
                     2,
                 )
                 if quality_scores
-                else 0
+                else None
             )
 
             return {
@@ -807,9 +807,9 @@ class MarketingIntelligence:
                 "total_scored_leads": len(quality_scores),
                 "quality_assessment": (
                     "excellent"
-                    if high_quality_pct > 60
+                    if (high_quality_pct or 0) > 60
                     else "good"
-                    if high_quality_pct > 40
+                    if (high_quality_pct or 0) > 40
                     else "needs_improvement"
                 ),
                 "top_leads": sorted(
@@ -939,7 +939,7 @@ class MarketingIntelligence:
 
             cust = t("Customer").filter(t("Customer")["creation"] >= from_str)
             customer_count = _int(cust.aggregate(total=cust.count()))
-            rpc = total_attributed_revenue / customer_count if customer_count else 0
+            rpc = total_attributed_revenue / customer_count if customer_count else None
 
             return {
                 "total_marketing_spend": round(total_marketing_spend, 2),
@@ -947,7 +947,7 @@ class MarketingIntelligence:
                 "marketing_roi_pct": None,
                 "return_on_ad_spend": None,
                 "cost_per_acquisition": None,
-                "revenue_per_customer": round(rpc, 2),
+                "revenue_per_customer": round(rpc, 2) if rpc is not None else None,
                 "roi_assessment": "no_data",
             }
         except Exception as e:
@@ -1021,13 +1021,13 @@ class MarketingIntelligence:
                         "leads": leads,
                         "opportunities": int(opp_by_source.get(name, 0)),
                         "qualified_leads": qualified,
-                        "conversion_rate": round((qualified / leads * 100), 2) if leads else 0,
+                        "conversion_rate": round((qualified / leads * 100), 2) if leads else None,
                     }
 
             sorted_channels = dict(
                 sorted(
                     channel_performance.items(),
-                    key=lambda x: (-x[1]["conversion_rate"], -x[1]["leads"], x[0]),
+                    key=lambda x: (-(x[1]["conversion_rate"] or 0), -x[1]["leads"], x[0]),
                 )
             )
 
@@ -1161,7 +1161,7 @@ class MarketingIntelligence:
             if df is None or len(df) == 0:
                 return {
                     "total_scored_leads": 0,
-                    "average_score": 0,
+                    "average_score": None,
                     "grade_distribution": {"Hot": 0, "Warm": 0, "Cold": 0, "Ice": 0},
                     "high_priority_leads": 0,
                     "top_leads": [],
@@ -1256,12 +1256,12 @@ class MarketingIntelligence:
             average_score = (
                 sum(lead_row["score"] for lead_row in scored_leads) / len(scored_leads)
                 if scored_leads
-                else 0
+                else None
             )
 
             return {
                 "total_scored_leads": len(scored_leads),
-                "average_score": round(average_score, 2),
+                "average_score": None if average_score is None else round(average_score, 2),
                 "grade_distribution": grade_distribution,
                 "high_priority_leads": len(
                     [lead_row for lead_row in scored_leads if lead_row["priority"] == "High"]
@@ -1269,9 +1269,9 @@ class MarketingIntelligence:
                 "top_leads": scored_leads[:20],
                 "scoring_effectiveness": (
                     "excellent"
-                    if average_score > 65
+                    if (average_score or 0) > 65
                     else "good"
-                    if average_score > 50
+                    if (average_score or 0) > 50
                     else "needs_improvement"
                 ),
             }
@@ -1294,8 +1294,8 @@ class MarketingIntelligence:
         try:
             recommendations: List[Dict[str, Any]] = []
 
-            qualification_rate = lead_metrics.get("qualification_rate_pct", 0)
-            if qualification_rate < 20:
+            qualification_rate = lead_metrics.get("qualification_rate_pct")
+            if qualification_rate is not None and qualification_rate < 20:
                 recommendations.append(
                     {
                         "priority": "high",
@@ -1312,8 +1312,8 @@ class MarketingIntelligence:
                     }
                 )
 
-            conversion_rate = pipeline_metrics.get("conversion_rate_pct", 0)
-            if conversion_rate < 15:
+            conversion_rate = pipeline_metrics.get("conversion_rate_pct")
+            if conversion_rate is not None and conversion_rate < 15:
                 recommendations.append(
                     {
                         "priority": "high",

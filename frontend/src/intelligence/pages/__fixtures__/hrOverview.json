@@ -1,0 +1,346 @@
+{
+ "status": "success",
+ "period": "YTD",
+ "period_start": "2026-04-01",
+ "period_end": "2026-12-12",
+ "generated_at": "2026-12-12T12:38:14.228626",
+ "company": "Example Co",
+ "base_currency": "INR",
+ "headcount_metrics": {
+  "total_employees": 11,
+  "new_hires": 6,
+  "exits": 3,
+  "net_growth": 3,
+  "growth_rate_pct": 37.5,
+  "hire_rate_pct": 54.55,
+  "opening_headcount": 8,
+  "closing_headcount": 11,
+  "headcount_trend": [
+   {
+    "date": "2026-03-31",
+    "label": "Mar 26",
+    "headcount": 8
+   },
+   {
+    "date": "2026-04-30",
+    "label": "Apr 26",
+    "headcount": 10
+   },
+   {
+    "date": "2026-05-31",
+    "label": "May 26",
+    "headcount": 9
+   },
+   {
+    "date": "2026-06-30",
+    "label": "Jun 26",
+    "headcount": 11
+   },
+   {
+    "date": "2026-07-31",
+    "label": "Jul 26",
+    "headcount": 9
+   },
+   {
+    "date": "2026-08-31",
+    "label": "Aug 26",
+    "headcount": 11
+   },
+   {
+    "date": "2026-09-30",
+    "label": "Sep 26",
+    "headcount": 11
+   },
+   {
+    "date": "2026-10-31",
+    "label": "Oct 26",
+    "headcount": 11
+   },
+   {
+    "date": "2026-11-30",
+    "label": "Nov 26",
+    "headcount": 11
+   },
+   {
+    "date": "2026-12-12",
+    "label": "12 Dec 26",
+    "headcount": 11
+   }
+  ],
+  "headcount_trend_prior": [
+   {
+    "date": "2025-03-31",
+    "aligned_to": "2026-03-31",
+    "headcount": 17
+   },
+   {
+    "date": "2025-04-30",
+    "aligned_to": "2026-04-30",
+    "headcount": 18
+   },
+   {
+    "date": "2025-05-31",
+    "aligned_to": "2026-05-31",
+    "headcount": 13
+   },
+   {
+    "date": "2025-06-30",
+    "aligned_to": "2026-06-30",
+    "headcount": 13
+   },
+   {
+    "date": "2025-07-31",
+    "aligned_to": "2026-07-31",
+    "headcount": 12
+   },
+   {
+    "date": "2025-08-31",
+    "aligned_to": "2026-08-31",
+    "headcount": 12
+   },
+   {
+    "date": "2025-09-30",
+    "aligned_to": "2026-09-30",
+    "headcount": 12
+   },
+   {
+    "date": "2025-10-31",
+    "aligned_to": "2026-10-31",
+    "headcount": 12
+   },
+   {
+    "date": "2025-11-30",
+    "aligned_to": "2026-11-30",
+    "headcount": 11
+   },
+   {
+    "date": "2025-12-12",
+    "aligned_to": "2026-12-12",
+    "headcount": 11
+   }
+  ],
+  "prior_new_hires": 0,
+  "prior_exits": 5,
+  "small_sample": true,
+  "headcount_basis": "Closing minus opening headcount, counted from joining and relieving dates",
+  "headcount_flow_basis": "8 at start + 6 hires - 3 exits = 11 at end",
+  "headcount_flow_gap": 0,
+  "largest_department": "Sales - JKM",
+  "smallest_department": "Purchase - JKM",
+  "department_count": 6,
+  "headcount_health": "needs_attention"
+ },
+ "attrition_metrics": {
+  "period_label": "YTD",
+  "label": "Attrition rate (YTD)",
+  "attrition_rate_pct": 31.58,
+  "total_exits": 3,
+  "voluntary_exits": 0,
+  "involuntary_exits": 0,
+  "unspecified_exits": 3,
+  "voluntary_rate_pct": 0.0,
+  "involuntary_rate_pct": 0.0,
+  "attrition_risk_level": "high",
+  "benchmark_comparison": "above_average"
+ },
+ "payroll_metrics": {
+  "total_payroll_cost": null,
+  "average_salary": null,
+  "cost_per_employee": null,
+  "employees_on_payroll": null,
+  "deduction_rate_pct": null,
+  "payroll_efficiency": "no_data",
+  "payroll_data_note": "No Salary Slip records in this period"
+ },
+ "payroll_metrics_prior": {
+  "total_payroll_cost": null,
+  "average_salary": null,
+  "cost_per_employee": null,
+  "employees_on_payroll": null,
+  "deduction_rate_pct": null,
+  "payroll_efficiency": "no_data",
+  "payroll_data_note": "No Salary Slip records in this period",
+  "period_start": "2025-04-01",
+  "period_end": "2025-12-12"
+ },
+ "attendance_metrics": {
+  "attendance_rate_pct": 26.93,
+  "attendance_rate_basis": "202 of 750 attendance records counted as attended: 188 present + 0 work from home + 2 on approved leave + 24 half days at 0.5",
+  "present_rate_pct": 25.07,
+  "late_arrivals": 8,
+  "late_arrival_rate_pct": 3.69,
+  "total_attendance_records": 750,
+  "total_in_checkins": 217,
+  "present_days": 188,
+  "absent_days": 536,
+  "half_day_days": 24,
+  "on_leave_days": 2,
+  "work_from_home_days": 0,
+  "effective_present_days": 202.0,
+  "attendance_health": "poor",
+  "productivity_indicator": "low"
+ },
+ "leave_metrics": {
+  "total_leave_applications": 2,
+  "total_leave_days": 2.0,
+  "average_days_per_application": 1.0,
+  "leave_utilization": "normal",
+  "leave_pattern": "healthy"
+ },
+ "workforce_composition": {
+  "department_distribution": [
+   {
+    "department": "Sales - JKM",
+    "count": 4
+   },
+   {
+    "department": "(Unassigned)",
+    "count": 3
+   },
+   {
+    "department": "Accounts - JKM",
+    "count": 1
+   },
+   {
+    "department": "Dispatch - JKM",
+    "count": 1
+   },
+   {
+    "department": "Human Resources - JKM",
+    "count": 1
+   },
+   {
+    "department": "Purchase - JKM",
+    "count": 1
+   }
+  ],
+  "employment_type_distribution": [
+   {
+    "employment_type": "(Unassigned)",
+    "count": 3
+   },
+   {
+    "employment_type": "Full-time",
+    "count": 8
+   }
+  ],
+  "gender_ratios": {
+   "Female": 54.5,
+   "Male": 45.5
+  },
+  "diversity_score": 99.4
+ },
+ "department_health": {
+  "department_metrics": {
+   "Sales - JKM": {
+    "headcount": 4,
+    "payroll_cost": null,
+    "cost_per_employee": null
+   },
+   "(Unassigned)": {
+    "headcount": 3,
+    "payroll_cost": null,
+    "cost_per_employee": null
+   },
+   "Accounts - JKM": {
+    "headcount": 1,
+    "payroll_cost": null,
+    "cost_per_employee": null
+   },
+   "Dispatch - JKM": {
+    "headcount": 1,
+    "payroll_cost": null,
+    "cost_per_employee": null
+   },
+   "Human Resources - JKM": {
+    "headcount": 1,
+    "payroll_cost": null,
+    "cost_per_employee": null
+   },
+   "Purchase - JKM": {
+    "headcount": 1,
+    "payroll_cost": null,
+    "cost_per_employee": null
+   }
+  },
+  "highest_cost_department": "N/A",
+  "largest_department": "Sales - JKM",
+  "total_departments": 6,
+  "min_department_staff": 3
+ },
+ "compensation_analysis": {
+  "median_salary": 0,
+  "salary_variance": 0,
+  "highest_paying_dept": "N/A",
+  "lowest_paying_dept": "N/A",
+  "pay_ratio": 0,
+  "pay_equity_status": "no_data"
+ },
+ "engagement_indicators": {
+  "engagement_score": 40,
+  "engagement_level": "low",
+  "key_indicators": {
+   "attendance_contribution": 10,
+   "retention_contribution": 10,
+   "leave_pattern_contribution": 20
+  },
+  "_raw": {
+   "attendance_rate_pct": 26.93,
+   "retention_rate_pct": 68.42,
+   "leave_pattern_days": 1.0,
+   "leave_applications_count": 2
+  }
+ },
+ "attrition_risk": {
+  "risk_level": "high",
+  "risk_score": 75,
+  "risk_factors": [
+   "Critical attrition levels",
+   "Low attendance rate"
+  ],
+  "current_attrition_rate": 31.58,
+  "predicted_attrition_rate": 37.9,
+  "predicted_attrition_basis": "Forecast: the YTD attrition rate scaled by x1.2 (risk score 75); a heuristic, not a fitted model",
+  "recommended_actions": [
+   "Implement immediate retention bonuses",
+   "Conduct urgent employee satisfaction survey",
+   "Review and improve management practices",
+   "Accelerate career development programs"
+  ]
+ },
+ "hiring_forecast": {
+  "projected_exits_next_quarter": 1,
+  "growth_based_hiring": 1,
+  "total_hiring_need": 2,
+  "hiring_urgency": "high",
+  "period_days": 256,
+  "exits_in_period": 3,
+  "projection_basis": "Forecast: the YTD rate (256 days) scaled to one quarter"
+ },
+ "recommendations": [
+  {
+   "priority": "high",
+   "category": "Retention",
+   "title": "Address High Attrition Rate",
+   "description": "Current attrition rate is 31.58%.",
+   "actions": [
+    "Conduct exit interviews",
+    "Review compensation",
+    "Improve management training"
+   ]
+  },
+  {
+   "priority": "medium",
+   "category": "Engagement",
+   "title": "Improve Attendance Rates",
+   "description": "Attendance rate of 26.93% indicates engagement issues.",
+   "actions": [
+    "Review attendance policy",
+    "Address work-life balance",
+    "Implement flexible working"
+   ]
+  }
+ ],
+ "currency": "INR",
+ "tab_briefs": {}
+}

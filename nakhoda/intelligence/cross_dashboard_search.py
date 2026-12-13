@@ -516,7 +516,7 @@ class CrossDashboardSearchService:
         # help text tells users to search by customer name, item code or
         # invoice number -- literal data values that don't overlap any
         # domain's topic list. Fall back to every visible domain so
-        # _search_domain's real frappe.get_all + content match still runs
+        # _search_domain's real frappe.get_list + content match still runs
         # (each call is bounded to 25 rows, same cost as the topic-matched
         # path). An empty query still returns [] -- nothing to search.
         if not query_analysis.get("keywords"):

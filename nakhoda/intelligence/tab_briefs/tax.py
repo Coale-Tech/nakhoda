@@ -27,11 +27,13 @@ def _period(v) -> str:
 def _gst(p: dict):
     rec, itc = p.get("reconciliation_score") or {}, p.get("itc_health") or {}
     score = rec.get("match_rate_pct")
-    if score is None:
+    fc = p.get("filing_compliance") or {}
+    returns = [g for g in (fc.get("gstr1") or {}, fc.get("gstr3b") or {}) if g.get("due")]
+    if score is None and not returns:
         return None
     cur = p.get("base_currency")
     risk = itc.get("at_risk_supplier_unfiled") or 0
-    text = f"2A/2B match rate is {_pct(score)}."
+    text = f"2A/2B match rate is {_pct(score)}." if score is not None else "2A/2B match rate is not measured."
     if risk:
         text += (
             f" {money(risk, cur)} of ITC is at risk across {plural(itc.get('at_risk_invoice_count') or 0, 'invoice')} "
@@ -46,14 +48,13 @@ def _gst(p: dict):
             for label, k in (("matched", "matched"), ("suggested", "suggested"), ("mismatched", "mismatch"), ("unmatched", "unmatched"))
             if rec.get(k + "_count") is not None
         ) + f" of {(rec.get('total_count') or 0):,}.",
-    )]
+    )] if rec.get("total_count") else []
     if itc.get("accrued") is not None:
         details.append(detail(
             "ITC",
             f"{money(itc['accrued'], cur)} accrued, {money(itc.get('utilised'), cur)} utilised ({itc.get('utilization_pct')}%), "
             f"{money(itc.get('balance'), cur)} balance.",
         ))
-    fc = p.get("filing_compliance") or {}
     logged = {str(r.get("return_type", "")).upper(): r for r in fc.get("logged_all_time") or []}
     g2b, g1 = logged.get("GSTR2B"), logged.get("GSTR1")
     if g2b and g1:
@@ -63,7 +64,9 @@ def _gst(p: dict):
             f"{plural(g1['count'], 'GSTR-1 period')}. The match rate covers {(rec.get('total_count') or 0):,} rows.",
         ))
     filing = [
-        f"{name} {g['filed_due']} of {g['due']} filed" + (f", {g['overdue']} overdue" if g.get("overdue") else "")
+        f"{name} {g['filed_due']} of {g['due']} filed"
+        + (f", {g['overdue']} overdue" if g.get("overdue") else "")
+        + (", status not confirmed" if g.get("status") == "Unknown" else "")
         for name, g in (("GSTR-1", fc.get("gstr1") or {}), ("GSTR-3B", fc.get("gstr3b") or {})) if g.get("due")
     ]
     if filing:
@@ -84,7 +87,10 @@ def _gst(p: dict):
             f"{plural(itc.get('at_risk_invoice_count') or 0, 'invoice')} sit with suppliers that have not filed their return.",
             impact=money(risk, cur),
         ))
-    return brief("high" if risk and rec.get("unactioned_count") else "medium" if risk else "low", text, details, actions)
+    overdue = any(g.get("overdue") or g.get("status") == "Overdue" for g in returns)
+    unconfirmed = any(g.get("status") == "Unknown" for g in returns) or score is None
+    sev = "high" if overdue or (risk and rec.get("unactioned_count")) else "medium" if risk or unconfirmed else "low"
+    return brief(sev, text, details, actions)
 
 
 def _compliance(p: dict):
@@ -99,7 +105,10 @@ def _compliance(p: dict):
         text += " " + ", ".join(f"{r['area']} {r['status']}" for r in bad) + "."
     if idle:
         text += f" {', '.join(idle)} has no activity, so the score does not test it."
-    sev = "high" if any(r["status"] == "Overdue" for r in bad) else "medium" if bad else "low"
+    unknown = [r["area"] for r in rows if r.get("status") == "Unknown"]
+    if unknown:
+        text += f" {', '.join(unknown)} status is not confirmed."
+    sev = "high" if any(r["status"] == "Overdue" for r in bad) else "medium" if bad or unknown else "low"
     cur = p.get("base_currency")
     details = [
         detail(r["area"], f"{r['status']}, {(money(r['exposure'], cur) + ' exposure, ') if r.get('exposure') else ''}{plural(r.get('open_actions') or 0, 'open action')}.")
@@ -147,7 +156,7 @@ def _tds(p: dict):
                 f"{plural(len(late), 'period')} past the due date, the earliest {min(t['due_date'] for t in late)}.",
                 impact=money(sum(t.get("amount") or 0 for t in late), cur),
             ))
-    return brief("medium" if rcm.get("gap") or tds.get("total_payable") else "low", " ".join(parts), details, actions)
+    return brief("high" if late else "medium" if rcm.get("gap") or tds.get("total_payable") else "low", " ".join(parts), details, actions)
 
 
 def _planning(p: dict):

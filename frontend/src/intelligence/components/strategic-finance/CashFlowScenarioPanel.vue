@@ -1,10 +1,7 @@
 <template>
   <div class="space-y-4">
     <div class="flex items-center justify-between">
-      <div>
-        <h3 class="font-semibold text-ink-gray-9">What-if scenarios</h3>
-        <p class="text-sm text-ink-gray-7">Balances in {{ currency }}, compact; ΔBase is the change from the base case</p>
-      </div>
+      <SectionHeader variant="caption" title="What-if scenarios" :hint="`Balances in ${currency}, compact; ΔBase is the change from the base case`" :level="3" />
       <div class="flex items-center gap-2">
         <Select
           v-model="filterType"
@@ -30,34 +27,34 @@
     </div>
 
     <div v-if="expanded" class="space-y-4">
-      <div class="grid grid-cols-3 gap-3 p-3 bg-surface-gray-1 rounded-lg">
+      <div class="grid grid-cols-3 gap-3 divide-x divide-outline-gray-1">
         <div class="text-center">
           <p class="text-sm text-ink-gray-7">Base ending balance</p>
-          <p class="text-lg font-bold text-ink-gray-9">{{ fmtCompact(scenarios?.base_ending_balance ?? null) }}</p>
+          <p class="text-lg font-semibold text-ink-gray-9">{{ fmtCompact(scenarios?.base_ending_balance ?? null) }}</p>
         </div>
         <div class="text-center">
           <p class="text-sm text-ink-gray-7">Base minimum balance</p>
           <p
-            class="text-lg font-bold"
-            :class="(scenarios?.base_min_balance || 0) < (scenarios?.threshold || 0) ? 'text-ink-red-4' : 'text-ink-gray-9'"
+            class="text-lg font-semibold"
+            :class="isBelowThreshold(scenarios?.base_min_balance) ? 'text-neg' : 'text-ink-gray-9'"
           >
             {{ fmtCompact(scenarios?.base_min_balance ?? null) }}
           </p>
         </div>
         <div class="text-center">
           <p class="text-sm text-ink-gray-7">Minimum cash threshold</p>
-          <p class="text-lg font-bold text-ink-gray-9">{{ fmtCompact(scenarios?.threshold ?? null) }}</p>
+          <p class="text-lg font-semibold text-ink-gray-9">{{ fmtCompact(scenarios?.threshold ?? null) }}</p>
         </div>
       </div>
 
-      <div class="border border-outline-gray-1 rounded-lg overflow-hidden">
+      <div class="overflow-hidden">
         <ScrollX label="What-if scenarios">
         <List
           :columns="['minmax(14rem,1fr)', '5rem', '6rem', '6rem', '6rem', '5rem', '6rem']"
           class="list-row-px-3 w-full min-w-[56rem] text-sm"
           aria-label="What-if scenarios"
         >
-          <ListHeader>
+          <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
             <ListHeaderCell>Scenario</ListHeaderCell>
             <ListHeaderCell class="justify-center">Type</ListHeaderCell>
             <ListHeaderCell class="justify-end">ΔBase</ListHeaderCell>
@@ -101,7 +98,7 @@
                 <ListCell class="justify-end">
                   <span
                     class="font-medium text-sm tabular-nums"
-                    :class="row.min_balance < (scenarios?.threshold || 0) ? 'text-ink-red-4' : 'text-ink-gray-9'"
+                    :class="isBelowThreshold(row.min_balance) ? 'text-neg' : 'text-ink-gray-9'"
                   >
                     {{ fmtCompact(row.min_balance) }}
                   </span>
@@ -114,9 +111,9 @@
                 <ListCell class="justify-center">
                   <span
                     class="text-sm tabular-nums"
-                    :class="row.weeks_below_threshold > 0 ? 'text-ink-red-4' : 'text-ink-gray-7'"
+                    :class="row.weeks_below_threshold > 0 ? 'text-neg' : 'text-ink-gray-7'"
                   >
-                    {{ row.weeks_below_threshold }}
+                    {{ row.weeks_below_threshold ?? NO_VALUE }}
                   </span>
                 </ListCell>
               </ListRow>
@@ -132,7 +129,7 @@
 
       <div
         v-if="selectedScenario"
-        class="p-4 bg-surface-gray-1 rounded-lg border border-outline-gray-1"
+        class="border-t border-outline-gray-1 pt-4"
       >
         <div class="flex items-center justify-between mb-3">
           <h4 class="font-medium text-sm text-ink-gray-8">{{ selectedScenario.name }}</h4>
@@ -149,15 +146,15 @@
         <div class="mt-3 pt-3 border-t border-outline-gray-1 grid grid-cols-3 gap-4 text-center">
           <div>
             <p class="text-sm text-ink-gray-7">ΔBase</p>
-            <p class="font-bold" :class="deltaInk(selectedScenario.impact)">
+            <p class="font-semibold" :class="deltaInk(selectedScenario.impact)">
               {{ selectedScenario.impact >= 0 ? '+' : '' }}{{ fmtCompact(selectedScenario.impact) }}
             </p>
           </div>
           <div>
             <p class="text-sm text-ink-gray-7">Minimum balance</p>
             <p
-              class="font-bold"
-              :class="selectedScenario.min_balance < (scenarios?.threshold || 0) ? 'text-ink-red-4' : 'text-ink-gray-9'"
+              class="font-semibold"
+              :class="isBelowThreshold(selectedScenario.min_balance) ? 'text-neg' : 'text-ink-gray-9'"
             >
               {{ fmtCompact(selectedScenario.min_balance) }}
             </p>
@@ -165,10 +162,10 @@
           <div>
             <p class="text-sm text-ink-gray-7">Weeks at risk</p>
             <p
-              class="font-bold"
-              :class="selectedScenario.weeks_below_threshold > 0 ? 'text-ink-red-4' : 'text-ink-gray-9'"
+              class="font-semibold"
+              :class="selectedScenario.weeks_below_threshold > 0 ? 'text-neg' : 'text-ink-gray-9'"
             >
-              {{ selectedScenario.weeks_below_threshold || 0 }}
+              {{ selectedScenario.weeks_below_threshold ?? NO_VALUE }}
             </p>
           </div>
         </div>
@@ -176,11 +173,11 @@
 
       <div v-if="scenarios?.quick_actions?.length" class="space-y-2">
         <h4 class="font-medium text-sm text-ink-gray-8">Recommended actions</h4>
-        <div class="space-y-2">
+        <div class="divide-y divide-outline-gray-1">
           <div
             v-for="(action, idx) in scenarios.quick_actions"
             :key="idx"
-            class="p-3 rounded-lg border border-outline-gray-1 bg-surface-white"
+            class="py-3"
           >
             <div class="flex items-center justify-between mb-1">
               <span class="font-medium text-sm text-ink-gray-9">{{ action.action }}</span>
@@ -199,13 +196,14 @@
 </template>
 
 <script setup lang="ts">
-import { fmtCompact } from '../../utils/format'
+import { fmtCompact, NO_VALUE } from '../../utils/format'
 import { ref, computed } from 'vue'
 import { Badge, Button, Select } from 'frappe-ui'
 import { List, ListCell, ListHeader, ListHeaderCell, ListRow, ListRows } from 'frappe-ui/list'
 import ScrollX from '../financial/ScrollX.vue'
 import { ChevronDown, X } from 'lucide-vue-next'
 import IntelligenceChart from '../IntelligenceChart.vue'
+import SectionHeader from '../SectionHeader.vue'
 import { useCurrency } from '../../composables/useCurrency'
 import { deltaInk, severityBadge, type Severity } from '../../utils/status'
 
@@ -246,7 +244,7 @@ const selectedScenario = ref<ScenarioRow | null>(null)
 const filterType = ref('all')
 
 const filterOptions = [
-  { label: 'All Types', value: 'all' },
+  { label: 'All types', value: 'all' },
   { label: 'Risks', value: 'risk' },
   { label: 'Opportunities', value: 'opportunity' },
   { label: 'Decisions', value: 'decision' },
@@ -285,5 +283,11 @@ const riskToSeverity = (level: string | undefined): Severity => {
     case 'low': return 'low'
     default: return 'none'
   }
+}
+
+// No threshold set means nothing to be below: never colour a balance against an implied 0.
+const isBelowThreshold = (balance: number | null | undefined): boolean => {
+  const limit = props.scenarios?.threshold
+  return limit != null && balance != null && balance < limit
 }
 </script>

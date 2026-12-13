@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from . import action, brief, detail, group_label, money
+from . import action, brief, detail, group_label, money, plural
 
 # Same cut-points as RevenueSections.vue `dsoSeverity` (good <= 30, warn <= 60).
 DSO_TARGET, DSO_HIGH = 30, 60
@@ -14,6 +14,10 @@ ROOT_ITEM_GROUP = "All Item Groups"
 
 def _pct(x: float, nd: int = 1) -> str:
     return f"{x:.{nd}f}%"
+
+
+def _pct_or_unknown(x, nd: int = 1) -> str:
+    return "not measured" if x is None else _pct(x, nd)
 
 
 def _month(period: str) -> str:
@@ -28,11 +32,14 @@ def _day(iso: str) -> str:
 def _rev_payment(p: dict, cur):
     mix, ful = p.get("payment_mix") or {}, p.get("fulfillment") or {}
     dso, ar, credit = ful.get("dso"), ful.get("total_receivables"), mix.get("credit_ratio")
-    if dso is None or ar is None:
-        return None
+    if dso is None or ar is None or (not ar and not ful.get("avg_daily_sales")):
+        return None  # no receivables and no sales: a 0-day DSO is not an all-clear
     sev = "low" if dso <= DSO_TARGET else "medium" if dso <= DSO_HIGH else "high"
     daily = ful.get("avg_daily_sales")
-    text = f"Credit terms are locking {money(ar, cur)} in receivables: DSO {dso:.1f} days against a {DSO_TARGET}-day target"
+    if dso <= DSO_TARGET:
+        text = f"Receivables are {money(ar, cur)}: DSO {dso:.1f} days is within the {DSO_TARGET}-day target"
+    else:
+        text = f"Credit terms are locking {money(ar, cur)} in receivables: DSO {dso:.1f} days against a {DSO_TARGET}-day target"
     if daily:
         text += f", equal to {dso:.1f} days of average daily sales ({money(daily, cur)})"
     text += "."
@@ -55,8 +62,8 @@ def _rev_payment(p: dict, cur):
     if mix.get("cash_total") is not None and mix.get("credit_total") is not None:
         details.append(detail(
             "Mix",
-            f"Cash sales {money(mix['cash_total'], cur)} ({_pct(mix.get('cash_ratio') or 0)}), "
-            f"credit sales {money(mix['credit_total'], cur)} ({_pct(credit or 0)}).",
+            f"Cash sales {money(mix['cash_total'], cur)} ({_pct_or_unknown(mix.get('cash_ratio'))}), "
+            f"credit sales {money(mix['credit_total'], cur)} ({_pct_or_unknown(credit)}).",
         ))
     if not mix.get("daily_mix"):
         details.append(detail("Data gap", "The daily payment-mix feed is empty for this window, so the daily cash ratio cannot be shown."))
@@ -136,7 +143,7 @@ def _rev_reps(p: dict, cur):
 
 def _rev_margins(p: dict, cur):
     m = p.get("margins") or {}
-    overall, trend = m.get("overall_margin"), [t for t in m.get("margin_trend") or [] if not t.get("is_partial")]
+    overall, trend = m.get("overall_margin"), [t for t in m.get("margin_trend") or [] if not t.get("is_partial") and t.get("margin_pct") is not None]
     if overall is None:
         return None
     text = f"Blended margin is {_pct(overall)}."
@@ -163,7 +170,7 @@ def _rev_margins(p: dict, cur):
                 f"Find what drove {_month(peak['period'])}",
                 f"Margin was {peak['margin_pct'] - overall:.1f}pp above blended that month. Check for a one-off batch or pricing event.",
             ))
-    groups, total = m.get("by_product_group") or [], m.get("total_revenue")
+    groups, total = [g for g in m.get("by_product_group") or [] if g.get("margin_pct") is not None], m.get("total_revenue")
     if len(groups) >= 2 and total:
         hi, lo = max(groups, key=lambda g: g["margin_pct"]), min(groups, key=lambda g: g["margin_pct"])
         text += (
@@ -189,7 +196,15 @@ def _rev_margins(p: dict, cur):
                 f"Margin is {_pct(lo['margin_pct'])} on {money(lo['revenue'], cur)} of revenue.",
                 impact=f"{money(lo['revenue'] / 100, cur)} per margin point",
             ))
-    return brief("none", text, details, actions)
+    losing = [g for g in groups if g["margin_pct"] < 0]
+    if losing:
+        worst = min(losing, key=lambda g: g["margin_pct"])
+        details.append(detail(
+            "Loss-making groups",
+            f"{plural(len(losing), 'product group')} sell below cost; the lowest is {group_label(worst['item_group'])} "
+            f"at {_pct(worst['margin_pct'])} on {money(worst.get('revenue'), cur)} of revenue.",
+        ))
+    return brief("high" if overall < 0 else "medium" if losing else "none", text, details, actions)
 
 
 def _rev_forecasts(p: dict, cur):
@@ -237,7 +252,8 @@ def lazy_rev_sources(q: dict):
     if not total:
         return brief("none", "No quotations in this period. Lead Source must be set on Quotations before revenue can be attributed to sources.")
     rate, lost = q.get("conversion_rate"), q.get("lost") or 0
-    text = f"{total:,} quotations: {q.get('won') or 0:,} won, {lost:,} lost, {q.get('pending') or 0:,} open or expired, conversion {_pct(rate or 0)}."
+    text = f"{total:,} quotations: {q.get('won') or 0:,} won, {lost:,} lost, {q.get('pending') or 0:,} open or expired"
+    text += f", conversion {_pct(rate)}." if rate is not None else "."
     reasons = q.get("lost_reasons") or []
     if reasons:
         top = max(reasons, key=lambda r: r["count"])

@@ -160,7 +160,7 @@ function erpnextLink(col: DrillDownColumn, row: Record<string, unknown>): string
         <div class="w-full rounded-4 border border-outline-gray-2 bg-surface-gray-2 p-3 text-sm text-ink-gray-8">
           {{ error }}
         </div>
-        <Button variant="subtle" @click="emit('retry')">Try Again</Button>
+        <Button variant="subtle" @click="emit('retry')">Try again</Button>
       </div>
 
       <!-- 4. EMPTY -->
@@ -174,8 +174,8 @@ function erpnextLink(col: DrillDownColumn, row: Record<string, unknown>): string
       <!-- 5. SUCCESS -->
       <template v-else>
         <div class="flex-1 overflow-auto">
-          <List :columns="gridColumns" :row-height="40" :style="{ minWidth: gridMinWidth }">
-            <ListHeader>
+          <List :aria-label="title" :columns="gridColumns" :row-height="40" :style="{ minWidth: gridMinWidth }">
+            <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
               <ListHeaderCell
                 v-for="col in visibleColumns"
                 :key="col.fieldname"
@@ -207,7 +207,7 @@ function erpnextLink(col: DrillDownColumn, row: Record<string, unknown>): string
             </ListRows>
           </List>
         </div>
-        <p class="flex-shrink-0 border-t py-1 text-center text-xs text-ink-gray-6 sm:hidden">
+        <p class="flex-shrink-0 border-t py-1 text-center text-sm text-ink-gray-6 sm:hidden">
           Swipe sideways for all {{ visibleColumns.length }} columns
         </p>
 

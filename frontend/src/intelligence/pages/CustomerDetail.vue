@@ -13,8 +13,10 @@ import KpiCard from '../components/KpiCard.vue'
 import IntelligenceChart from '../components/IntelligenceChart.vue'
 import SectionHeader from '../components/SectionHeader.vue'
 import StatusDot from '../components/StatusDot.vue'
+import TabBrief from '../components/TabBrief.vue'
+import { creditUse, customerVerdict } from './customerLogic'
 import {
-  severityAria, scoreSeverity, deltaInk, type Severity,
+  severityAria, scoreSeverity, deltaInk, normaliseSeverity, SEVERITY_ORDER, type Severity,
   HEALTH_SCORE_THRESHOLDS,
 } from '../utils/status'
 import {
@@ -145,11 +147,13 @@ const healthSeverity = computed(() =>
 // Credit limit: recommended exposure ceiling vs the current ERPNext limit
 const recommendedCreditLimit = computed(() => (customer.value?.recommended_credit_limit as number) || 0)
 const currentCreditLimit = computed(() => (customer.value?.current_credit_limit as number) || 0)
-const creditHeadroom = computed(() => (customer.value?.credit_headroom as number) || 0)
+const creditHeadroom = computed(() => asNumber(customer.value?.credit_headroom))
 const creditRunRate = computed(() => moneyCompact(customer.value?.credit_monthly_run_rate as number))
-const creditDays = computed(() => (customer.value?.credit_target_days as number) || 45)
+const DEFAULT_CREDIT_DAYS = 45
+const creditDaysSet = computed(() => Boolean(customer.value?.credit_target_days))
+const creditDays = computed(() => (customer.value?.credit_target_days as number) || DEFAULT_CREDIT_DAYS)
 const creditMonths = computed(() => Number((creditDays.value / 30).toFixed(1)))
-const creditFactor = computed(() => (customer.value?.credit_risk_factor as number) ?? 0)
+const creditFactor = computed(() => asNumber(customer.value?.credit_risk_factor))
 // The reasons behind the repayment factor, in the words the credit team uses.
 const creditFactorNote = computed(() => {
   const c = customer.value
@@ -210,9 +214,34 @@ const keyMessage = computed(() => {
   return `${parts.join('; ')}.`
 })
 
+// The headline above the page: churn, health, overdue and credit use in the page's own labels.
+const verdictText = computed(() => {
+  if (!hasData.value) return ''
+  const churn = churnScore.value
+  const outstanding = num('outstanding_amount')
+  return customerVerdict({
+    churnScorePct: churn === undefined ? undefined : Math.round(churn),
+    churnRisk: churnRisk.value,
+    healthScore: healthScore.value,
+    healthStatus: healthStatus.value,
+    overdueCount: num('overdue_count'),
+    outstandingText: outstanding === undefined ? undefined : money(outstanding),
+    creditUsedPct: recommendedCreditLimit.value > 0 ? creditUsedPct.value : undefined,
+  })
+})
+// The worst of the page's own severities: churn label, health, credit use, and overdue invoices (red where the page already paints them red).
+const verdictBrief = computed(() => {
+  if (!verdictText.value) return null
+  const seen: Severity[] = [normaliseSeverity(churnRisk.value), healthSeverity.value]
+  if (recommendedCreditLimit.value > 0) seen.push(creditSeverity.value)
+  if ((num('overdue_count') ?? 0) > 0) seen.push('high')
+  return { severity: SEVERITY_ORDER.find((s) => seen.includes(s)) ?? 'none', headline: verdictText.value }
+})
+
 // Share of the recommended limit already used; 100% or more is over the suggested exposure.
-const creditUsedPct = computed(() => recommendedCreditLimit.value > 0 ? Math.round(((num('outstanding_amount') ?? 0) / recommendedCreditLimit.value) * 100) : 0)
-const creditSeverity = computed(() => creditUsedPct.value >= 100 ? 'high' : creditUsedPct.value >= 80 ? 'medium' : 'low')
+const credit = computed(() => creditUse(num('outstanding_amount') as number | null | undefined, recommendedCreditLimit.value))
+const creditUsedPct = computed(() => credit.value.usedPct)
+const creditSeverity = computed(() => credit.value.severity)
 const CREDIT_FILL = { high: 'bg-neg-fill', medium: 'bg-warn-fill', low: 'bg-accent' } as const
 // CLV component scores run 0 to 100; they are scores, not percentages.
 const CLV_COMPONENTS = [
@@ -323,13 +352,14 @@ watch(customerId, () => {
             <p class="mt-4 text-ink-gray-9 font-medium">Failed to load customer</p>
             <p class="text-sm text-ink-gray-6 mt-1">{{ error }}</p>
             <Button variant="solid" theme="gray" class="mt-4" @click="loadCustomerData(true)">
-              Try Again
+              Try again
             </Button>
           </div>
         </div>
 
         <!-- Content Sections -->
         <div v-else>
+          <TabBrief class="mb-6" :brief="verdictBrief" />
           <!-- Profile Section -->
           <div v-if="activeSection === 'profile'" class="space-y-6">
             <p v-if="keyMessage" class="text-base font-medium text-ink-gray-9">{{ keyMessage }}</p>
@@ -368,7 +398,7 @@ watch(customerId, () => {
 
             <!-- Customer Details -->
             <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div class="p-6 bg-card rounded-lg border border-outline-gray-1">
+              <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
                 <SectionHeader variant="caption" title="Customer information" :level="2" />
                 <div class="space-y-4 mt-4">
                   <div class="flex justify-between items-center py-2 border-b border-outline-gray-1">
@@ -394,7 +424,7 @@ watch(customerId, () => {
                 </div>
               </div>
 
-              <div class="p-6 bg-card rounded-lg border border-outline-gray-1">
+              <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
                 <SectionHeader variant="caption" title="Segmentation" :level="2" />
                 <div class="space-y-4 mt-4">
                   <div class="flex justify-between items-center py-2 border-b border-outline-gray-1">
@@ -424,14 +454,14 @@ watch(customerId, () => {
 
           <!-- Purchases Section -->
           <div v-if="activeSection === 'purchases'" class="space-y-6">
-            <div class="p-6 bg-card rounded-lg border border-outline-gray-1">
+            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <SectionHeader variant="caption" title="Monthly net sales and recent invoices" :level="2" />
               <IntelligenceChart v-if="monthlySpendConfig" class="mt-4" :config="monthlySpendConfig" :value-format="moneyCompact" hide-legend label="Net sales per month from recent invoices" />
-              <p v-if="spendNote" class="mt-1 text-xs text-ink-gray-7">{{ spendNote }}</p>
+              <p v-if="spendNote" class="mt-1 text-sm text-ink-gray-7">{{ spendNote }}</p>
 
               <div v-if="purchaseHistory.length > 0" class="mt-4 overflow-x-auto">
                 <List class="list-row-px-3 min-w-[40rem] text-sm" :columns="['minmax(8rem,1.5fr)', '7rem', '8rem', '9rem', '6rem']" aria-label="Purchase history">
-                  <ListHeader class="bg-surface-gray-1 text-ink-gray-6">
+                  <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                     <ListHeaderCell>Invoice</ListHeaderCell>
                     <ListHeaderCell>Date</ListHeaderCell>
                     <ListHeaderCell class="justify-end">Invoice total incl. tax</ListHeaderCell>
@@ -439,7 +469,7 @@ watch(customerId, () => {
                     <ListHeaderCell class="justify-center">Status</ListHeaderCell>
                   </ListHeader>
                   <ListRows :items="purchaseHistory.slice(0, 20)" row-key="invoice_id" v-slot="{ item: purchase }">
-                    <ListRow class="cursor-pointer py-3 border-b border-outline-gray-1" tabindex="0" @click="openInvoices()" @keydown.enter="openInvoices()">
+                    <ListRow class="cursor-pointer py-3 border-b border-outline-gray-1" role="link" tabindex="0" @click="openInvoices()" @keydown.enter="openInvoices()">
                       <ListCell class="font-medium text-ink-gray-8"><span class="truncate">{{ purchase.invoice_id }}</span></ListCell>
                       <ListCell class="text-ink-gray-6">{{ formatDate(purchase.posting_date as string) }}</ListCell>
                       <ListCell class="justify-end font-medium text-ink-gray-8 tnum">{{ money(purchase.grand_total as number) }}</ListCell>
@@ -460,12 +490,12 @@ watch(customerId, () => {
               </div>
 
               <div v-else class="mt-4 text-center py-12 text-ink-gray-6">
-                <p class="mt-4">No purchase history available</p>
+                <p class="mt-4">No purchase history available: this customer has no submitted invoices.</p>
               </div>
             </div>
 
             <!-- Purchase Patterns -->
-            <div v-if="purchasePatterns" class="p-6 bg-card rounded-lg border border-outline-gray-1">
+            <div v-if="purchasePatterns" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <SectionHeader variant="caption" title="Purchase patterns" :level="2" />
               <div class="mt-4 grid grid-cols-1 md:grid-cols-3 gap-4">
                 <KpiCard
@@ -490,7 +520,7 @@ watch(customerId, () => {
           <!-- CLV Analysis Section -->
           <div v-if="activeSection === 'clv'" class="space-y-6">
             <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div class="p-6 bg-card rounded-lg border border-outline-gray-1">
+              <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
                 <SectionHeader variant="caption" title="CLV breakdown" :level="2" />
                 <div class="space-y-4 mt-4">
                   <div class="flex justify-between items-center py-3 border-b border-outline-gray-1">
@@ -512,7 +542,7 @@ watch(customerId, () => {
                 </div>
               </div>
 
-              <div class="p-6 bg-card rounded-lg border border-outline-gray-1">
+              <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
                 <SectionHeader variant="caption" title="CLV components, score 0 to 100" :level="2" />
                 <div class="space-y-4 mt-4">
                   <div v-for="[label, key] in CLV_COMPONENTS" :key="key">
@@ -520,7 +550,7 @@ watch(customerId, () => {
                       <span class="text-ink-gray-7">{{ label }}</span>
                       <span class="tnum font-medium text-ink-gray-9">{{ num0(customer?.[key]) }}</span>
                     </div>
-                    <div class="w-full bg-surface-gray-2 rounded-full h-2">
+                    <div v-if="num(key) !== undefined" class="w-full bg-surface-gray-2 rounded-full h-2">
                       <div
                         class="bg-accent rounded-full h-2"
                         :style="{ width: `${Math.min(100, Math.max(0, num(key) ?? 0))}%` }"
@@ -537,11 +567,11 @@ watch(customerId, () => {
           <!-- Recommendations Section -->
           <div v-if="activeSection === 'recommendations'" class="space-y-6">
             <!-- Next Best Actions -->
-            <div class="p-6 bg-card rounded-lg border border-outline-gray-1">
+            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <SectionHeader variant="caption" title="Next best actions" :level="2" />
               <div v-if="nextBestActions.length > 0">
                 <List class="list-row-px-3 mt-4 text-sm" :columns="nextBestActionsColumns" aria-label="Next best actions">
-                  <ListHeader class="bg-surface-gray-1 text-ink-gray-6">
+                  <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                     <ListHeaderCell>Priority</ListHeaderCell>
                     <ListHeaderCell>Action</ListHeaderCell>
                     <ListHeaderCell>Why</ListHeaderCell>
@@ -564,16 +594,16 @@ watch(customerId, () => {
                 </List>
               </div>
               <div v-else class="mt-4 text-center py-12 text-ink-gray-6">
-                <p class="mt-4">No actions recommended at this time</p>
+                <p class="mt-4">No actions recommended at this time: no rule flagged this customer.</p>
               </div>
             </div>
 
             <!-- Cross-sell Recommendations -->
-            <div class="p-6 bg-card rounded-lg border border-outline-gray-1">
+            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <SectionHeader variant="caption" title="Cross-sell recommendations" :level="2" />
               <div class="mt-4">
                 <List v-if="crossSellRecommendations.length > 0" class="list-row-px-3 text-sm" :columns="crossSellColumns" aria-label="Cross-sell recommendations">
-                  <ListHeader class="bg-surface-gray-1 text-ink-gray-6">
+                  <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
                     <ListHeaderCell>Item code</ListHeaderCell>
                     <ListHeaderCell>Item name</ListHeaderCell>
                     <ListHeaderCell class="justify-end">Confidence</ListHeaderCell>
@@ -589,7 +619,7 @@ watch(customerId, () => {
                   </ListRows>
                 </List>
                 <div v-else class="text-center py-12 text-ink-gray-6">
-                  <p class="mt-4">No cross-sell recommendations available</p>
+                  <p class="mt-4">No cross-sell recommendations available: no item pairing was returned for this customer.</p>
                 </div>
               </div>
             </div>
@@ -599,11 +629,11 @@ watch(customerId, () => {
           <div v-if="activeSection === 'risk'" class="space-y-6">
             <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
               <!-- Churn Risk -->
-              <div class="p-6 bg-card rounded-lg border border-outline-gray-1">
+              <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
                 <SectionHeader variant="caption" title="Churn risk assessment" :level="2" />
                 <div class="text-center py-6">
                   <div
-                    :class="['inline-flex items-center justify-center w-24 h-24 rounded-full bg-surface-gray-2 text-3xl font-bold text-ink-gray-9']"
+                    :class="['inline-flex items-center justify-center w-24 h-24 rounded-full bg-surface-gray-2 text-2xl font-semibold text-ink-gray-9']"
                     :aria-label="severityAria('Churn Risk', churnRisk, pct0(churnScore))"
                     role="img"
                   >
@@ -630,11 +660,11 @@ watch(customerId, () => {
               </div>
 
               <!-- Health Score -->
-              <div class="p-6 bg-card rounded-lg border border-outline-gray-1">
+              <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
                 <SectionHeader variant="caption" title="Health score" :level="2" />
                 <div class="text-center py-6">
                   <div
-                    :class="['inline-flex items-center justify-center w-24 h-24 rounded-full bg-surface-gray-2 text-3xl font-bold text-ink-gray-9']"
+                    :class="['inline-flex items-center justify-center w-24 h-24 rounded-full bg-surface-gray-2 text-2xl font-semibold text-ink-gray-9']"
                     :aria-label="severityAria('Health score', healthSeverity, num0(healthScore))"
                     role="img"
                   >
@@ -660,14 +690,14 @@ watch(customerId, () => {
                       <span class="text-sm text-ink-gray-7">{{ label }}</span>
                       <div class="flex items-center gap-2">
                         <div class="w-20 bg-surface-gray-2 rounded-full h-1.5">
-                          <div
+                          <div v-if="asNumber(comp) !== undefined"
                             class="bg-surface-gray-5 rounded-full h-1.5"
-                            :style="{ width: `${comp || 0}%` }"
+                            :style="{ width: `${Math.min(100, Math.max(0, asNumber(comp) ?? 0))}%` }"
                             :aria-label="`${label}: ${num0(comp)}`"
                             role="img"
                           />
                         </div>
-                        <span class="tnum w-8 text-right text-xs font-medium text-ink-gray-7">
+                        <span class="tnum w-8 text-right text-sm font-medium text-ink-gray-7">
                           {{ num0(comp) }}
                         </span>
                       </div>
@@ -678,7 +708,7 @@ watch(customerId, () => {
             </div>
 
             <!-- Payment Behavior -->
-            <div class="p-6 bg-card rounded-lg border border-outline-gray-1">
+            <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
               <SectionHeader variant="caption" title="Payment behavior" :level="2" />
               <div class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <KpiCard
@@ -691,7 +721,7 @@ watch(customerId, () => {
                   :value="money(customer?.outstanding_amount as number)"
                   :severity="(customer?.outstanding_amount as number) > 0 ? 'high' : undefined"
                   :clickable="true"
-                  @click="drillDown.open(CUSTOMER_ENDPOINT, 'Outstanding Invoices', { metric: 'customer_invoices', customer: customerId, bucket: 'outstanding' })"
+                  @click="drillDown.open(CUSTOMER_ENDPOINT, 'Outstanding invoices', { metric: 'customer_invoices', customer: customerId, bucket: 'outstanding' })"
                 />
                 <KpiCard
                   label="Payment score"
@@ -703,7 +733,7 @@ watch(customerId, () => {
                   :value="asNumber(customer?.overdue_count)"
                   :severity="(customer?.overdue_count as number) > 0 ? 'high' : undefined"
                   :clickable="true"
-                  @click="drillDown.open(CUSTOMER_ENDPOINT, 'Overdue Invoices', { metric: 'customer_invoices', customer: customerId, bucket: 'overdue' })"
+                  @click="drillDown.open(CUSTOMER_ENDPOINT, 'Overdue invoices', { metric: 'customer_invoices', customer: customerId, bucket: 'overdue' })"
                 />
               </div>
 
@@ -711,21 +741,21 @@ watch(customerId, () => {
               <div v-if="recommendedCreditLimit > 0" class="mt-6 pt-6 border-t border-outline-gray-1">
                 <SectionHeader variant="caption" title="Recommended credit limit"
                   hint="Suggested exposure ceiling from demand and repayment risk" :level="3" />
-                <dl class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <div class="rounded-lg border border-outline-gray-1 bg-canvas p-4">
+                <dl class="mt-4 divide-y divide-outline-gray-1">
+                  <div class="grid gap-x-4 gap-y-1 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)] sm:items-baseline">
                     <dt class="text-sm font-medium text-ink-gray-7">Outstanding</dt>
-                    <dd class="tnum mt-1 text-xl font-semibold text-ink-gray-9">{{ money(num('outstanding_amount') ?? 0) }}</dd>
-                    <dd class="mt-1 text-sm"><StatusDot :severity="creditSeverity" :label="`${creditUsedPct}% of the limit used`" /></dd>
+                    <dd class="tnum text-lg font-semibold text-ink-gray-9">{{ money(num('outstanding_amount')) }}</dd>
+                    <dd class="text-sm"><StatusDot :severity="creditSeverity" :label="`${creditUsedPct}% of the limit used`" /></dd>
                   </div>
-                  <div class="rounded-lg border border-outline-gray-1 bg-canvas p-4">
+                  <div class="grid gap-x-4 gap-y-1 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)] sm:items-baseline">
                     <dt class="text-sm font-medium text-ink-gray-7">Recommended limit</dt>
-                    <dd class="tnum mt-1 text-xl font-semibold text-ink-gray-9">{{ money(recommendedCreditLimit) }}</dd>
-                    <dd class="mt-1 text-sm text-ink-gray-6">{{ currentCreditLimit > 0 ? `ERPNext limit ${money(currentCreditLimit)}` : 'No limit set in ERPNext' }}</dd>
+                    <dd class="tnum text-lg font-semibold text-ink-gray-9">{{ money(recommendedCreditLimit) }}</dd>
+                    <dd class="text-sm text-ink-gray-6">{{ currentCreditLimit > 0 ? `ERPNext limit ${money(currentCreditLimit)}` : 'No limit set in ERPNext' }}</dd>
                   </div>
-                  <div class="rounded-lg border border-outline-gray-1 bg-canvas p-4">
-                    <dt class="text-sm font-medium text-ink-gray-7">{{ creditHeadroom < 0 ? 'Over the limit by' : 'Headroom' }}</dt>
-                    <dd class="tnum mt-1 text-xl font-semibold" :class="creditHeadroom < 0 ? 'text-neg' : 'text-ink-gray-9'">{{ money(Math.abs(creditHeadroom)) }}</dd>
-                    <dd class="mt-1 text-sm text-ink-gray-6">Limit minus outstanding</dd>
+                  <div class="grid gap-x-4 gap-y-1 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)] sm:items-baseline">
+                    <dt class="text-sm font-medium text-ink-gray-7">{{ creditHeadroom !== undefined && creditHeadroom < 0 ? 'Over the limit by' : 'Headroom' }}</dt>
+                    <dd class="tnum text-lg font-semibold" :class="creditHeadroom !== undefined && creditHeadroom < 0 ? 'text-neg' : 'text-ink-gray-9'">{{ creditHeadroom === undefined ? NO_VALUE : money(Math.abs(creditHeadroom)) }}</dd>
+                    <dd class="text-sm text-ink-gray-6">Limit minus outstanding</dd>
                   </div>
                 </dl>
                 <div class="mt-4">
@@ -733,35 +763,32 @@ watch(customerId, () => {
                     <div class="h-full rounded-full" :class="CREDIT_FILL[creditSeverity]" :style="{ width: `${Math.min(100, creditUsedPct)}%` }" />
                     <span class="absolute inset-y-0 left-[80%] w-px bg-surface-gray-5" aria-hidden="true" />
                   </div>
-                  <div class="relative mt-1 h-4 text-xs text-ink-gray-6" aria-hidden="true">
+                  <div class="relative mt-1 h-5 text-sm text-ink-gray-6" aria-hidden="true">
                     <span class="absolute left-0">0</span>
                     <span class="absolute left-[80%] -translate-x-1/2">80% watch</span>
                     <span class="absolute right-0">100% limit</span>
                   </div>
                 </div>
-                <div class="mt-4 rounded-lg border border-outline-gray-1 bg-canvas p-4">
+                <div class="mt-4 border-t border-outline-gray-1 pt-4">
                   <p class="text-sm font-medium text-ink-gray-8">How the limit is worked out</p>
-                  <div class="mt-3 flex flex-wrap items-center gap-2 text-sm">
-                    <div class="rounded-md border border-outline-gray-1 bg-card px-3 py-2">
-                      <div class="text-xs text-ink-gray-6">Expected monthly sales</div>
-                      <div class="tnum font-semibold text-ink-gray-9">~{{ creditRunRate }}</div>
+                  <dl class="mt-3 divide-y divide-outline-gray-1 text-sm">
+                    <div class="flex items-baseline justify-between gap-4 py-2">
+                      <dt class="text-ink-gray-6">Expected monthly sales</dt>
+                      <dd class="tnum font-semibold text-ink-gray-9">~{{ creditRunRate }}</dd>
                     </div>
-                    <span class="text-ink-gray-6" aria-hidden="true">×</span>
-                    <div class="rounded-md border border-outline-gray-1 bg-card px-3 py-2">
-                      <div class="text-xs text-ink-gray-6">Credit terms, {{ creditDays }} days</div>
-                      <div class="tnum font-semibold text-ink-gray-9">{{ creditMonths }} months</div>
+                    <div class="flex items-baseline justify-between gap-4 py-2">
+                      <dt class="text-ink-gray-6">Times credit terms, {{ creditDays }} days{{ creditDaysSet ? '' : ' (default, none set)' }}</dt>
+                      <dd class="tnum font-semibold text-ink-gray-9">{{ creditMonths }} months</dd>
                     </div>
-                    <span class="text-ink-gray-6" aria-hidden="true">×</span>
-                    <div class="rounded-md border border-outline-gray-1 bg-card px-3 py-2">
-                      <div class="text-xs text-ink-gray-6">Repayment factor</div>
-                      <div class="tnum font-semibold text-ink-gray-9">{{ creditFactor }}</div>
+                    <div class="flex items-baseline justify-between gap-4 py-2">
+                      <dt class="text-ink-gray-6">Times repayment factor</dt>
+                      <dd class="tnum font-semibold text-ink-gray-9">{{ creditFactor ?? NO_VALUE }}</dd>
                     </div>
-                    <span class="text-ink-gray-6" aria-hidden="true">=</span>
-                    <div class="rounded-md border border-outline-gray-1 bg-card px-3 py-2">
-                      <div class="text-xs text-ink-gray-6">Recommended limit, rounded</div>
-                      <div class="tnum font-semibold text-ink-gray-9">{{ money(recommendedCreditLimit) }}</div>
+                    <div class="flex items-baseline justify-between gap-4 py-2">
+                      <dt class="text-ink-gray-6">Recommended limit, rounded</dt>
+                      <dd class="tnum font-semibold text-ink-gray-9">{{ money(recommendedCreditLimit) }}</dd>
                     </div>
-                  </div>
+                  </dl>
                   <p class="mt-3 text-sm text-ink-gray-6">
                     The factor falls with {{ creditFactorNote }}. A suggestion for the credit team, not applied to ERPNext.
                   </p>
@@ -770,7 +797,7 @@ watch(customerId, () => {
             </div>
           </div>
         </div>
-        <p v-if="hasData" class="mt-6 text-xs text-ink-gray-7">{{ sourceNote }}</p>
+        <p v-if="hasData" class="mt-6 text-sm text-ink-gray-7">{{ sourceNote }}</p>
       </main>
     </div>
 

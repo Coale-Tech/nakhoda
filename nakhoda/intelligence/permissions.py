@@ -247,7 +247,13 @@ def permission_tables(doctypes: Iterable[str]) -> set[str]:
     parse, no row read; the session user is restored in `finally`.
     """
     doctypes = list(doctypes)
-    users = frappe.get_all("User", filters={"enabled": 1, "user_type": "System User"}, pluck="name")
+    user = frappe.qb.DocType("User")
+    users = (
+        frappe.qb.from_(user)
+        .select(user.name)
+        .where((user.enabled == 1) & (user.user_type == "System User"))
+        .run(pluck="name")
+    )
     original = frappe.session.user
     tables: set[str] = set()
     try:
@@ -263,7 +269,7 @@ def permission_tables(doctypes: Iterable[str]) -> set[str]:
 
 
 # Every doctype each dashboard reads, derived from the collectors in
-# `insights.analytics.collectors` -- `t("X")`, `frappe.get_all("X")` and any
+# `insights.analytics.collectors` -- `t("X")`, `frappe.qb.DocType("X")` and any
 # `tabX` in raw SQL. `test_permissions.py` re-derives this from source and
 # fails if a collector starts reading something this map does not list, so a
 # new data source cannot slip past the gate unnoticed.

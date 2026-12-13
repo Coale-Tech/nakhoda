@@ -18,7 +18,7 @@
         <div
           v-for="group in stack"
           :key="group.title"
-          class="rounded-lg border border-outline-gray-1 bg-card p-6"
+          class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6"
         >
           <SectionHeader variant="caption" :title="group.title" :level="2" />
           <div class="space-y-4 mt-4">
@@ -33,7 +33,7 @@
               </div>
               <div class="shrink-0 text-right">
                 <p class="font-semibold text-ink-gray-9">{{ ratio.value }}</p>
-                <p v-if="ratio.bench" class="text-xs" :class="ratio.bench.severity === 'none' ? 'text-ink-gray-6' : 'text-ink-red-4'">Benchmark {{ ratio.bench.text }}</p>
+                <p v-if="ratio.bench" class="text-sm" :class="ratio.bench.severity === 'none' ? 'text-ink-gray-6' : 'text-neg'">Benchmark {{ ratio.bench.text }}</p>
               </div>
             </div>
           </div>
@@ -41,7 +41,7 @@
       </div>
     </div>
 
-    <div class="rounded-lg border border-outline-gray-1 bg-card p-6">
+    <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
       <SectionHeader variant="caption" title="Ratios by 90-day window" hint="Margins in %; each window ends on the date shown" :level="2" />
       <p class="text-sm text-ink-gray-7 mt-2">
         Each column covers the 90 days ending on the date shown; the last column is the latest 90 days.<template v-if="hasPriorYear"> The grey line is net margin a year earlier.</template> Red text marks a value below its benchmark.
@@ -91,7 +91,7 @@
       </div>
     </div>
 
-    <div v-if="benchmarkComparison.length" class="rounded-lg border border-outline-gray-1 bg-card p-6">
+    <div v-if="benchmarkComparison.length" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
       <SectionHeader variant="caption" title="More ratios against benchmarks" hint="One bar scale for percentages and one for multiples; the marker is the benchmark" :level="2" />
       <div class="space-y-4 mt-4">
         <div v-for="benchmark in benchmarkComparison" :key="benchmark.name">
@@ -202,7 +202,7 @@ function ratioStatusSeverity(status: string | undefined): Severity {
 // Below benchmark is bad (red); at or above is neutral.
 function ratioTrendInk(value: number | null | undefined, benchmark: number): string {
   if (!value) return 'text-ink-gray-6'
-  return value >= benchmark ? 'text-ink-gray-9 font-medium' : 'text-ink-red-4'
+  return value >= benchmark ? 'text-ink-gray-9 font-medium' : 'text-neg'
 }
 
 // Null when the ledger has no Equity-type balance to divide by (partner capital held under Liabilities).

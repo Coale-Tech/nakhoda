@@ -40,6 +40,11 @@ def _is_favorable(root_type: str | None, actual: float, budget: float) -> bool |
     return actual > budget if root_type == "Income" else actual <= budget
 
 
+def sum_budgeted_pairs(posted: list[dict], pairs: set[tuple]) -> float:
+    """Sum `actual_amount` over GL groups whose (account, cost_center) carries a budget."""
+    return sum(flt(r["actual_amount"]) for r in posted if (r["account"], r["cost_center"]) in pairs)
+
+
 def _prorated_amount(amount: float, row_start, row_end, start, end) -> float:
     """Share of `amount`, spread evenly over row_start..row_end (inclusive), that falls in start..end (inclusive)."""
     lo, hi = max(row_start, start), min(row_end, end)
@@ -182,10 +187,16 @@ class BudgetVarianceIntelligence:
             # Actuals are scoped to the budgeted account/cost-center pairs so the
             # total compares like with like (unbudgeted postings are not utilisation).
             merged = self._merge_budget_actual(budget_data, self._fetch_actual_data())
+            # total_budget / total_actual are gross scale figures over every budgeted line (income and
+            # expense alike), not a profit; the position against plan is total_variance below.
             total_budget = sum(item["budget_amount"] for item in merged)
             total_actual = sum(item["actual_amount"] for item in merged)
 
-            total_variance = total_actual - total_budget
+            # Profit-and-loss sign, as the per-line `favorable` flag: income actual - budget, expense budget - actual.
+            # Positive total_variance = the budgeted profit position is better than plan (= net actual - net budget).
+            total_variance = sum(
+                item["variance"] if item["root_type"] == "Income" else -item["variance"] for item in merged
+            )
             variance_percentage = (total_variance / total_budget * 100) if total_budget != 0 else 0
 
             # Favourable: income above plan / expense below plan. Adverse is the mirror.
@@ -198,6 +209,11 @@ class BudgetVarianceIntelligence:
                 for item in merged
             )
 
+            # Utilisation is spend against the expense budget; income lines have no ceiling to use up.
+            expenses = [item for item in merged if item["root_type"] != "Income"]
+            expense_budget = sum(item["budget_amount"] for item in expenses)
+            expense_actual = sum(item["actual_amount"] for item in expenses)
+
             variance_trend = self._calculate_variance_trend()
 
             return {
@@ -208,7 +224,9 @@ class BudgetVarianceIntelligence:
                 "favorable_variance": favorable_variance,
                 "adverse_variance": adverse_variance,
                 "variance_trend": variance_trend,
-                "budget_utilization": (total_actual / total_budget * 100) if total_budget != 0 else 0,
+                "expense_budget": expense_budget,
+                "expense_actual": expense_actual,
+                "budget_utilization": (expense_actual / expense_budget * 100) if expense_budget != 0 else 0,
                 "status": self._get_variance_status(variance_percentage),
                 "ytd_performance": self._get_ytd_performance()
             }
@@ -619,18 +637,23 @@ class BudgetVarianceIntelligence:
         return query, GLEntry, Account, signed
 
     def _budgeted_actual(self, start, end) -> float:
-        """Actual (sign-corrected) on the budgeted account / cost-center sets over start..end."""
+        """Actual (sign-corrected) on the budgeted (account, cost-center) pairs over start..end.
+
+        Pairs match exactly, like `_merge_budget_actual`: `account IN (..) AND cost_center IN (..)`
+        would also count account A posted to cost center 2 when only A/1 and B/2 carry budgets.
+        """
         rows = self._fetch_budget_data()
         if not rows:
             return 0.0
         query, GLEntry, _, signed = self._signed_actual(start, end)
-        result = (
-            query.select(Coalesce(Sum(signed), 0))
+        posted = (
+            query.select(GLEntry.account, GLEntry.cost_center, Sum(signed).as_("actual_amount"))
             .where(GLEntry.account.isin(list({b["account"] for b in rows})))
             .where(GLEntry.cost_center.isin(list({b["cost_center"] for b in rows})))
-            .run()
+            .groupby(GLEntry.account, GLEntry.cost_center)
+            .run(as_dict=True)
         )
-        return flt(result[0][0]) if result else 0.0
+        return sum_budgeted_pairs(posted, {(b["account"], b["cost_center"]) for b in rows})
 
     def _fetch_actual_data(self) -> list[dict[str, Any]]:
         """Fetch sign-corrected actuals per account / cost center for the fiscal year"""
@@ -648,16 +671,21 @@ class BudgetVarianceIntelligence:
         return rows
 
     def _merge_budget_actual(self, budget_data: list, actual_data: list) -> list[dict[str, Any]]:
-        """Merge each budget row with its account / cost-center actual"""
+        """One line per (account, cost center): budgets sharing a pair add up and the pair's actual counts once"""
         actual_lookup = {(a["account"], a["cost_center"]): flt(a["actual_amount"]) for a in actual_data}
 
-        merged_data = []
+        by_pair: dict[tuple, dict[str, Any]] = {}
         for b in budget_data:
-            budget = self._period_budget(b, self.fy_start_date, self.budget_end)
-            actual = actual_lookup.get((b["account"], b["cost_center"]), 0.0)
+            line = by_pair.setdefault((b["account"], b["cost_center"]), {"budget": 0.0, "row": b})
+            line["budget"] += self._period_budget(b, self.fy_start_date, self.budget_end)
+
+        merged_data = []
+        for (account, cost_center), line in by_pair.items():
+            b, budget = line["row"], line["budget"]
+            actual = actual_lookup.get((account, cost_center), 0.0)
             merged_data.append({
-                "account": b["account"],
-                "cost_center": b["cost_center"],
+                "account": account,
+                "cost_center": cost_center,
                 "budget_amount": budget,
                 "actual_amount": actual,
                 "variance": actual - budget,
@@ -813,9 +841,12 @@ class BudgetVarianceIntelligence:
         )
 
     def _account_actual(self, account: str, start, end) -> float:
-        """Sign-corrected actual for one account over start..end"""
+        """Sign-corrected actual for one account, on the cost centers that carry its budget, over start..end"""
+        cost_centers = list({b["cost_center"] for b in self._fetch_budget_data() if b["account"] == account})
+        if not cost_centers:
+            return 0.0
         query, GLEntry, _, signed = self._signed_actual(start, end)
-        result = query.select(Coalesce(Sum(signed), 0)).where(GLEntry.account == account).run()
+        result = query.select(Coalesce(Sum(signed), 0)).where(GLEntry.account == account).where(GLEntry.cost_center.isin(cost_centers)).run()
         return flt(result[0][0]) if result else 0.0
 
     def _get_account_actual(self, account: str) -> float:
@@ -1438,9 +1469,9 @@ class BudgetVarianceIntelligence:
             if not summary:
                 return {"cost_efficiency": 0, "profit_margin": 0}
 
-            total_variance_abs = abs(summary.get("total_variance", 0))
             favorable = summary.get("favorable_variance", 0)
-            # Share of the total budget-vs-actual variance that was favorable.
+            total_variance_abs = favorable + summary.get("adverse_variance", 0)
+            # Share of the gross budget-vs-actual movement (favourable + adverse) that was favorable.
             cost_efficiency = (
                 round(favorable / total_variance_abs * 100, 2) if total_variance_abs > 0 else 100.0
             )

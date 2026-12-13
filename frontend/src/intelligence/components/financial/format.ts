@@ -32,7 +32,7 @@ export { formatDate } from '../../utils/format'
 
 /** ISO 8601 month, `2026-04`. The period keys the server sends are already `YYYY-MM`. */
 export const formatPeriod = (period: string) => {
-	if (!period) return ''
+	if (!period) return NO_VALUE
 	const [year, month] = period.split('-')
 	return month ? `${year}-${month.padStart(2, '0')}` : year
 }
@@ -68,9 +68,9 @@ export const hasPriorYear = (rows: PriorYearRow[]) => rows.some(r => r.PY !== nu
 
 /** 90+ days overdue amount from an aging bucket list (AR or AP). */
 export const get90PlusOverdue = (buckets: Array<{ bucket: string; amount: number }> | undefined) => {
-	if (!buckets) return 0
+	if (!buckets) return null
 	const bucket90Plus = buckets.find(b => b.bucket === '90+ Days' || b.bucket === '90+')
-	return bucket90Plus?.amount || 0
+	return bucket90Plus?.amount ?? 0
 }
 
 /** GL control-account balance worth showing: only when it parts from the invoice total. */

@@ -3,12 +3,12 @@
 		<StatStrip :items="stripItems" :currency="currency" />
 
 		<!-- Aging Analysis -->
-		<div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
+		<div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
 			<SectionHeader variant="caption" title="Receivables outstanding by age" :hint="`${currency}; open sales invoices`" :level="2">
 				<template #actions>
 					<button
 						type="button"
-						class="text-sm font-medium text-accent-strong underline underline-offset-2"
+						class="rounded text-sm font-medium text-accent-strong underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-outline-gray-4"
 						@click="open90Plus"
 					>View invoices overdue 90+ days</button>
 				</template>
@@ -17,7 +17,7 @@
 			<IntelligenceChart class="h-64" hide-legend :config="arAgingConfig" :value-format="(v) => formatCurrency(v, currency, { compact: true })" />
 			<List :columns="['minmax(0,1fr)', 'minmax(0,1fr)', '5rem', '5rem']"
 				class="list-row-px-3 w-full text-sm" aria-label="Accounts receivable by aging bucket">
-				<ListHeader>
+				<ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
 					<ListHeaderCell>Bucket</ListHeaderCell>
 					<ListHeaderCell class="justify-end">Amount</ListHeaderCell>
 					<ListHeaderCell class="justify-end">Invoices</ListHeaderCell>
@@ -45,7 +45,7 @@
 
 		<!-- Collections -->
 		<div v-if="data.collection_trend?.length" class="grid grid-cols-1 items-start gap-6" :class="{ 'lg:grid-cols-2': hasPy }">
-		<div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
+		<div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
 			<SectionHeader variant="caption" title="Collections by month" :hint="collectionsHint" :level="2" />
 			<IntelligenceChart class="mt-4 h-72" :hide-legend="!hasPy" :config="collectionTrendConfig" :value-format="(v) => formatCurrency(v, currency, { compact: true })" />
 			<table class="sr-only">
@@ -66,27 +66,18 @@
 				</tbody>
 			</table>
 		</div>
-		<div v-if="hasPy" class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-			<SectionHeader variant="caption" title="Change against the same month a year earlier" :level="2" />
+		<div v-if="hasPy" class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+			<SectionHeader variant="caption" title="Change against the same month a year earlier" :hint="`${currency}; ΔPY, collections less the same month a year earlier`" :level="2" />
 			<IntelligenceChart class="mt-4 h-72" hide-legend :config="collectionVarianceConfig" :value-format="(v) => formatCurrency(v, currency, { compact: true })" />
 		</div>
 		</div>
 
 		<!-- Top Debtors -->
-		<div class="bg-surface-white rounded-lg p-6 border border-outline-gray-1">
-			<SectionHeader variant="caption" title="Overdue customers" :hint="`${currency}; largest first`" :level="2">
-				<template #actions>
-					<button
-						v-if="overdueCustomers.length > DEBTOR_CAP"
-						type="button"
-						class="text-sm font-medium text-accent-strong underline underline-offset-2"
-						@click="showAllDebtors = !showAllDebtors"
-					>{{ showAllDebtors ? 'Show top 5' : `Show all ${overdueCustomers.length}` }}</button>
-				</template>
-			</SectionHeader>
+		<div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+			<SectionHeader variant="caption" title="Overdue customers" :hint="rankingHint(`${currency}; largest first`, overdueCustomers.length, DEBTOR_CAP, showAllDebtors)" :level="2" />
 			<div class="mt-4 overflow-x-auto">
 				<List :columns="['minmax(12rem,1fr)', '9rem', '6rem', '9rem']" class="list-row-px-3 w-full" style="min-width: 32rem" aria-label="Top overdue customers">
-					<ListHeader>
+					<ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
 						<ListHeaderCell>Customer</ListHeaderCell>
 						<ListHeaderCell class="justify-end">Overdue</ListHeaderCell>
 						<ListHeaderCell class="justify-end">Invoices</ListHeaderCell>
@@ -110,6 +101,7 @@
 					</ListRows>
 				</List>
 			</div>
+			<ShowAllRow v-model="showAllDebtors" :total="overdueCustomers.length" :limit="DEBTOR_CAP" />
 		</div>
 
 		<TabSource :sources="['Sales Invoice', 'Payment Entry', 'ERPNext General Ledger (receivable accounts)']" footnote="Aging buckets count days past due date. Collections are receipts applied to invoices; advances are excluded. PY is the same month a year earlier; ΔPY is actual less PY." />
@@ -125,6 +117,8 @@ import StatStrip, { type StatItem } from '../StatStrip.vue'
 import SectionHeader from '../SectionHeader.vue'
 import { severityBadge, scoreSeverity } from '../../utils/status'
 import TabSource from './TabSource.vue'
+import ShowAllRow from '../ShowAllRow.vue'
+import { capRows, rankingHint } from './ranking'
 import type { useDrillDown } from '../../composables/useDrillDown'
 import { get90PlusOverdue, glBalanceDiffers, hasPriorYear, withPriorYear } from './format'
 import { formatMoney as formatCurrency, formatPercent, fmtDays, NO_VALUE } from '../../utils/format'
@@ -146,7 +140,7 @@ const stripItems = computed<StatItem[]>(() => [
 			? `Open invoices. GL balance ${formatCurrency(props.data.gl_balance, props.currency, { compact: true })}, ${formatCurrency(Math.abs((props.data.gl_balance ?? 0) - (props.data.total_outstanding ?? 0)), props.currency, { compact: true })} ${(props.data.gl_balance ?? 0) < (props.data.total_outstanding ?? 0) ? 'lower' : 'higher'}`
 			: undefined,
 	},
-	{ label: 'Overdue 90+ days', amount: over90.value, tone: over90.value > 0 ? 'neg' : undefined },
+	{ label: 'Overdue 90+ days', amount: over90.value, tone: (over90.value ?? 0) > 0 ? 'neg' : undefined },
 	{ label: 'Days sales outstanding', value: fmtDays(props.data.current_dso, 1) },
 	{ label: 'Average overdue days', value: fmtDays(props.data.avg_overdue_days, 1), sublabel: props.data.avg_overdue_basis },
 	{ label: 'Average invoice age', value: fmtDays(props.data.avg_open_receivable_age_days, 1) },
@@ -156,7 +150,7 @@ const stripItems = computed<StatItem[]>(() => [
 const DEBTOR_CAP = 5
 const showAllDebtors = ref(false)
 const overdueCustomers = computed(() => props.data.overdue_customers ?? [])
-const visibleDebtors = computed(() => overdueCustomers.value.slice(0, showAllDebtors.value ? 10 : DEBTOR_CAP))
+const visibleDebtors = computed(() => capRows(overdueCustomers.value, showAllDebtors.value, DEBTOR_CAP))
 
 /** Aging buckets with each one's share of the bucket total, plus the totals. */
 const agingRows = computed(() => {
@@ -211,7 +205,7 @@ const collectionVarianceConfig = computed(() => ({
 }))
 
 const open90Plus = () =>
-	props.drillDown.open(props.finEndpoint, 'Overdue 90+ Days AR', { metric: 'overdue_ar_90' })
+	props.drillDown.open(props.finEndpoint, 'Overdue 90+ days AR', { metric: 'overdue_ar_90' })
 
 const openCustomer = (c: OverdueCustomerRow) =>
 	props.drillDown.open(props.finEndpoint, (c.customer_name || c.customer) + ' AR', {

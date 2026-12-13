@@ -78,13 +78,13 @@ const state = computed(() => leads.data.value?.status as string | undefined)
       </div>
 
       <div class="grid grid-cols-1 xl:grid-cols-2 gap-6 mt-4">
-        <div class="bg-surface-white border border-outline-gray-1 rounded-lg overflow-hidden">
-          <SectionHeader class="px-4 pt-4 pb-3" title="Highest-probability open leads, FC" variant="caption" :level="2" />
-          <List class="list-row-px-4 text-sm" :columns="['minmax(0,1fr)', 'minmax(0,8rem)', 'minmax(7rem,1fr)']">
-            <ListHeader class="[&>*]:text-ink-gray-7">
+        <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+          <SectionHeader title="Highest-probability open leads, forecast" variant="caption" :level="2" />
+          <List aria-label="Highest-probability open leads" class="list-row-px-4 mt-4 text-sm" :columns="['minmax(0,1fr)', 'minmax(0,8rem)', 'minmax(7rem,1fr)']">
+            <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
               <ListHeaderCell>Lead</ListHeaderCell>
               <ListHeaderCell>Source</ListHeaderCell>
-              <ListHeaderCell>Win probability, FC</ListHeaderCell>
+              <ListHeaderCell>Win probability, forecast</ListHeaderCell>
             </ListHeader>
             <ListRows :items="topLeads.slice(0, 12)" row-key="lead">
               <template #default="{ item: lead }">
@@ -92,7 +92,7 @@ const state = computed(() => leads.data.value?.status as string | undefined)
                   <ListCell class="py-2">
                     <div class="min-w-0">
                       <p class="truncate text-ink-gray-9">{{ lead.lead_name }}</p>
-                      <p class="truncate text-xs text-ink-gray-7">
+                      <p class="truncate text-sm text-ink-gray-7">
                         {{ lead.territory }} · {{ fmtDays(lead.age_days) }} old
                       </p>
                     </div>
@@ -110,10 +110,10 @@ const state = computed(() => leads.data.value?.status as string | undefined)
           </List>
         </div>
 
-        <div class="bg-surface-white border border-outline-gray-1 rounded-lg overflow-hidden">
-          <SectionHeader class="px-4 pt-4 pb-3" title="Historical win rate by source, AC, % of closed leads" variant="caption" :level="2" />
-          <List class="list-row-px-4 text-sm" :columns="['minmax(0,1fr)', '4rem', '4rem', 'minmax(8rem,1.4fr)']">
-            <ListHeader class="[&>*]:text-ink-gray-7">
+        <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
+          <SectionHeader title="Historical win rate by source, actual, % of closed leads" variant="caption" :level="2" />
+          <List aria-label="Historical win rate by source" class="list-row-px-4 mt-4 text-sm" :columns="['minmax(0,1fr)', '5rem', '4rem', 'minmax(8rem,1.4fr)']">
+            <ListHeader class="bg-surface-gray-1 [&>*]:text-ink-gray-7 [&>*]:font-medium">
               <ListHeaderCell>Source</ListHeaderCell>
               <ListHeaderCell class="justify-end">Closed (n)</ListHeaderCell>
               <ListHeaderCell class="justify-end">Won</ListHeaderCell>
@@ -131,7 +131,7 @@ const state = computed(() => leads.data.value?.status as string | undefined)
                   <ListCell class="tnum justify-end py-2 text-ink-gray-7">
                     {{ fmtInt(row.won) }}
                   </ListCell>
-                  <ListCell class="tnum gap-2 py-2 font-medium" :class="lowSample(row.closed) ? 'text-ink-gray-5' : 'text-ink-gray-9'" :title="lowSample(row.closed) ? `n = ${row.closed}, below ${MIN_CLOSED_LEADS} closed leads: indicative` : undefined">
+                  <ListCell class="tnum gap-2 py-2 font-medium" :class="lowSample(row.closed) ? 'text-ink-gray-7' : 'text-ink-gray-9'" :title="lowSample(row.closed) ? `n = ${row.closed}, below ${MIN_CLOSED_LEADS} closed leads: indicative` : undefined">
                     <span class="relative h-3 min-w-0 flex-1 bg-surface-gray-1"><span class="absolute inset-y-0 left-0" :class="lowSample(row.closed) ? 'bg-surface-gray-3' : 'bg-accent'" :style="{ width: `${Math.max(0, Math.min(100, row.win_rate))}%` }" /></span>
                     <span class="w-12 shrink-0 text-right">{{ fmtPct(row.win_rate, 1) }}</span>
                   </ListCell>
@@ -141,7 +141,7 @@ const state = computed(() => leads.data.value?.status as string | undefined)
           </List>
         </div>
       </div>
-      <p class="mt-4 text-xs text-ink-gray-7">Source: ERPNext Lead (status and source). Win probability (FC) is a model score for open leads; win rate (AC) is won over closed leads. Rates on fewer than {{ MIN_CLOSED_LEADS }} closed leads (n) are grey and indicative.</p>
+      <p class="mt-4 text-sm text-ink-gray-7">Source: ERPNext Lead (status and source). Win probability (forecast) is a model score for open leads; win rate (actual) is won over closed leads. Rates on fewer than {{ MIN_CLOSED_LEADS }} closed leads (n) are grey and indicative.</p>
     </template>
   </section>
 </template>

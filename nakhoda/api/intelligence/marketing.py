@@ -293,9 +293,27 @@ def get_marketing_overview(period: str = "YTD") -> Dict[str, Any]:
     start = _period_start(period)
     return cached_run(
         lambda: run(lambda: _compute_marketing_overview(start, period), "Marketing overview"),
-        # `:v2` retires payloads cached before the period funnel and the 36-month `lead_trend`.
-        cache_key=f"insights_ml_marketing_overview:v2:{period}",
+        # `:v3` retires payloads cached before territory and owner rankings carried every row (the page caps them).
+        cache_key=f"insights_ml_marketing_overview:v3:{period}",
     )
+
+
+def _fill_empty_months(rows: list) -> list:
+    """Add `{"leads": 0, "converted": 0}` for every month with no leads between the first and last month present.
+
+    GROUP BY returns only months that have leads, so a quiet month would otherwise be a gap in the
+    chart and drop out of month-on-month and average figures. Months after the last lead are not invented.
+    """
+    if len(rows) < 2:
+        return rows
+    by_month = {r["month"]: r for r in rows}
+    (y, m), (last_y, last_m) = (int(p) for p in rows[0]["month"].split("-")), (int(p) for p in rows[-1]["month"].split("-"))
+    out = []
+    while (y, m) <= (last_y, last_m):
+        key = f"{y:04d}-{m:02d}"
+        out.append(by_month.get(key) or {"month": key, "leads": 0, "converted": 0})
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
 
 
 def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
@@ -539,10 +557,8 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
         row["quotations"] = int(q.get("quotations") or 0)
         row["quoted_value"] = float(q.get("quoted_value") or 0)
         row["won_value"] = float(q.get("won_value") or 0)
-        row["conversion_rate"] = round(
-            (int(row["converted"] or 0) / leads * 100) if leads else 0, 1
-        )
-        row["value_per_lead"] = round(row["won_value"] / leads, 2) if leads else 0
+        row["conversion_rate"] = round(int(row["converted"] or 0) / leads * 100, 1) if leads else None
+        row["value_per_lead"] = round(row["won_value"] / leads, 2) if leads else None
 
     # ── Trend. Answers "what changed". ────────────────────────────────────
     trend_start = _add_months_safe(start, -12)
@@ -570,6 +586,7 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
                 "leads": int(r.get("leads") or 0),
                 "converted": int(r.get("converted") or 0),
             })
+    trend_all = _fill_empty_months(trend_all)
     trend_window_start = trend_start.strftime("%Y-%m")
     trend = [r for r in trend_all if r["month"] >= trend_window_start]
 
@@ -648,7 +665,6 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
             converted=((lead_window["status"] == "Converted").cast("int").sum()),
         )
         .order_by([ibis.desc("leads"), "territory"])
-        .limit(10)
         .execute()
     )
     territory = []
@@ -673,7 +689,6 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
             converted=((lead_window["status"] == "Converted").cast("int").sum()),
         )
         .order_by([ibis.desc("leads"), "owner"])
-        .limit(10)
         .execute()
     )
     owners = []
@@ -684,9 +699,7 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
                 "owner": r.get("owner") or "Unassigned",
                 "leads": leads,
                 "converted": int(r.get("converted") or 0),
-                "conversion_rate": round(
-                    (int(r.get("converted") or 0) / leads * 100) if leads else 0, 1
-                ),
+                "conversion_rate": round(int(r.get("converted") or 0) / leads * 100, 1) if leads else None,
             })
 
     total = int(lead_totals["total"] or 0)
@@ -753,13 +766,13 @@ def _compute_marketing_overview(start, period: str) -> Dict[str, Any]:
             "open_leads": open_leads,
             "converted_leads": converted,
             "converted_leads_basis": "Leads converted to customers, all time",
-            "lead_conversion_rate": round(converted / total * 100, 1) if total else 0,
+            "lead_conversion_rate": round(converted / total * 100, 1) if total else None,
             "open_quote_value": open_value,
             "won_value": won_value,
             "period_won_count": period_won_count,
             "period_won_count_basis": "Quotations with status Ordered in the selected period (the funnel Ordered doc_count)",
             "expired_value": expired_value,
-            "win_rate_by_value": round(won_value / decided_value * 100, 1) if decided_value else 0,
+            "win_rate_by_value": round(won_value / decided_value * 100, 1) if decided_value else None,
         },
         "kpi_deltas": {
             "new_leads": period_comparison["change_pct"],

@@ -43,9 +43,9 @@ const FORECAST_ASK_RESPONSE = {
 
 test.describe("ML operations are ordinary pipeline steps", () => {
 	test("a forecast pipeline runs and renders through the same UI as any other step", async ({ page }) => {
-		await askQuestion(page, "Forecast revenue for the next five days", FORECAST_ASK_RESPONSE, {
-			operations: JSON.stringify(ML_PIPELINE),
-			sql: FORECAST_SQL,
+		await askQuestion(page, "Forecast revenue for the next five days", {
+			...FORECAST_ASK_RESPONSE,
+			operations: ML_PIPELINE,
 		});
 		const inspector = await openInspector(page);
 

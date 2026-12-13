@@ -23,6 +23,7 @@
       <span v-if="hasRows" class="tnum shrink-0 text-sm font-semibold text-ink-gray-9">
         {{ formatPercent(matchedPct) }} matched
       </span>
+      <span v-else-if="!measured" class="shrink-0 text-sm text-ink-gray-7">{{ NO_VALUE }}</span>
       <span v-else class="shrink-0 text-sm text-ink-gray-5">No rows</span>
     </div>
 
@@ -40,12 +41,12 @@
       <!-- The 100% reference: the track's full width is every row of the stream. -->
       <span v-if="hasRows" class="absolute -inset-y-1 right-0 w-px bg-ink-gray-9" aria-hidden="true" />
     </div>
-    <div v-if="hasRows" class="mt-1.5 flex w-full text-xs font-medium text-ink-gray-8" aria-hidden="true">
+    <div v-if="hasRows" class="mt-1.5 flex w-full text-sm font-medium text-ink-gray-8" aria-hidden="true">
       <span v-for="seg in segments" :key="seg.key" class="min-w-0 overflow-hidden whitespace-nowrap" :style="{ width: `${seg.pct}%` }">{{ seg.text }}</span>
     </div>
-    <p v-if="hasRows" class="mt-1 text-right text-xs text-ink-gray-6">100% = {{ formatCount(total) }}</p>
+    <p v-if="hasRows" class="mt-1 text-right text-sm text-ink-gray-6">100% = {{ formatCount(total) }}</p>
 
-    <p v-if="note" class="mt-1.5 text-xs text-ink-gray-5">{{ note }}</p>
+    <p v-if="note" class="mt-1.5 text-sm text-ink-gray-5">{{ note }}</p>
 
     <dl v-if="hasRows" class="mt-2 flex flex-wrap gap-x-4 gap-y-1">
       <div v-for="seg in legend" :key="seg.key" class="flex items-center gap-1.5">
@@ -54,8 +55,8 @@
           :class="severityFill(seg.severity)"
           aria-hidden="true"
         />
-        <dt class="text-xs text-ink-gray-6">{{ seg.label }}</dt>
-        <dd class="tnum text-xs font-medium text-ink-gray-8">{{ formatCount(seg.count) }}</dd>
+        <dt class="text-sm text-ink-gray-6">{{ seg.label }}</dt>
+        <dd class="tnum text-sm font-medium text-ink-gray-8">{{ formatCount(seg.count) }}</dd>
       </div>
     </dl>
   </div>
@@ -65,13 +66,13 @@
 defineOptions({ name: 'LaneTrack' })
 
 import { computed } from 'vue'
-import { formatCount, formatPercent } from '../utils/format'
+import { formatCount, formatPercent, NO_VALUE } from '../utils/format'
 import { severityFill, type Severity } from '../utils/status'
 
 const props = withDefaults(
   defineProps<{
     label: string
-    matched: number
+    matched?: number
     pending?: number
     issue?: number
     /**
@@ -101,6 +102,9 @@ const total = computed(() => {
 
 const hasRows = computed(() => total.value > 0)
 
+/** A lane whose counts and total are all absent was not measured; that is not the same as a stream with no rows. */
+const measured = computed(() => [props.matched, props.pending, props.issue, props.total].some((v) => Number.isFinite(v)))
+
 const matchedPct = computed(() => (hasRows.value ? (counts.value.matched / total.value) * 100 : 0))
 
 /** `low` reads as resolved, `medium` as awaiting action, `critical` as a live gap. */
@@ -122,7 +126,7 @@ const segments = computed(() =>
 )
 
 const aria = computed(() => {
-  if (!hasRows.value) return `${props.label}: no rows to reconcile`
+  if (!hasRows.value) return `${props.label}: ${measured.value ? 'no rows to reconcile' : 'not measured'}`
   const c = counts.value
   return (
     `${props.label}: ${formatPercent(matchedPct.value)} matched ` +

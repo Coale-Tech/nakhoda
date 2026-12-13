@@ -14,7 +14,7 @@
 
     <div v-if="selectedView === 'sensitivity'" class="space-y-6">
 
-      <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+      <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <SectionHeader variant="caption" title="Net profit before tax by change in revenue and expenses" :hint="`${currency}; changes in % of year-to-date actuals`" :level="2" />
         <p class="text-sm text-ink-gray-7 mt-2 mb-4">
           Shows how net profit changes with different revenue and expense variations.
@@ -62,21 +62,21 @@
 
         <div class="mt-4 flex items-center gap-4 text-sm text-ink-gray-7" aria-hidden="true">
           <div class="flex items-center gap-2">
-            <div class="w-4 h-4 rounded bg-pos-fill"></div>
+            <div class="w-4 h-4 rounded" :class="severityTint('low')"></div>
             <span>Positive (profit)</span>
           </div>
           <div class="flex items-center gap-2">
-            <div class="w-4 h-4 rounded bg-neg-fill"></div>
+            <div class="w-4 h-4 rounded" :class="severityTint('high')"></div>
             <span>Negative (loss)</span>
           </div>
         </div>
       </div>
 
       <!-- Predefined Scenarios: neutral cards with text labels (identity not severity) -->
-      <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+      <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <SectionHeader variant="caption" title="Net profit after tax: P95, actual and P5" :hint="currency" :level="2" />
-        <div class="grid grid-cols-1 items-start gap-4 md:grid-cols-3 mt-4">
-          <div class="p-4 rounded-lg border border-outline-gray-1 bg-surface-gray-1">
+        <div class="mt-4 grid grid-cols-1 items-start divide-y divide-outline-gray-1 md:grid-cols-3 md:divide-x md:divide-y-0">
+          <div class="min-w-0 py-4 first:pt-0 last:pb-0 md:px-6 md:py-0 md:first:pl-0 md:last:pr-0">
             <div class="flex items-center gap-2 mb-3">
               <!-- icon dropped: the title carries the scenario -->
               <h3 class="font-semibold text-ink-gray-9">Best case (P95)</h3>
@@ -96,7 +96,7 @@
             </div>
           </div>
 
-          <div class="p-4 rounded-lg border border-outline-gray-1 bg-surface-white">
+          <div class="min-w-0 py-4 first:pt-0 last:pb-0 md:px-6 md:py-0 md:first:pl-0 md:last:pr-0">
             <div class="flex items-center gap-2 mb-3">
               <!-- icon dropped: the title carries the scenario -->
               <h3 class="font-semibold text-ink-gray-9">Base case (actual)</h3>
@@ -134,7 +134,7 @@
             </div>
           </div>
 
-          <div class="p-4 rounded-lg border border-outline-gray-1 bg-surface-gray-1">
+          <div class="min-w-0 py-4 first:pt-0 last:pb-0 md:px-6 md:py-0 md:first:pl-0 md:last:pr-0">
             <div class="flex items-center gap-2 mb-3">
               <!-- icon dropped: the title carries the scenario -->
               <h3 class="font-semibold text-ink-gray-9">Worst case (P5)</h3>
@@ -156,7 +156,7 @@
         </div>
       </div>
 
-      <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+      <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <SectionHeader variant="caption" title="Break-even revenue and contribution margin" :hint="currency" :level="2" />
         <StatStrip :items="breakEvenStrip" :currency="getCurrency()" class="mt-4" />
         <p
@@ -170,7 +170,7 @@
 
     <div v-else-if="selectedView === 'montecarlo'" class="space-y-6">
 
-      <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+      <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <SectionHeader variant="caption" title="Monte Carlo simulation of year-to-date net profit after tax" :hint="currency" :level="2" />
         <p class="text-sm text-ink-gray-7 mt-2 mb-4">
           Based on {{ data?.monte_carlo?.simulations ?? NO_VALUE }} simulations of the year-to-date result, with revenue and
@@ -182,7 +182,7 @@
         <StatStrip :items="monteCarloStrip" :currency="getCurrency()" />
       </div>
 
-      <div class="rounded-lg border border-outline-gray-1 bg-surface-white p-6">
+      <div class="min-w-0 rounded-lg border border-outline-gray-1 bg-card p-4 md:p-6">
         <SectionHeader variant="caption" title="Net profit after tax by percentile of simulated outcomes" :hint="`${currency}; FC columns from zero, the AC actual marked`" :level="2" />
         <template v-if="percentiles.length">
           <IntelligenceChart class="mt-4 h-80" hide-legend :config="percentileChartConfig" :value-format="formatCurrency" />
